@@ -35,9 +35,9 @@ the Level 3 install and approval, `permissions.scopes`, the M3 features, the M3
 methods and events. Without it, a level 3 manifest stays `level-unavailable` at install
 and approval, an M3 feature or a `scopes` key is `invalid-manifest`, and the client
 hides every M3 surface. `intentAppsPrivileged` is never present without `intentApps: 1`.
-A Windows daemon does not advertise it yet: M3 needs a job-object kill for `app.exec.run`
-and handle-anchored traversal for `app.fs.*` there first. A Windows host app still shows
-M3 apps of a macOS or Linux daemon.
+A macOS, Linux or Windows daemon advertises it. On Windows, `app.exec.run` contains
+each call in a Job Object and `app.fs.*` opens every path one component at a time
+from a handle ([Windows paths](#windows-paths)).
 
 ### Roles
 
@@ -828,7 +828,10 @@ refuse it). At approval a root that *is* or is *inside* a blocked path is refuse
 
 **Sensitive paths** are `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.azure`,
 `~/.docker`, `~/.config/gcloud`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`,
-`~/.pypirc` and, on macOS, `~/Library/Keychains`. A broader root does not reach them
+`~/.pypirc`, on macOS `~/Library/Keychains`, and on Windows the Credential Manager and
+DPAPI stores: `%APPDATA%\Microsoft\Credentials`, `%APPDATA%\Microsoft\Protect`,
+`%APPDATA%\Microsoft\Vault`, `%LOCALAPPDATA%\Microsoft\Credentials` and
+`%LOCALAPPDATA%\Microsoft\Vault`. A broader root does not reach them
 (they are cut out like blocked paths, with `reason: "blocked"`). Only a root that is at or inside a sensitive
 path reaches it, and such a root is flagged `fs-sensitive`; the host shows it in the
 critical tier.
@@ -845,6 +848,19 @@ is outside every root is therefore refused. File opens use no-follow flags on th
 resolved path, so a symlink swapped in after the check is refused, not followed. Read
 access needs a read root; write access needs a write root. A write root does not give
 read access.
+
+##### Windows paths
+
+On Windows, `realpath` is the final path of an open handle, and the result `path`, the
+stored roots and session grants use the drive-letter form (`C:\…`, or `\\server\share\…`),
+not `\\?\`. Every comparison with a root, a blocked path or a sensitive path ignores letter
+case. A segment that names an alternate data stream (it holds `:`), ends with a dot or a
+space, or is a reserved device name (`CON`, `NUL`, `COM1`, …) is `invalid-params`. A
+symlink is any reparse point that redirects a name (a symbolic link, a junction or a mount
+point); other reparse points (cloud placeholders, deduplicated files) are ordinary files and
+directories. Every open runs relative to its parent directory's handle with
+`FILE_OPEN_REPARSE_POINT`, from the volume root down, so a link swapped in after the check is
+refused, not followed.
 
 #### `app.network.fetch`
 
@@ -910,7 +926,8 @@ read access.
   `command` is then a script for `/bin/sh -c` (Windows `cmd.exe /d /s /c`), `args`
   must be absent, and the `commands` list does not restrict it.
 - **cwd.** `temp` (the default mode): `cwd` must be absent; the daemon creates a
-  private temporary directory (mode `0700`) and deletes it after the call.
+  private temporary directory (mode `0700`; on Windows inside the daemon user's own
+  temp directory, with its access rules) and deletes it after the call.
   `approved-dirs`: `cwd` absent means a temporary directory, else it must resolve inside
   a granted fs root or a session path grant (read or write), else `path-outside-root`.
   `any`: any existing directory that is not a [blocked path](#blocked-paths). A `cwd`
@@ -934,13 +951,22 @@ read access.
   `[REDACTED:<NAME>]` in `stdout` and `stderr`.
 - **Limits.** `timeoutMs` 1000–120000 (default 30000), counted from the spawn (after a
   prompt). On expiry the daemon sends `SIGTERM` to the process group, `SIGKILL` 2 s
-  later (Windows: the job object is terminated), and answers with `timedOut: true`.
+  later (Windows: the call's Job Object is terminated at once, with no grace period), and
+  answers with `timedOut: true`.
   At most 2 calls per app are in flight; a third is `rate-limited` with
   `retryAfterMs: 1000`. When the session ends (or the daemon stops) during a call, the
   daemon kills the process group the same way and answers `process-killed` if the
   connection is still open. `signal` is the name of the signal that ended the process
   (`"SIGTERM"`, or `"SIGKILL"` after the grace period; Windows `null`) or `null`;
-  `exitCode` is `null` when a signal ended the process.
+  `exitCode` is `null` when a signal ended the process (Windows: when the daemon
+  terminated the Job Object).
+- **Windows.** The process group is a Job Object created for the call with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway. The child starts suspended and
+  runs only after it is in the job, so every descendant is in the job too; a daemon that
+  exits for any reason closes the job and Windows kills them. A program name also matches
+  `<name>.exe`, `.cmd`, `.bat` or `.com` in each `PATH` directory, in that order. A `.cmd`
+  or `.bat` program runs through `cmd.exe` with its `args` escaped; an argument that
+  `cmd.exe` cannot receive unchanged is `invalid-params`.
 - **Prompt each time.** With `executionPolicy.exec: "prompt-each-time"`, each call
   first waits for a user answer through [App permission prompts](#app-permission-prompts).
   A reject, a cancel or the 5-minute timeout is `user-denied` and nothing runs.
@@ -1070,7 +1096,11 @@ or any result. An app never reads a value. intentd injects a value only into a b
   clears the marker only after the old item is gone. The result of the call does not
   wait for the store: `forget` counts a name with a marker as forgotten.
 - Store items are written with the daemon user's default access rules and are not
-  synchronized (macOS: not iCloud Keychain, `kSecAttrSynchronizable` false).
+  synchronized (macOS: not iCloud Keychain, `kSecAttrSynchronizable` false; Windows:
+  `CRED_PERSIST_LOCAL_MACHINE`, never a roaming profile).
+- **Size.** A Windows credential holds at most 2560 bytes. A longer value is
+  unavailable for that `provide`: intentd keeps it in memory only and answers
+  `persisted: false`, as in the fallback above.
 
 #### App permission prompts
 
