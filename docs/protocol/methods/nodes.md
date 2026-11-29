@@ -2544,7 +2544,7 @@ machines here. They are raised before any write.
 | --- | --- |
 | `placement: { target: "local" }`, or any placement that runs on the backend (including a sub-agent of a remote agent that asks for the backend), on every create route | Refused |
 | A create route with no placement | Walks the ordered list; an empty list fails `placement-unavailable` reason `no-agent-machine` |
-| Starting, resuming or prompting an agent that was created locally before the switch (`agent.sendMessage`, `agent.retry`, `agent.editAndRegenerate`, `agent.setModel`, `agent.resolveInterrupted`, `agent.wakeOrCreate`'s wake branch, queued delivery, failover, `serve --resume-all`) | Refused; the agent stays listed and nothing is deleted |
+| Starting, resuming or prompting an agent that was created locally before the switch (`agent.sendMessage`, `agent.retry`, `agent.editAndRegenerate`, `agent.setModel`, `agent.resolveInterrupted`, `agent.wakeOrCreate`'s wake branch, queued delivery, failover, `serve --resume-all`) | Refused; the agent stays listed and nothing is deleted. A [transferred agent](#imported-workspaces) still waiting for a runner is placed first instead |
 | A batch `agent.delegate` with `isolation` and an unplaced task | Refused (isolation keeps a task on this daemon) |
 | `executor.mint`, `executor.invite.create` (being exposed to another backend as a machine) | Refused. A credential minted before the switch is refused at bind with `node-link-orchestrator-mode` ([leaving its backends](#an-orchestrator-leaves-its-backends)) |
 | `host.providerTestPrompt` | Refused ([provider profiles](./provider-profiles.md#profiles-on-an-orchestrator)) |
@@ -2804,6 +2804,39 @@ The app shows a banner in the workspace and a marker on its card: "Home
 scripts don't. Last backup <time>.", with **Wait** (retry the connection) and
 **Move home…**. File, diff and terminal panels show the same reason instead of
 an empty view.
+
+###### Imported workspaces
+
+*(Additive.)* `workspace.import.commit` brings agents whose source runners
+this daemon does not have. The import drops each agent's carried
+`remotePlacement` (it names the source's machines) and marks the agents
+that need a runner here: on an orchestrator every agent that is not
+retired, on any other daemon only the agents that had a placement. After
+the commit returns, in the background:
+
+1. **Home.** On an orchestrator, a workspace with a repository and no home
+   gets one by the create rules ([choosing the home](#workspace-homes),
+   step 2: the first row of the ordered machine list that can be a home
+   now). When no row can, the workspace stays without a home; move it with
+   `workspace.setHome`.
+2. **Runners.** Each marked agent walks the
+   [ordered machine list](#ordered-machine-list) with its provider and
+   model, as an unplaced `agent.create` does, so the first row that offers
+   the provider and model, and has capacity, takes it. On the home's
+   machine it shares the home checkout. A machine records the agent at
+   once; a cloud entry starts its sandbox at the agent's first message.
+   The "This computer" row leaves the agent on this daemon. Each placement
+   sends `agent:updated`.
+3. **No runner.** An agent that no row admits keeps its mark and gets a
+   `blocker` attention request naming the refusal. Its next start
+   (`agent.sendMessage` and the other starts in the
+   [orchestrator table](#orchestrator-mode)) walks the list again; when
+   that fails too, the start fails with the placement refusal instead of
+   `orchestrator-mode`.
+
+On an orchestrator the import also skips the local provider-install check
+of each agent's model selection: the machines run the providers, and
+placement checks the selection against their reports.
 
 ###### Moving the home
 
