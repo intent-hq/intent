@@ -29,9 +29,22 @@ class SkipUnlessIntentdTests(unittest.TestCase):
                 "scripts/with-test-policy.sh", "initialize intentd", component=self.component)
         ran = []
 
+        pin = unittest.skip("the pinned intentd predates intentd#1")
         if target == "class":
             @decorate
             class Case(unittest.TestCase):
+                def test_reads_component(self):
+                    ran.append(True)
+        elif target == "pinned class":
+            @decorate
+            @pin
+            class Case(unittest.TestCase):
+                def test_reads_component(self):
+                    ran.append(True)
+        elif target == "pinned method":
+            class Case(unittest.TestCase):
+                @decorate
+                @pin
                 def test_reads_component(self):
                     ran.append(True)
         else:
@@ -62,7 +75,8 @@ class SkipUnlessIntentdTests(unittest.TestCase):
 
     def test_missing_component_fails_when_ci_requires_it(self):
         # intent#10293: the class skipped on the PR and failed only in the queue.
-        for target in ("class", "method"):
+        # intent#10325 review: an inner version-pin skip must not hide the failure.
+        for target in ("class", "method", "pinned class", "pinned method"):
             with self.subTest(target=target):
                 result, ran = self.run_case("1", present=False, target=target)
                 self.assertFalse(result.wasSuccessful())
