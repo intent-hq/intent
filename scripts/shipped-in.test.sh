@@ -33,6 +33,11 @@ done
 # directory, crates/intentd/Cargo.toml from $GH_STUB_DIR/intentd-cargo.toml and
 # tag commits from $GH_STUB_DIR/intentd-tags/<tag>. Once main HEAD was read,
 # $GH_STUB_DIR/intentd-head.next (if any) answers later reads (main moved).
+# The repeated-failure probe reads recent main Release-plz runs from
+# $GH_STUB_DIR/intentd-history.json, job logs from $GH_STUB_DIR/logs/<job id>
+# and every open PR (raw pulls JSON) from $GH_STUB_DIR/intentd-fix-prs.json;
+# $GH_STUB_DIR/old-gh makes it reject
+# --allow-escape-sequences like gh releases before that flag.
 # A stub file holding "@404" answers like gh does for a missing ref.
 # The rate-limit probe (`api repos/intent-hq/cloudlands-releases`) succeeds
 # unless $GH_STUB_DIR/probe.fail exists; its content names the failure mode
@@ -91,14 +96,24 @@ case "$1 $2" in
     elif [[ "$bare" == intent-hq/intentd/commits/* ]]; then
       file="$GH_STUB_DIR/intentd-tags/${bare##*/}"
     elif [[ "$bare" == intent-hq/intentd/pulls ]]; then
-      [[ "$path" == *"state=open&per_page=100" && "$*" == *" --paginate "* ]] || { echo "stub: unexpected pulls call $*" >&2; exit 1; }
+      [[ "$path" == *"state=open&per_page=100" && "$*" == *" --paginate"* ]] || { echo "stub: unexpected pulls call $*" >&2; exit 1; }
       file="$GH_STUB_DIR/intentd-prs"
+      [[ "$*" == *" --jq "* ]] || file="$GH_STUB_DIR/intentd-fix-prs.json"
     elif [[ "$bare" == intent-hq/intentd/contents/crates/intentd/Cargo.toml ]]; then
       [[ "$path" == *"?ref=$(<"$GH_STUB_DIR/intentd-head")" && "$*" == *"-H Accept: application/vnd.github.raw+json"* ]] || { echo "stub: unexpected Cargo.toml call $*" >&2; exit 1; }
       file="$GH_STUB_DIR/intentd-cargo.toml"
+    elif [[ "$bare" == intent-hq/intentd/actions/workflows/release-plz.yml/runs && "$path" == *"?branch=main&event=push&per_page=30" ]]; then
+      file="$GH_STUB_DIR/intentd-history.json"
     elif [[ "$bare" == intent-hq/intentd/actions/workflows/release-plz.yml/runs ]]; then
       [[ "$path" == *"branch=main&event=push&head_sha=$(<"$GH_STUB_DIR/intentd-head")&"* ]] || { echo "stub: unexpected Release-plz runs query $path" >&2; exit 1; }
       file="$GH_STUB_DIR/intentd-runs.json"
+    elif [[ "$bare" == intent-hq/intentd/actions/jobs/*/logs ]]; then
+      if [[ -f "$GH_STUB_DIR/old-gh" && "$*" == *--allow-escape-sequences* ]]; then
+        echo 'unknown flag: --allow-escape-sequences' >&2
+        exit 1
+      fi
+      job_id=${bare%/logs}; job_id=${job_id##*/}
+      file="$GH_STUB_DIR/logs/$job_id"
     elif [[ "$bare" == */actions/runs/*/jobs ]]; then
       [[ "$*" == *" --paginate"* ]] || { echo "stub: jobs fetched without --paginate" >&2; exit 1; }
       run_id=${bare%/jobs}; run_id=${run_id##*/}
@@ -148,6 +163,7 @@ reset_stub() {
   # Neutral release-plz state: no open Release PR and no run for HEAD yet.
   echo "$intentd_head" >"$stub_dir/intentd-head"
   : >"$stub_dir/intentd-prs"
+  echo '[]' >"$stub_dir/intentd-fix-prs.json"
   echo '{"total_count":0,"workflow_runs":[]}' >"$stub_dir/intentd-runs.json"
   set_intentd_version 0.9.0
   : >"$temp_dir/gh.log"
@@ -488,6 +504,11 @@ failed_line() {
     "$1" "$2" "$intentd_head" "$rp_run_url" "$sha2" "${3:-v0.9.0}"
 }
 
+# Run N was created at hour N of 2026-11-28.
+run_created() {
+  printf '2026-11-28T%02d:00:00Z\n' "$1"
+}
+
 # Each spec is "<run id>|<run number>|<head sha>[|<status>[|<conclusion>]]"
 # (default completed, success).
 set_release_plz_runs() {
@@ -500,7 +521,7 @@ set_release_plz_runs() {
     else
       conclusion="\"${conclusion:-success}\""
     fi
-    runs+="${runs:+,}{\"id\":$id,\"run_number\":$number,\"head_sha\":\"$head\",\"status\":\"$run_status\",\"conclusion\":$conclusion,\"html_url\":\"https://github.com/intent-hq/intentd/actions/runs/$id\"}"
+    runs+="${runs:+,}{\"id\":$id,\"run_number\":$number,\"head_sha\":\"$head\",\"status\":\"$run_status\",\"conclusion\":$conclusion,\"created_at\":\"$(run_created "$number")\",\"html_url\":\"https://github.com/intent-hq/intentd/actions/runs/$id\"}"
   done
   printf '{"total_count":%d,"workflow_runs":[%s]}\n' "$#" "$runs" >"$stub_dir/intentd-runs.json"
 }
@@ -675,6 +696,215 @@ set_release_plz_jobs "$rp_run_id"
 run_script intentd "$sha2"
 [[ "$status" -eq 5 ]] || fail "startup_failure run exited $status (expected 5): $stderr"
 [[ "$stderr" == *$'\n'"$(failed_line "Release-plz run" startup_failure)" ]] || fail "startup_failure run message: $stderr"
+
+# A failure that repeats on several main commits cannot pass on a re-run:
+# 2026-11-28, Release-plz PR runs 46115097298 .. 46144980847 all failed in
+# cargo package (a broken manifest, then an unpackageable v0.11.321 tag) while
+# every poll asked for a re-run, and two workspaces opened duplicate fixes.
+rp_job_id=60000000007
+rp_b_run_id=46120782596
+rp_c_run_id=46120483238
+sha_b=b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0
+sha_c=c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0
+sha_d=d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0
+tarball_error='failed to verify package tarball for intentd v0.9.1'
+tarball_cause='dependency `intentd-test-support` does not specify a version'
+# The real shape (Release-plz PR job 140980111371): release-plz's error chain
+# quotes cargo's coloured output with escaped newlines, then the runner's
+# exit-code line; every line carries a runner timestamp.
+set_job_log() {
+  local ts='2026-11-28T10:00:01.0000000Z'
+  mkdir -p "$stub_dir/logs"
+  {
+    printf '%s \033[1m\033[92m   Compiling\033[0m intentd v0.9.1\n' "$ts"
+    printf '%s Error: failed to update packages\n%s \n%s Caused by:\n%s     0: run cargo package\n' "$ts" "$ts" "$ts" "$ts"
+    printf '%s     1: cargo package failed: "%s%s%s"\n' "$ts" \
+      '\u{1b}[1m\u{1b}[92m   Packaging\u{1b}[0m intentd v0.9.1\n\u{1b}[1m\u{1b}[91merror\u{1b}[0m: ' "$2" \
+      "\\n\\nCaused by:\\n  ${3:-$tarball_cause}\\n"
+    printf '%s ##[error]Process completed with exit code 1.\n' "$ts"
+  } >"$stub_dir/logs/$1"
+}
+# A run whose job "${3:-Release-plz PR}" (id $2) failed.
+set_failed_jobs() {
+  mkdir -p "$stub_dir/jobs"
+  printf '{"total_count":2,"jobs":[{"id":1%s,"name":"Release-plz release","status":"completed","conclusion":"success"},{"id":%s,"name":"%s","status":"completed","conclusion":"failure"}]}\n' \
+    "$2" "$2" "${3:-Release-plz PR}" >"$stub_dir/jobs/$1.json"
+}
+# Each spec is "<run id>|<run number>|<head sha>|<conclusion>".
+set_release_plz_history() {
+  local spec id number head conclusion runs=""
+  for spec in "$@"; do
+    IFS='|' read -r id number head conclusion <<<"$spec"
+    runs+="${runs:+,}{\"id\":$id,\"run_number\":$number,\"head_sha\":\"$head\",\"status\":\"completed\",\"conclusion\":\"$conclusion\",\"created_at\":\"$(run_created "$number")\",\"html_url\":\"https://github.com/intent-hq/intentd/actions/runs/$id\"}"
+  done
+  printf '{"total_count":%d,"workflow_runs":[%s]}\n' "$#" "$runs" >"$stub_dir/intentd-history.json"
+}
+# Each spec is "<number>|<head ref>|<created at>|<title>|<body>".
+set_open_prs() {
+  python3 -c '
+import json, sys
+prs = []
+for spec in sys.argv[1:]:
+    number, ref, created, title, body = spec.split("|", 4)
+    prs.append({"number": int(number), "title": title, "body": body or None, "created_at": created,
+                "head": {"ref": ref}, "html_url": "https://github.com/intent-hq/intentd/pull/" + number})
+print(json.dumps(prs))
+' "$@" >"$stub_dir/intentd-fix-prs.json"
+}
+# HEAD's Release-plz PR job failed in cargo package; older runs come from the
+# history the case sets.
+set_failed_head() {
+  set_pending_intentd failure
+  set_failed_jobs "$rp_run_id" "$rp_job_id"
+  set_job_log "$rp_job_id" "$tarball_error (/tmp/.tmpAbC123/intentd-0.9.1)"
+}
+repeat_skip="shipped-in: intentd repeated-failure probe skipped: "
+
+# One failed run, the commit before it released fine: a re-run helps.
+reset_stub
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|success"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "one-off Release-plz failure exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(failed_line "Release-plz PR" failure)" ]] || fail "one-off Release-plz failure message: $stderr"
+grep -q "^api repos/intent-hq/intentd/actions/jobs/$rp_job_id/logs --allow-escape-sequences\$" "$temp_dir/gh.log" || fail "one-off Release-plz failure did not read the job log"
+! grep -q 'test(' "$temp_dir/gh.log" || fail "one-off Release-plz failure looked for fix PRs"
+
+# An earlier main commit that failed differently (another error, or the same
+# error with another cause), or in another job, is a different failure; so is
+# the same error on the same SHA (a second run), and a network error or
+# runner cancellation that happened to repeat.
+for history in "$rp_b_run_id|6|$sha_b|failure|other-error" "$rp_b_run_id|6|$sha_b|failure|other-cause" \
+  "$rp_b_run_id|6|$sha_b|failure|other-job" "$rp_b_run_id|6|$intentd_head|failure|same" \
+  "$rp_b_run_id|6|$sha_b|failure|transient" "$rp_b_run_id|6|$sha_b|failure|canceled"; do
+  IFS='|' read -r id number head conclusion shape <<<"$history"
+  reset_stub
+  set_failed_head
+  set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$id|$number|$head|$conclusion" "$rp_c_run_id|5|$sha_c|failure"
+  case "$shape" in
+    other-error) set_failed_jobs "$id" 61; set_job_log 61 "failed to select a version for the requirement \`intent-core = \"^0.0.2\"\`" ;;
+    other-cause) set_failed_jobs "$id" 61; set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)" 'checksum mismatch' ;;
+    other-job) set_failed_jobs "$id" 61 "Release-plz release"; set_job_log 61 "$tarball_error" ;;
+    transient)
+      set_failed_jobs "$id" 61
+      printf '2026-11-09T07:40:26.0000000Z ##[error]Unexpected HTTP response: 504\n' >"$stub_dir/logs/61"
+      cp "$stub_dir/logs/61" "$stub_dir/logs/$rp_job_id" ;;
+    canceled)
+      set_failed_jobs "$id" 61
+      printf '2026-11-28T10:00:00.0000000Z ##[error]The operation was canceled.\n' >"$stub_dir/logs/61"
+      cp "$stub_dir/logs/61" "$stub_dir/logs/$rp_job_id" ;;
+    same) set_failed_jobs "$id" 61; set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)" ;;
+  esac
+  set_failed_jobs "$rp_c_run_id" 62
+  set_job_log 62 "$tarball_error"
+  run_script intentd "$sha2"
+  [[ "$status" -eq 5 ]] || fail "$shape history exited $status (expected 5): $stderr"
+  [[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(failed_line "Release-plz PR" failure)" ]] || fail "$shape history was not a one-off: $stderr"
+  [[ "$shape" == same ]] || ! grep -q "runs/$rp_c_run_id/jobs" "$temp_dir/gh.log" || fail "$shape history walked past the first different failure"
+done
+
+# The same error on three main SHAs (a cancelled run between them is
+# superseded, not a break): a re-run will not help; the first failing run and
+# the open fix PRs are named.
+reset_stub
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "46126629077|6|$sha_b|cancelled" \
+  "$rp_b_run_id|5|$sha_b|failure" "$rp_c_run_id|4|$sha_c|failure" "46115097298|3|$sha_d|success"
+set_failed_jobs "$rp_b_run_id" 61
+set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)"
+set_failed_jobs "$rp_c_run_id" 62
+set_job_log 62 "$tarball_error (/tmp/.tmpQrS456/intentd-0.9.1)"
+# A fix naming a failing run, a release-plz fix opened during the streak, an
+# older PR that mentions release-plz in passing, and a Release PR.
+set_open_prs "3888|fix-baseline|2026-11-28T09:00:00Z|fix(release): package the v0.11.321 baseline|Fixes run $rp_c_run_id." \
+  "2352|feat/workspace-dismiss|2026-01-01T00:00:00Z|feat: dismiss for now|Waits on release-plz." \
+  "3890|release-plz-2026-11-28|2026-11-28T09:00:00Z|chore: release|Generated with release-plz." \
+  "3886|fix-release-plz|2026-11-28T04:30:00Z|fix: unbreak release-plz|"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "repeated Release-plz failure exited $status (expected 5): $stderr"
+[[ -z "$stdout" ]] || fail "repeated Release-plz failure printed '$stdout'"
+expected_repeat="$intentd_not_carried_line
+shipped-in: the intentd Release-plz PR job concluded failure on main $intentd_head ($rp_run_url); $sha2 wait on the next intentd release (after v0.9.0), which cannot start until the failure is fixed
+shipped-in: repeated failure: the same error ended the Release-plz PR job on 3 main commits since $sha_c (first failing run https://github.com/intent-hq/intentd/actions/runs/$rp_c_run_id): error: $tarball_error (/tmp/.tmpAbC123/intentd-0.9.1) -- $tarball_cause
+shipped-in: a re-run will not help -- intentd main or its v0.9.0 release tag is broken and needs a fix
+shipped-in: open intentd PRs that may fix it -- wait on or help with them instead of asking for a re-run:
+shipped-in:   #3888 fix(release): package the v0.11.321 baseline (https://github.com/intent-hq/intentd/pull/3888)
+shipped-in:   #3886 fix: unbreak release-plz (https://github.com/intent-hq/intentd/pull/3886)"
+[[ "$stderr" == "$expected_repeat" ]] || fail "repeated Release-plz failure message: $stderr"
+! grep -q 'runs/46126629077/jobs\|runs/46115097298/jobs' "$temp_dir/gh.log" || fail "repeat probe read a cancelled or successful run's jobs"
+
+# Two SHAs are enough; with no fix PR open, say so. gh without
+# --allow-escape-sequences still reads the logs.
+reset_stub
+touch "$stub_dir/old-gh"
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|failure"
+set_failed_jobs "$rp_b_run_id" 61
+set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "repeated failure on two SHAs exited $status (expected 5): $stderr"
+[[ "$stderr" == *$'\n'"shipped-in: repeated failure: the same error ended the Release-plz PR job on 2 main commits since $sha_b (first failing run https://github.com/intent-hq/intentd/actions/runs/$rp_b_run_id): error: $tarball_error (/tmp/.tmpAbC123/intentd-0.9.1) -- $tarball_cause"$'\n'* ]] || fail "repeated failure on two SHAs message: $stderr"
+[[ "$stderr" == *$'\n'"shipped-in: no open intentd PR names the failing runs or mentions release-plz since the failures began" ]] || fail "repeated failure without fix PRs message: $stderr"
+
+# A timed-out HEAD job is a one-off whatever its log says, and older runs that
+# timed out end the streak.
+reset_stub
+set_failed_head
+python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("\"failure\"", "\"timed_out\""))' \
+  "$stub_dir/jobs/$rp_run_id.json"
+set_release_plz_runs "$rp_run_id|7|$intentd_head|completed|failure"
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|failure"
+set_failed_jobs "$rp_b_run_id" 61
+set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "timed-out HEAD job exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(failed_line "Release-plz PR" timed_out)" ]] || fail "timed-out HEAD job message: $stderr"
+! grep -q '/logs' "$temp_dir/gh.log" || fail "timed-out HEAD job read job logs"
+reset_stub
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|timed_out"
+set_failed_jobs "$rp_b_run_id" 61
+set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)"
+run_script intentd "$sha2"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(failed_line "Release-plz PR" failure)" ]] || fail "timed-out older run did not end the streak: $stderr"
+
+# At most 5 logs per poll; older failed runs past the budget still date the
+# streak, so a release-plz fix opened early in it is listed.
+reset_stub
+set_failed_head
+streak=("$rp_run_id|7|$intentd_head|failure")
+for n in 6 5 4 3 2 1; do
+  streak+=("4600000000$n|$n|${sha_b%?}$n|failure")
+  set_failed_jobs "4600000000$n" "7$n"
+  set_job_log "7$n" "$tarball_error (/tmp/.tmp$n/intentd-0.9.1)"
+done
+set_release_plz_history "${streak[@]}" "46000000000|0|$sha_d|success"
+set_open_prs "3886|fix-release-plz|2026-11-28T01:30:00Z|fix: unbreak release-plz|" \
+  "2352|feat/workspace-dismiss|2026-11-28T00:30:00Z|feat: dismiss for now|Waits on release-plz."
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "long repeated failure exited $status (expected 5): $stderr"
+[[ "$stderr" == *"on 5 main commits since ${sha_b%?}3 "* ]] || fail "long repeated failure did not stop at the log budget: $stderr"
+[[ "$(grep -c '/logs' "$temp_dir/gh.log")" -eq 5 ]] || fail "long repeated failure read more than 5 logs"
+[[ "$stderr" == *$'\n'"shipped-in:   #3886 fix: unbreak release-plz (https://github.com/intent-hq/intentd/pull/3886)" ]] || fail "long repeated failure missed the early fix PR: $stderr"
+[[ "$stderr" != *"#2352"* ]] || fail "long repeated failure listed a PR older than the streak: $stderr"
+
+# The probe is best-effort: without HEAD's log the re-run advice stays, with a
+# note; a failure further back keeps the repeat found so far.
+reset_stub
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|failure"
+GH_STUB_FAIL=5xx GH_STUB_FAIL_ON="api repos/intent-hq/intentd/actions/jobs/$rp_job_id/logs" run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "unreadable HEAD job log exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"${repeat_skip}gh api log of job $rp_job_id on intent-hq/intentd failed: gh: Server Error (HTTP 502)"$'\n'"$(failed_line "Release-plz PR" failure)" ]] || fail "unreadable HEAD job log message: $stderr"
+reset_stub
+set_failed_head
+set_release_plz_history "$rp_run_id|7|$intentd_head|failure" "$rp_b_run_id|6|$sha_b|failure" "$rp_c_run_id|5|$sha_c|failure"
+set_failed_jobs "$rp_b_run_id" 61
+set_job_log 61 "$tarball_error (/tmp/.tmpXyZ789/intentd-0.9.1)"
+set_failed_jobs "$rp_c_run_id" 62
+GH_STUB_FAIL=5xx GH_STUB_FAIL_ON="api repos/intent-hq/intentd/actions/jobs/62/logs" run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "unreadable older job log exited $status (expected 5): $stderr"
+[[ "$stderr" == *$'\n'"${repeat_skip}gh api log of job 62 on intent-hq/intentd failed: gh: Server Error (HTTP 502)"$'\n'"shipped-in: the intentd Release-plz PR job concluded failure on main $intentd_head ($rp_run_url); "*" until the failure is fixed"$'\n'"shipped-in: repeated failure: "*" on 2 main commits since $sha_b "* ]] || fail "unreadable older job log message: $stderr"
 
 # A Release-PR merge whose tag push failed: HEAD carries v0.9.1 but the tag
 # does not exist, and that must still report exit 5.
