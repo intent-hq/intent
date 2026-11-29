@@ -307,7 +307,7 @@ directory is deleted when the install ends, on success or failure.
     "grantedScopes": null,                   // M3: GrantedScopes | null (null unless approved or revoked, or nothing scoped granted)
     "executionPolicy": null                  // M3: { "exec": "auto" | "prompt-each-time" } | null (null unless exec is granted)
   },
-  "secrets": [],                             // M3: [{ "name": "GITHUB_TOKEN", "provided": false, "persisted": false }] for granted secret names; never a value
+  "secrets": [],                             // M3: [{ "name": "GITHUB_TOKEN", "provided": false, "persisted": false, "requestId": null }] for granted secret names; never a value
   "source": { "workspaceId": "ws-1", "path": "apps/pomodoro" },   // the workspace install source | null for a package install or when the workspace is gone
   "installedAt": "2026-11-26T11:59:00.000Z", // first install of this id
   "updatedAt": "2026-11-26T11:59:00.000Z",   // last install, approval or revoke
@@ -356,7 +356,7 @@ app, and ends every session. A revoke drops the provided secret values too.
 | `app.uninstall` | `appId` (req) | `{ removed: boolean }` |
 | `app.list` | none | `{ apps: App[] }` |
 | `app.get` | `appId` (req) | `{ app: App }` |
-| `app.approve` | `appId` (req), `bundleHash` (req), `level` (req), `features` (req, may be `[]`), `grantedScopes?` (M3), `executionPolicy?` (M3), `riskAcknowledged?` (M3) | `{ app: App }` |
+| `app.approve` | `appId` (req), `bundleHash` (req), `level` (req), `features` (req, may be `[]`), `grantedScopes?` (M3), `executionPolicy?` (M3), `riskAcknowledged?` (M3), `dryRun?` (M3, default false) | `{ app: App }`; with `dryRun: true` `{ app: App, dryRun: true, risk: { tier, flags } }` |
 | `app.revoke` | `appId` (req) | `{ app: App, revoked: boolean }` |
 | `app.readBundle` | `appId` (req), `path` (req), `bundleHash?` | `{ path, mimeType, sizeBytes, contentBase64 }` |
 
@@ -760,7 +760,7 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
 
 #### Approving scopes
 
-`app.approve` takes three M3 params:
+`app.approve` takes four M3 params:
 
 - `grantedScopes` (object, required when a granted feature has a scope, else absent):
   the granted subset, in the manifest shape, with these rules. A granted feature without
@@ -771,22 +771,32 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
     requested.
   - `exec`: `commands` a non-empty subset; `allowShell` true only when requested;
     `cwdMode` the requested mode or a narrower one (`temp` < `approved-dirs` < `any`).
-  - `fs`: `read` and `write` are lists of **absolute** paths. Each is the `~`-expanded
-    form of a requested literal entry, or a folder the user chose in the host's native
-    folder picker for a `$USER_PICK` entry of the same list (at most 8 picks per list).
+  - `fs`: `read` and `write` are lists of paths. Each is a requested literal entry as
+    written in the manifest (intentd expands `~/` with the home directory of the daemon
+    user, so a host never needs that directory), its expanded absolute form, or a folder
+    the user chose in the host's native folder picker for a `$USER_PICK` entry of the
+    same list (at most 8 picks per list).
     The daemon canonicalizes each path (`realpath`); a missing path, a non-directory,
     or a path that is or contains a [blocked path](#blocked-paths) is
     `path-outside-root`. A list may be empty when its feature is not granted, or when
     the requested list contains `$USER_PICK` (the app then gets folders only from the
     runtime pickers through [session path grants](#session-path-grants)).
-  - `secrets`: `names` a non-empty subset; `bindings` the requested bindings
-    restricted to the granted origins, commands and names (the daemon computes it; a
-    given `bindings` must equal that result).
+  - `secrets`: `names` a non-empty subset. `bindings` is optional: intentd computes
+    it from the requested bindings, restricted to the granted names, origins and
+    commands; `"$SHELL"` stays only when `allowShell: true` is granted. A given
+    `bindings` must equal that result.
   - `openExternal`: `schemes` a non-empty subset of the requested (or default) schemes.
 - `executionPolicy` (object, only when `exec` is granted): `{ "exec": "auto" |
   "prompt-each-time" }`. Default `"prompt-each-time"` when the granted exec scope has
   `exec-any-command` or `exec-shell`, else `"auto"`.
 - `riskAcknowledged` (boolean, default false): see [Risk tiers](#risk-tiers).
+- `dryRun` (boolean, default false): validate the whole call, then answer with the
+  would-be `App` (`approval.status: "approved"`, with the canonical `grantedScopes`
+  and the effective `executionPolicy`) and the `risk` of the **proposed grant**, and
+  store, end and publish nothing. The `riskAcknowledged` check is skipped, so a host
+  calls it while the user changes the selection and gets the critical flags it must
+  show (`fs-write-broad` and `fs-sensitive` depend on the daemon host's home
+  directory). It is user-only like every `app.approve`.
 
 The stored `grantedScopes` holds canonical paths. A `$USER_PICK` entry is never stored;
 the picked paths are.
@@ -972,6 +982,7 @@ or any result. An app never reads a value. intentd injects a value only into a b
 | `app.secrets.request` | app | `name` (req), `reason?` (≤ 280 chars) | `{ provided: boolean, requestId: string \| null }` |
 | `app.secrets.provide` | user-only | `appId` (req), `name` (req), `value` (req, 1–8192 UTF-8 bytes, no NUL), `requestId?` | `{ provided: true, persisted: boolean }` |
 | `app.secrets.forget` | administrator | `appId` (req), `name?` (all names when absent) | `{ forgotten: number }` |
+| `app.secrets.dismiss` | administrator | `appId` (req), `requestId` (req) | `{ dismissed: boolean }` |
 
 - `request` for a name that is not granted is `secret-not-bound`. When the value is
   provided it answers `{ provided: true, requestId: null }`. Otherwise it creates (or
@@ -985,7 +996,14 @@ or any result. An app never reads a value. intentd injects a value only into a b
 - intentd deletes the stored value (from memory and from the credential store) on
   `forget`, `app.revoke`, `app.uninstall`, an approval reset (a new bundle hash), and a
   new approval that removes the name. A daemon restart keeps a persisted value; a value
-  that is not persisted is lost. Pending requests end with the session.
+  that is not persisted is lost. Pending requests end with the session or with
+  `app.secrets.dismiss`.
+- `dismiss` ends a pending request when the user closes the masked input without a
+  value. An unknown or ended `requestId` answers `{ dismissed: false }`. A later
+  `request` for the name creates a new request.
+- `App.secrets[].requestId` is the pending request of the name or `null`, so a host
+  that reconnects can show the open inputs again. A new or ended request publishes
+  `app:secrets-changed`.
 
 #### Secret storage
 
@@ -1213,7 +1231,7 @@ interface AppInfo {
 | `app.fs.stat` / `list` / `read` | `intent.fs.stat` / `list` / `read` | 3 `fsRead` | Resolves the result unchanged |
 | `app.fs.write` / `mkdir` / `delete` | `intent.fs.write` / `mkdir` / `delete` | 3 `fsWrite` | Resolves the result unchanged |
 | `app.session.grantPath` | `intent.fs.pickDirectory(opts)` | 3 `fsRead` (`access: "read"`, default) or `fsWrite` (`"write"`) | Host shows the native folder picker, then grants the folder on its administrator connection; resolves `null` on cancel. The manifest list needs `$USER_PICK`, else `scope-denied` without a picker |
-| `app.session.grantPath` | `intent.fs.pickFiles(opts)` | 3 `fsRead` | Native file picker; read grant per file; at most 64 files |
+| `app.session.grantPath` | `intent.fs.pickFiles(opts)` | 3 `fsRead` | Native file picker; read grant per file; more than 64 picked files is `invalid-params` and grants nothing |
 | `app.secrets.list` / `request` | `intent.secrets.list()` / `request(name, opts)` | 3 `secrets` | Host shows the masked input for a new request in host-owned UI |
 | host-local | `intent.on("secrets-changed", fn)` | 3 `secrets` | `data = { names }`, from `app:secrets-changed` of this app |
 | host-local | `intent.clipboard.writeText(text)` | 2 `clipboardWrite` | `text` at most 1 MiB, else `invalid-params` |
@@ -1227,12 +1245,18 @@ interface AppInfo {
 **Reconnect.** When the host's administrator connection drops, the daemon ends the
 host's sessions. After it reconnects, the host calls `app.session.open` again for each
 open window and attaches a new app connection; when the new `AppSession` has the same
-`bundleHash`, `level` and `features`, the window stays open and only calls made during
+`bundleHash`, `level`, `features`, `grantedScopes` and `executionPolicy`, the window stays open and only calls made during
 the gap reject with `disconnected`. Otherwise (or when open fails) the host emits
 `session-ended` and closes the window. The reasons map from the cause of the end:
 `closed` (the user or `intent.window.close()`), `revoked` (`app.revoke`), `uninstalled`
 (`app.uninstall`), `updated` (a replace install or a changed feature grant),
 `disconnected` (reopen failed).
+
+**Remote libraries.** The native pickers choose paths on the host computer. When the
+app library is on a daemon of another machine, `intent.fs.pickDirectory` and
+`intent.fs.pickFiles` reject with `not-supported`, and the approval dialog offers no
+**Choose folder…** (a `$USER_PICK` list is then granted empty, or the user declines the
+feature). Literal `~/` entries still work, because intentd expands them.
 
 **Host-local feature checks.** The host checks host-local calls against the session's
 `level`, `features` and `grantedScopes` and rejects a miss with `forbidden` (a scope
@@ -1289,15 +1313,19 @@ Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
   3. *Critical* (red): the exec commands, shell and `cwd` mode, and every critical
      flag. **Ask before each command** (`executionPolicy.exec`) defaults on when the
      exec grant has `exec-any-command` or `exec-shell`.
-- **Friction.** While the current selection has a critical flag, **Approve & Install**
+- **Friction.** The host gets the flags of the current selection from
+  `app.approve { dryRun: true }`. While the current selection has a critical flag, **Approve & Install**
   stays disabled until the user ticks a risk acknowledgement checkbox; the host then
   sends `riskAcknowledged: true`. A declined feature or scope is left out of
   `features` / `grantedScopes`.
 - **Window chrome.** An open level 3 window shows host-owned UI outside the app's web
   contents (the app cannot draw over it or remove it): a permission pill with the
   granted classes (`NET`, `CLI`, `FS`) and a one-click **Revoke & Close**, which calls
-  `app.revoke` and closes the window. App permission prompts and secret inputs also show
-  in host-owned UI, attached to the app window.
+  `app.revoke` and closes the window. When `app.revoke` fails, the window still closes
+  and the host shows the failure in the App Library, so the user can revoke again. The
+  manifest `window` size is the app area; the host adds the chrome to the window
+  size. App permission prompts and secret inputs also show in host-owned UI, attached
+  to the app window.
 - **Audit log.** The App Library shows `app.audit.list` for each app.
 
 ### Window identity and open entry (host contract)

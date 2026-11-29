@@ -140,15 +140,15 @@ administrator connection to an app principal with a default-deny allowlist per
 permission level. `intentApps: 1` gates support. Installing from an uploaded app
 package adds no method: `file.attachmentUpload.begin` gains `purpose: "app-package"`
 and `app.install` gains an `uploadId` arm; `intentAppPackages: 1` gates support.
-Privileged capabilities (M3) add sixteen router methods: ten level 3 app-principal
+Privileged capabilities (M3) add seventeen router methods: ten level 3 app-principal
 methods (`network.fetch`, `exec.run`, six `fs.*`, `secrets.list`, `secrets.request`)
-and six library methods (`audit.list`, `pendingPermissions`, `respondPermission`,
-`secrets.forget`, `secrets.provide`, `session.grantPath`); `intentAppsPrivileged: 1`
+and seven library methods (`audit.list`, `pendingPermissions`, `respondPermission`,
+`secrets.dismiss`, `secrets.forget`, `secrets.provide`, `session.grantPath`); `intentAppsPrivileged: 1`
 gates support.
 
-The documented surface reserves **544 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **545 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 488 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 489 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -169,13 +169,13 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (488 total)
+### Router methods by namespace (489 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
 | accept-changes | 7 | addRemote, execute, getStatus, mergePR, prepare, reconcile, release — the "accept the agent's work" pipeline (§5.18; `workspaceId` req) |
 | agent | 58 | appendMessage, cancelDelete, cancelSubscriptions, completeOnce, create, delegate, delete, diagnostics, dismissQuestions, editAndRegenerate, editQueuedMessage, enhancePrompt, get, getCreationPreferences, getConversation, getMessageBlock, getModels, getQueue, getSession, getSessionStats, getSubscriptions, importSession, importableSessions.list, list, listActive, listInterrupted, listUserMessages, markSeen, memoryUsage, pendingPermissions, queueMessage, removeQueuedMessage, rename, replaceMessages, reportToParent, resolveInterrupted, resolveProposal, resolveRpcProposal, respondPermission, restore, retire, retry, retrySetup, rpcMethods, sendMessage, sendQueuedMessageNow, sendQueuedMessagesNow, sendToTask, setGoal, setModel, stop, subscribe, summary, unsubscribe, update, wakeOrCreate, workers.list, workers.stop |
-| app | 32 | approve, audit.list, complete, exec.run, fs.delete, fs.list, fs.mkdir, fs.read, fs.stat, fs.write, get, install, list, models.list, network.fetch, notify, pendingPermissions, readBundle, respondPermission, revoke, secrets.forget, secrets.list, secrets.provide, secrets.request, session.close, session.grantPath, session.open, storage.delete, storage.get, storage.list, storage.set, uninstall — Intent apps (§5.60, prepared; `intentApps: 1`, M3 `intentAppsPrivileged: 1`): the daemon-global app library, approval per bundle hash, app sessions, and the app-principal methods (`storage.*`, `notify`, `models.list`, `complete`, and at level 3 `network.fetch`, `exec.run`, `fs.*`, `secrets.list`, `secrets.request`) allowed per permission level. `approve`, `session.open`, `session.grantPath`, `secrets.provide` and `respondPermission` are user-only; `session.attach` is fast-path, below |
+| app | 33 | approve, audit.list, complete, exec.run, fs.delete, fs.list, fs.mkdir, fs.read, fs.stat, fs.write, get, install, list, models.list, network.fetch, notify, pendingPermissions, readBundle, respondPermission, revoke, secrets.dismiss, secrets.forget, secrets.list, secrets.provide, secrets.request, session.close, session.grantPath, session.open, storage.delete, storage.get, storage.list, storage.set, uninstall — Intent apps (§5.60, prepared; `intentApps: 1`, M3 `intentAppsPrivileged: 1`): the daemon-global app library, approval per bundle hash, app sessions, and the app-principal methods (`storage.*`, `notify`, `models.list`, `complete`, and at level 3 `network.fetch`, `exec.run`, `fs.*`, `secrets.list`, `secrets.request`) allowed per permission level. `approve`, `session.open`, `session.grantPath`, `secrets.provide` and `respondPermission` are user-only; `session.attach` is fast-path, below |
 | client | 1 | list — live hello'd connections grouped by logical `clientId` (§5.17; v9.9, daemon-global result; optional routing-only `workspaceId`). The handshake itself (`client.hello`) is a fast-path method, below |
 | cloudMachines | 5 | configure, kill, list, pause, remove — E2B, Northflank, Agent37 and Vercel cloud machines (§5.50) from named entries, daemon-global; configure/remove owner-only, list owner and members, pause/kill owner or starter |
 | comment | 6 | add, delete, getThread, list, resolveThread, respond |
