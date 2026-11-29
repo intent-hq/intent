@@ -41,13 +41,13 @@ SCRIPT_FILE = re.compile(r'(?<![\w./-])(?:\.github/)?scripts/[\w./-]+\.(?:py|sh)
 PY_MODULE = re.compile(r'\bscripts\.(test_\w+)')
 
 
-def python_tests_pathspec():
-    """The pathspec of the python-tests "Select Python test changes" `git diff`, unquoted."""
+def python_tests_pathspec(step='Select Python test changes'):
+    """The pathspec of a python-tests selection step's `git diff`, unquoted."""
     steps = workflow('ci.yml')['jobs']['python-tests']['steps']
-    command = next(s['run'] for s in steps if s.get('name') == 'Select Python test changes')
+    command = next(s['run'] for s in steps if s.get('name') == step)
     match = re.search(r'git diff --name-only [^\n]*? -- ([^\n)]*)\)', command)
     if not match:
-        raise AssertionError('no `git diff --name-only ... -- <pathspec>)` in Select Python test changes')
+        raise AssertionError(f'no `git diff --name-only ... -- <pathspec>)` in {step}')
     return shlex.split(match.group(1))
 
 
@@ -110,6 +110,31 @@ def uncovered_test_reads(pathspec):
     for module in test_scripts_modules():
         source = (ROOT / 'scripts' / f'{module}.py').read_text()
         for path, literal in named_paths(source, 'scripts', tracked):
+            if path not in covered and tracked[path] != '160000':
+                missing.setdefault(path, set()).add(f'scripts/{module}.py ({literal!r})')
+    return {path: sorted(notes) for path, notes in sorted(missing.items())}
+
+
+def intentd_test_modules():
+    """make test-scripts modules with a scripts/intentd_checkout.py marked class."""
+    return [m for m in test_scripts_modules()
+            if re.search(r'^[ \t]*@skip_unless_intentd\(', (ROOT / 'scripts' / f'{m}.py').read_text(), re.M)]
+
+
+def uncovered_intentd_test_reads(pathspec):
+    """Files the intentd-marked modules read (named paths, the module itself, the
+    marker and ci.yml) that the "Select intentd test changes" pathspec misses."""
+    tracked = tracked_entries()
+    covered = set(subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--', *pathspec],
+                                          text=True).split('\0'))
+    missing = {}
+    for path in ('.github/workflows/ci.yml', 'scripts/intentd_checkout.py'):
+        if path not in covered:
+            missing.setdefault(path, set()).add('the intentd test selection')
+    for module in intentd_test_modules():
+        source = (ROOT / 'scripts' / f'{module}.py').read_text()
+        reads = named_paths(source, 'scripts', tracked) | {(f'scripts/{module}.py', 'itself')}
+        for path, literal in reads:
             if path not in covered and tracked[path] != '160000':
                 missing.setdefault(path, set()).add(f'scripts/{module}.py ({literal!r})')
     return {path: sorted(notes) for path, notes in sorted(missing.items())}
@@ -487,6 +512,90 @@ class EventPolicy(unittest.TestCase):
             self.fail('add these tracked files a make test-scripts module names to the python-tests '
                       '"Select Python test changes" pathspec in ci.yml:\n'
                       + '\n'.join(f'  {path}: named by {", ".join(notes)}' for path, notes in missing.items()))
+
+    def test_python_tests_run_intentd_tests_with_the_checkout_required(self):
+        # intent#10293: test_rust_test_policy skipped on the PR (no intentd) and
+        # the queue ejected it for a stale clippy count.
+        steps = workflow('ci.yml')['jobs']['python-tests']['steps']
+        names = [s.get('name') or s.get('run') or s.get('uses') for s in steps]
+        select = steps[names.index('Select intentd test changes')]
+        self.assertEqual((select['id'], select['if']), ('intentd', "steps.select.outputs.selected == 'true'"))
+        checkout = steps[names.index('git submodule update --init --depth=1 packages/intentd')]
+        self.assertEqual(checkout['if'], "steps.intentd.outputs.selected == 'true'")
+        tests = steps[names.index('make test-scripts')]
+        self.assertEqual(tests['env'], {'INTENT_REQUIRE_INTENTD':
+                                        "${{ steps.intentd.outputs.selected == 'true' && '1' || '0' }}"})
+        queue = workflow('ci.yml')['jobs']['shell-tests']['steps']
+        queue_runs = [s.get('run', '') for s in queue]
+        self.assertIn('git submodule update --init --depth=1 packages/intentd', queue_runs,
+                      'python-tests leaves the queue run of these classes to shell-tests')
+        self.assertTrue(any('python3 -S -B scripts/test_rust_test_policy.py' in r for r in queue_runs))
+        self.assertLess(names.index('Select intentd test changes'), names.index('make test-scripts'))
+        self.assertLess(names.index('git submodule update --init --depth=1 packages/intentd'),
+                        names.index('make test-scripts'))
+        def files(pathspec):
+            return set(subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', *pathspec],
+                                               text=True).split())
+        intentd = files(python_tests_pathspec('Select intentd test changes'))
+        self.assertTrue(intentd)
+        self.assertEqual(intentd - files(python_tests_pathspec()), set(),
+                         'the intentd step runs only when the Python selection already ran')
+
+    def test_intentd_test_selection_covers_every_file_a_marked_test_reads(self):
+        self.assertTrue({'test_rust_test_policy', 'test_resumable_nextest'} <= set(intentd_test_modules()))
+        missing = uncovered_intentd_test_reads(python_tests_pathspec('Select intentd test changes'))
+        if missing:
+            self.fail('add these files to the python-tests "Select intentd test changes" pathspec in ci.yml:\n'
+                      + '\n'.join(f'  {path}: read by {", ".join(notes)}' for path, notes in missing.items()))
+
+    def test_intentd_test_coverage_scan_sees_the_makefile_and_module(self):
+        pathspec = python_tests_pathspec('Select intentd test changes')
+        missing = uncovered_intentd_test_reads([p for p in pathspec if p not in
+                                                ('Makefile', 'scripts/test_rust_test_policy.py')])
+        self.assertIn("scripts/test_rust_test_policy.py ('Makefile')", missing['Makefile'])
+        self.assertIn("scripts/test_rust_test_policy.py ('itself')", missing['scripts/test_rust_test_policy.py'])
+
+    def test_intentd_test_selection_executes_real_diff_on_pull_requests(self):
+        steps = workflow('ci.yml')['jobs']['python-tests']['steps']
+        command = next(s['run'] for s in steps if s.get('name') == 'Select intentd test changes')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', temp, *args], text=True, stderr=subprocess.DEVNULL).strip()
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'commit.gpgsign', 'false')
+            (root/'Makefile').write_text('a\n')
+            git('add', '.')
+            git('commit', '-qm', 'test: base')
+            def run(event):
+                output = root/'.git/step-output'
+                output.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', command], cwd=root,
+                    env={**os.environ, 'EVENT': event, 'GITHUB_OUTPUT': str(output)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return output.read_text()
+            def pr_merge(path):
+                git('checkout', '-q', '-B', 'pr', 'main')
+                (root/path).parent.mkdir(parents=True, exist_ok=True)
+                (root/path).write_text('changed ' + path + '\n')
+                git('add', '.')
+                git('commit', '-qm', 'test: pr ' + path)
+                git('checkout', '-q', '--detach', 'main')
+                git('merge', '-q', '--no-ff', '--no-edit', 'pr')
+            for path in ('scripts/test_flake_triage.py', 'scripts/flake_triage.py', 'scripts/fixtures/a.json'):
+                pr_merge(path)
+                self.assertEqual(run('pull_request'), 'selected=false\n', path)
+            for path in ('Makefile', '.github/workflows/ci.yml', 'scripts/test_rust_test_policy.py',
+                         'scripts/resumable_nextest.py', 'scripts/intentd_checkout.py',
+                         'scripts/_vendor/tomli/LICENSE', 'docs/protocol/fixtures/transfer-selection/contract.json'):
+                pr_merge(path)
+                self.assertEqual(run('pull_request'), 'selected=true\n', path)
+            # The queue's shell-tests runs these with intentd; do not run them twice.
+            self.assertEqual(run('merge_group'), 'selected=false\n')
+            git('checkout', '-q', 'main')
+            self.assertEqual(run('pull_request'), 'selected=true\n', 'a non-merge checkout must run the tests')
 
     def test_python_tests_coverage_scan_sees_the_vendored_tomli_reads(self):
         pathspec = python_tests_pathspec()

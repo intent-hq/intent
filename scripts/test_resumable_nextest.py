@@ -24,6 +24,8 @@ SPEC = importlib.util.spec_from_file_location("resumable_nextest", SCRIPT)
 gate = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(gate)
+sys.path.insert(0, str(SCRIPT.parent))
+from intentd_checkout import skip_unless_intentd  # noqa: E402
 
 
 def setUpModule():
@@ -721,13 +723,13 @@ class CallbackFixtureManifestTests(unittest.TestCase):
                       self.manifest.component_files(INTENTD, self.manifest.PREPARE))
 
 
+@unittest.skipUnless(sys.platform == "linux", "canonical fixture integration needs Linux")
+@skip_unless_intentd("scripts/test-prepare-acp-callback-fixture.py", "canonical fixture integration needs intentd")
 class CallbackValidatorTests(unittest.TestCase):
     """Exercise the component verifier with its own synthetic fixture builder."""
 
     def setUp(self):
         path = SCRIPT.parents[1] / "packages/intentd/scripts/test-prepare-acp-callback-fixture.py"
-        if not path.is_file() or sys.platform != "linux":
-            self.skipTest("canonical fixture integration needs intentd and Linux")
         spec = importlib.util.spec_from_file_location("fixture_tests", path)
         fixture_tests = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fixture_tests)
@@ -889,7 +891,7 @@ class CallbackValidatorTests(unittest.TestCase):
         # Keep imports by the child harness outside both source worktrees.
         runner = self.root / "runner"
         runner.mkdir()
-        for name in ("resumable_nextest.py", "gate_storage.py", "test_resumable_nextest.py"):
+        for name in ("resumable_nextest.py", "gate_storage.py", "intentd_checkout.py", "test_resumable_nextest.py"):
             shutil.copy(SCRIPT.parent / name, runner)
         shutil.copytree(SCRIPT.parent / "_vendor", runner / "_vendor",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -1260,11 +1262,10 @@ with mock.patch.object(gate, 'transfer_fixture_identity', return_value=None):
             self.assertNotIn(blocker, unchanged)
             self.assertEqual(unchanged, "\n".join(help_text.splitlines()[1:]))
 
+@unittest.skipUnless(sys.platform == "linux", "canonical fixture integration needs Linux")
+@skip_unless_intentd("scripts/test-prepare-acp-callback-fixture.py", "canonical fixture integration needs intentd")
 class CallbackValidatorPortabilityTests(unittest.TestCase):
     def test_synthetic_suite_on_arm64_keeps_checks_and_skips_only_native_cli(self):
-        path = SCRIPT.parents[1] / "packages/intentd/scripts/test-prepare-acp-callback-fixture.py"
-        if not path.is_file() or sys.platform != "linux":
-            self.skipTest("canonical fixture integration needs intentd and Linux")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(CallbackValidatorTests)
         expected_count = suite.countTestCases()
         result = unittest.TestResult()
