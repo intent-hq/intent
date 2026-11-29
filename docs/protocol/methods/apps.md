@@ -35,6 +35,9 @@ the Level 3 install and approval, `permissions.scopes`, the M3 features, the M3
 methods and events. Without it, a level 3 manifest stays `level-unavailable` at install
 and approval, an M3 feature or a `scopes` key is `invalid-manifest`, and the client
 hides every M3 surface. `intentAppsPrivileged` is never present without `intentApps: 1`.
+A Windows daemon does not advertise it yet: M3 needs a job-object kill for `app.exec.run`
+and handle-anchored traversal for `app.fs.*` there first. A Windows host app still shows
+M3 apps of a macOS or Linux daemon.
 
 ### Roles
 
@@ -864,7 +867,8 @@ read access.
   `192.168.0.0/16`, `fc00::/7`), shared (`100.64.0.0/10`), link-local
   (`169.254.0.0/16`, `fe80::/10`), deprecated site-local (`fec0::/10`), multicast,
   broadcast, or an IPv6 form that embeds a blocked IPv4 address: IPv4-mapped,
-  IPv4-compatible, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) and 6to4 (`2002::/16`). It then connects only to a checked address, so DNS
+  IPv4-compatible, NAT64 `64:ff9b::/96` and 6to4 (`2002::/16`). The local-use NAT64
+  prefix `64:ff9b:1::/48` is always blocked (RFC 8215 leaves its layout open). It then connects only to a checked address, so DNS
   rebinding cannot reach a blocked one. The daemon never uses a proxy for app fetches.
 - **Redirects.** The daemon follows at most 5 redirects. It checks each hop like the
   first request (origin, method, private networks). A `303`, and a `301` or `302` for a
