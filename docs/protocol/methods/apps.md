@@ -786,6 +786,8 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
     commands; `"$SHELL"` stays only when `allowShell: true` is granted. A given
     `bindings` must equal that result.
   - `openExternal`: `schemes` a non-empty subset of the requested (or default) schemes.
+    With `openExternal` granted and no manifest scope, the host may send
+    `{ "schemes": ["https"] }` or omit the scope (both mean the default).
 - `executionPolicy` (object, only when `exec` is granted): `{ "exec": "auto" |
   "prompt-each-time" }`. Default `"prompt-each-time"` when the granted exec scope has
   `exec-any-command` or `exec-shell`, else `"auto"`.
@@ -1264,6 +1266,14 @@ app library is on a daemon of another machine, `intent.fs.pickDirectory` and
 `intent.fs.pickFiles` reject with `not-supported`, and the approval dialog offers no
 **Choose folder…** (a `$USER_PICK` list is then granted empty, or the user declines the
 feature). Literal `~/` entries still work, because intentd expands them.
+
+**Links.** A link that leaves the app (`window.open`, a `target` link, a navigation or
+redirect away from `intent-app://<appId>/`) is handled like `intent.os.openExternal`:
+it needs the `openExternal` feature, a granted scheme and a free slot of the same rate
+limit, else the host drops it without a message. With `intentAppsPrivileged: 1` this
+holds at every level, because a link can carry app data out of the sandbox. On a daemon
+without it (no app can list `openExternal`), the host opens only `https` links in the
+browser, as before M3. The app never navigates its own window away.
 
 **Host-local feature checks.** The host checks host-local calls against the session's
 `level`, `features` and `grantedScopes` and rejects a miss with `forbidden` (a scope
