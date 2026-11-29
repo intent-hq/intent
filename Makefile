@@ -751,8 +751,10 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # (intentd#3672). intentd-orchestrator builds only with that feature, so its
 # tests are invisible to the workspace lint too: one stopped compiling and
 # failed the merge queue after make check passed (intentd#3855). Separate
-# passes keep the feature out of the workspace lint.
-clippy-postgres: ensure-intentd-submodule ## cargo clippy intent-store and intentd-orchestrator --features postgres --all-targets -- -D warnings (both CI store-postgres Clippy steps)
+# passes keep the feature out of the workspace lint; the orchestrator pass uses
+# --no-deps as CI does, since the workspace pass lints the other members in
+# their shipped feature set.
+clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
