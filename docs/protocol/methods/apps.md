@@ -991,8 +991,9 @@ or any result. An app never reads a value. intentd injects a value only into a b
   requests per app; a 5th is `rate-limited` with `retryAfterMs: 1000`.
 - `provide` needs a granted name, else `secret-not-bound`, and an approved app, else
   `not-approved`. It resolves the pending request for the name, replaces any earlier
-  value and publishes `app:secrets-changed`. `forget` publishes it when it dropped a
-  value.
+  value and publishes `app:secrets-changed` when the `provided`, `persisted` or
+  `requestId` of the name changed (a re-provide that only moves a value between the
+  store and memory publishes it too). `forget` publishes it when it dropped a value.
 - intentd deletes the stored value (from memory and from the credential store) on
   `forget`, `app.revoke`, `app.uninstall`, an approval reset (a new bundle hash), and a
   new approval that removes the name. A daemon restart keeps a persisted value; a value
@@ -1137,7 +1138,7 @@ They are unrelated to the existing `app:ui-*` / `app:workspace-open` UI events.
 | `app:removed` | `{ appId }` | `app.uninstall` that removed an app |
 | `app:approval-changed` | `{ appId, bundleHash, status, level, features }` — the new `App.approval` values plus the installed hash | `app.approve` (when something changed), `app.revoke` (when it revoked), `app.install` with `approvalReset` |
 | `app:secret-requested` | `{ appId, requestId, name, reason }` (M3; `reason` string \| null) | `app.secrets.request` that created a pending request |
-| `app:secrets-changed` | `{ appId, names }` (M3; the names whose provided state changed) | `app.secrets.provide`, `app.secrets.forget` that dropped a value, and the drops listed in [Secrets](#secrets) |
+| `app:secrets-changed` | `{ appId, names }` (M3; the names whose `provided`, `persisted` or `requestId` changed) | `app.secrets.provide`, `app.secrets.forget` that dropped a value, and the drops listed in [Secrets](#secrets) |
 | `app:permission-request` | `AppPermissionRequest` (M3) | `app.exec.run` under `prompt-each-time` |
 | `app:permission-resolved` | `{ appId, requestId, outcome }` (M3; `outcome` `"allowed"` \| `"denied"`) | Each end of an app permission prompt |
 
