@@ -9,10 +9,13 @@ top-level window. The window talks to the daemon only through the desktop host's
 `window.intent` bridge, on a connection bound to an **app principal** that has a
 default-deny method allowlist per permission level.
 
-The feature is a Labs feature. Milestone 1 (this section) covers the format, the
-library, approval, app sessions, per-app storage, notifications and quick model calls.
-Agent tasks and MCP connectors (M2), full access (M3) and streaming calls (M4) are
-**not** part of this contract; their methods are added by a later docs change.
+The feature is a Labs feature. Milestone 1 covers the format, the library, approval,
+app sessions, per-app storage, notifications and quick model calls. Milestone 3
+([Privileged capabilities](#privileged-capabilities-m3)) adds Level 3: network, command
+line, file system, clipboard, secrets and OS integration, each behind a scope that the
+user approves in the install approval dialog and that intentd enforces. Agent tasks and
+MCP connectors (M2) and streaming calls (M4) are **not** part of this contract; their
+methods are added by a later docs change.
 
 ### Status and discovery
 
@@ -26,6 +29,16 @@ it also implements [App packages](#app-packages): the `app-package` upload and t
 `uploadId` arm of `app.install`. Without it, a client offers only the workspace
 install. `intentAppPackages` is never present without `intentApps: 1`.
 
+The daemon advertises exactly integer `server.capabilities.intentAppsPrivileged: 1`
+when it also implements [Privileged capabilities (M3)](#privileged-capabilities-m3):
+the Level 3 install and approval, `permissions.scopes`, the M3 features, the M3
+methods and events. Without it, a level 3 manifest stays `level-unavailable` at install
+and approval, an M3 feature or a `scopes` key is `invalid-manifest`, and the client
+hides every M3 surface. `intentAppsPrivileged` is never present without `intentApps: 1`.
+A Windows daemon does not advertise it yet: M3 needs a job-object kill for `app.exec.run`
+and handle-anchored traversal for `app.fs.*` there first. A Windows host app still shows
+M3 apps of a macOS or Linux daemon.
+
 ### Roles
 
 | Party | Connection | What it does |
@@ -36,7 +49,8 @@ install. `intentAppPackages` is never present without `intentApps: 1`.
 | App | Renderer of the app window | Calls `window.intent` only. It never sees a token and never connects to the daemon itself |
 
 **User-only methods.** `app.approve`, `app.session.open`, `app.install` with
-`uploadId`, and `file.attachmentUpload.begin` with `purpose: "app-package"` are refused
+`uploadId`, `file.attachmentUpload.begin` with `purpose: "app-package"`, and the M3
+methods `app.session.grantPath`, `app.secrets.provide` and `app.respondPermission` are refused
 with `-32003 { code: "forbidden", detail: "user-only" }` when the call comes from an
 agent (an MCP tool or a `ws.rpc` proxy call). An agent can therefore never approve an
 app, obtain a session token or install a package; it installs from its workspace. All
@@ -69,7 +83,8 @@ bundle from a directory inside a workspace, or from an uploaded
   "entry": "index.html",                // optional, bundle path of an .html file; default "index.html"
   "permissions": {                      // required
     "level": 2,                         // required: 1 | 2 | 3
-    "features": ["models", "notifications"] // optional, default []; unique values
+    "features": ["models", "notifications"], // optional, default []; unique values
+    "scopes": { }                       // optional (intentAppsPrivileged: 1), default {}; see Permission scopes
   },
   "window": {                           // optional
     "width": 960,                       // 320–4096, default 960
@@ -122,10 +137,24 @@ mock bridge must agree:
 | `models` | 2 | `app.models.list`, `app.complete` | intentd (service level) |
 | `globalShortcuts` | 2 | `intent.shortcuts.*` | App host |
 | `alwaysOnTop` | 2 | `intent.window.setAlwaysOnTop`, `window.alwaysOnTop: true` | App host |
+| `clipboardWrite` | 2 | `intent.clipboard.writeText` | App host (M3) |
+| `openExternal` | 2 | `intent.os.openExternal` | App host (M3), scope `openExternal` |
+| `tray` | 2 | `intent.tray.set`, `intent.on("tray-action")` | App host (M3) |
+| `network` | 3 | `app.network.fetch` | intentd (M3), scope `network` |
+| `exec` | 3 | `app.exec.run` | intentd (M3), scope `exec` |
+| `fsRead` | 3 | `app.fs.stat`, `app.fs.list`, `app.fs.read`, `intent.fs.pickDirectory`, `intent.fs.pickFiles` | intentd (M3), scope `fs.read` |
+| `fsWrite` | 3 | `app.fs.write`, `app.fs.mkdir`, `app.fs.delete`, `intent.fs.pickDirectory` | intentd (M3), scope `fs.write` |
+| `clipboardRead` | 3 | `intent.clipboard.readText` (focused window only) | App host (M3) |
+| `secrets` | 3 | `app.secrets.list`, `app.secrets.request`, `secretHeaders`, `secretEnv` | intentd (M3), scope `secrets` |
 
-A level 1 manifest must have `features: []`. A level 2 or 3 manifest may list any of
-the four features. Other values are `invalid-manifest`. M1 refuses a level 3 manifest
-at install with `level-unavailable`.
+A level 1 manifest must have `features: []`. A level 2 manifest may list the level 2
+features; a level 3 manifest may list every feature. A level 3 feature in a level 2
+manifest and any other value are `invalid-manifest`. The names `mcp`, `workspaceRead`
+and `agentTasks` are reserved for M2 and are `invalid-manifest` until a docs change
+defines them. The M3 features (from `clipboardWrite` down) need
+`intentAppsPrivileged: 1`. A daemon without it refuses an M3 feature with
+`invalid-manifest` (field `/permissions/features/<i>`), and then a level 3 manifest
+with `level-unavailable`. The feature check runs first.
 
 #### Bundle limits
 
@@ -268,15 +297,20 @@ directory is deleted when the install ends, on success or failure.
   "bundleHash": "sha256:9f2c…",              // the installed bundle
   "fileCount": 4,
   "sizeBytes": 18234,
-  "permissions": { "level": 2, "features": ["models", "notifications"] },   // requested, from the manifest
+  "permissions": { "level": 2, "features": ["models", "notifications"], "scopes": {} },   // requested, from the manifest; scopes {} without intentAppsPrivileged
+  // permissions.scopes is the manifest scopes with the defaults of Permission scopes applied
+  "risk": { "tier": "standard", "flags": [] },   // M3: computed from permissions (see Risk tiers); { "standard", [] } without intentAppsPrivileged
   "window": { "width": 960, "height": 640, "minWidth": null, "minHeight": null, "resizable": true, "alwaysOnTop": false },
   "approval": {
     "status": "approved",                    // "pending" | "approved" | "revoked"
     "level": 2,                              // 1 | 2 | null (null unless approved or revoked)
     "features": ["models"],                  // granted subset of permissions.features; [] unless approved or revoked
     "bundleHash": "sha256:9f2c…",            // the hash the user approved | null
-    "approvedAt": "2026-11-26T12:00:00.000Z" // | null
+    "approvedAt": "2026-11-26T12:00:00.000Z", // | null
+    "grantedScopes": null,                   // M3: GrantedScopes | null (null unless approved or revoked, or nothing scoped granted)
+    "executionPolicy": null                  // M3: { "exec": "auto" | "prompt-each-time" } | null (null unless exec is granted)
   },
+  "secrets": [],                             // M3: [{ "name": "GITHUB_TOKEN", "provided": false, "persisted": false, "requestId": null }] for granted secret names; never a value
   "source": { "workspaceId": "ws-1", "path": "apps/pomodoro" },   // the workspace install source | null for a package install or when the workspace is gone
   "installedAt": "2026-11-26T11:59:00.000Z", // first install of this id
   "updatedAt": "2026-11-26T11:59:00.000Z",   // last install, approval or revoke
@@ -302,6 +336,8 @@ directory is deleted when the install ends, on success or failure.
   "bundleHash": "sha256:9f2c…",
   "level": 2,
   "features": ["models"],                    // the approved features
+  "grantedScopes": null,                     // M3: as App.approval.grantedScopes
+  "executionPolicy": null,                   // M3: as App.approval.executionPolicy
   "entry": "index.html",
   "window": { "width": 960, "height": 640, "minWidth": null, "minHeight": null, "resizable": true, "alwaysOnTop": false }
 }
@@ -310,17 +346,20 @@ directory is deleted when the install ends, on success or failure.
 `approval.status` rules: a new install and a replace with a new hash set `pending`
 (all other approval keys reset to `null` / `[]`). A replace with the same hash keeps
 the approval. `app.approve` sets `approved`. `app.revoke` sets `revoked` and keeps the
-last level, features and hash for display; a later `app.approve` can approve again.
+last level, features, granted scopes, execution policy and hash for display; a later
+`app.approve` can approve again. A reset to `pending` also clears `grantedScopes`,
+`executionPolicy`, every session-only path grant and every provided secret value of the
+app, and ends every session. A revoke drops the provided secret values too.
 
 ### Library methods (administrator)
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `app.install` | Exactly one source: `workspaceId` + `path`, or `uploadId` (`intentAppPackages: 1`). Plus `replace?: boolean` (default false), `dryRun?: boolean` (default false) | `{ app: App, replaced: boolean, approvalReset: boolean, dryRun: boolean }` |
+| `app.install` | Exactly one source: `workspaceId` + `path`, or `uploadId` (`intentAppPackages: 1`). Plus `replace?: boolean` (default false), `dryRun?: boolean` (default false), `previewGrant?` (M3, only with `dryRun: true`) | `{ app: App, replaced: boolean, approvalReset: boolean, dryRun: boolean }`; with `previewGrant` also `risk: { tier, flags }` |
 | `app.uninstall` | `appId` (req) | `{ removed: boolean }` |
 | `app.list` | none | `{ apps: App[] }` |
 | `app.get` | `appId` (req) | `{ app: App }` |
-| `app.approve` | `appId` (req), `bundleHash` (req), `level` (req), `features` (req, may be `[]`) | `{ app: App }` |
+| `app.approve` | `appId` (req), `bundleHash` (req), `level` (req), `features` (req, may be `[]`), `grantedScopes?` (M3), `executionPolicy?` (M3), `riskAcknowledged?` (M3), `dryRun?` (M3, default false) | `{ app: App }`; with `dryRun: true` `{ app: App, dryRun: true, risk: { tier, flags } }` |
 | `app.revoke` | `appId` (req) | `{ app: App, revoked: boolean }` |
 | `app.readBundle` | `appId` (req), `path` (req), `bundleHash?` | `{ path, mimeType, sizeBytes, contentBase64 }` |
 
@@ -359,10 +398,11 @@ last level, features and hash for display; a later `app.approve` can approve aga
   `hash-mismatch` (the user approved what they saw). `level` must equal
   `permissions.level`, else `invalid-params`. `features` must be a subset of
   `permissions.features`, else `invalid-params`; the user may decline features.
-  `level: 3` is `level-unavailable` in M1. Approving an approved app with the same
+  `level: 3` is `level-unavailable` without `intentAppsPrivileged: 1`. The M3 params
+  follow [Approving scopes](#approving-scopes). Approving an approved app with the same
   values is a no-op that publishes nothing; otherwise it publishes `app:approval-changed`.
-  A change of granted features ends every open session of the app, so the host reopens
-  it with the new grant.
+  A change of granted features, granted scopes or execution policy ends every open
+  session of the app, so the host reopens it with the new grant.
 - **`app.revoke`.** Ends every session and publishes `app:approval-changed`.
   `revoked: false` (no event) when the app was not approved.
 - **`app.readBundle`.** `path` is a bundle path (`""`, `/`, a directory or an unknown
@@ -442,9 +482,10 @@ Rules for an `app-package` upload, in addition to the §5.9 rules:
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `app.session.open` | `appId` (req) | `AppSession` (with `token`) |
+| `app.session.open` | `appId` (req), `hostBlockedPaths?` (M3) | `AppSession` (with `token`) |
 | `app.session.close` | `sessionId` (req) | `{ closed: boolean }` |
 | `app.session.attach` | `token` (req) | `AppSession` (without `token`) |
+| `app.session.grantPath` | `sessionId` (req), `path` (req), `access` (req), `riskAcknowledged?` (default false) | `{ path }` (M3, user-only; see [Session path grants](#session-path-grants)) |
 
 **Open.** User-only, on an administrator connection. The app must be `approved` for
 its installed hash, else `not-approved`. The token is 32 random bytes, hex-encoded. The
@@ -517,10 +558,15 @@ dispatch path**. A miss, unknown names included, is `-32003 "Forbidden"` without
 | --- | --- |
 | app (3) | complete, models.list, notify |
 
-**Level 3 — Full access (8 methods in M1)**: exactly the Level 2 list. Level 3 cannot be
-approved in M1 (`level-unavailable`), so no connection is bound at level 3 yet. M3
-adds its file and program methods, each behind the per-action permission flow
-([§8](../08-permission-flow.md)), in a later docs change.
+**Level 3 — Full access (18 methods)**: Level 2 plus:
+
+| Namespace | Allowed methods |
+| --- | --- |
+| app (10) | exec.run, fs.delete, fs.list, fs.mkdir, fs.read, fs.stat, fs.write, network.fetch, secrets.list, secrets.request |
+
+Without `intentAppsPrivileged: 1` no connection is bound at level 3. Inside the list,
+each M3 method also needs its feature and its granted scope
+([Privileged capabilities](#privileged-capabilities-m3)).
 
 Everything else is refused, including `client.hello`, `events.*`, `event.*`,
 `agent.*` (also `agent.completeOnce`), `models.list`, `file.*`, `host.*`, `mcp.*`,
@@ -528,7 +574,10 @@ Everything else is refused, including `client.hello`, `events.*`, `event.*`,
 
 **Feature checks (service level).** Inside the allowed set, a method whose feature is
 not in the session's `features` is `-32003 { code: "forbidden", detail: "feature <name> not approved" }`:
-`app.notify` needs `notifications`; `app.models.list` and `app.complete` need `models`.
+`app.notify` needs `notifications`; `app.models.list` and `app.complete` need `models`;
+`app.network.fetch` needs `network`; `app.exec.run` needs `exec`; `app.fs.stat`,
+`app.fs.list` and `app.fs.read` need `fsRead`; `app.fs.write`, `app.fs.mkdir` and
+`app.fs.delete` need `fsWrite`; `app.secrets.*` need `secrets`.
 
 **Event types.** None. The app event allowlist is empty in M1.
 
@@ -612,6 +661,469 @@ does not call `agent.completeOnce` and does not change §5.32.
 - The result echoes the `provider` and `model` that ran. Model calls use the owner's
   provider sign-in; the daemon logs each call with `appId` for audit.
 
+### Privileged capabilities (M3)
+
+Needs `intentAppsPrivileged: 1`. These rules hold for every M3 capability:
+
+- The CSP of [Serving and isolation](#serving-and-isolation) does not change. An app
+  renderer never gets network, Node or file access of its own. Each privileged call
+  goes `window.intent` → host preload → host main (IPC) → the app connection →
+  intentd, which checks it against the app principal. OS UI actions (clipboard, open
+  external, tray, file pickers) are host-local and the host checks them.
+- `app.approve` stays user-only. An agent can install a level 3 app from a workspace
+  but can never approve it, grant a path, provide a secret or answer a prompt.
+- Approval stays bound to `bundleHash`. A change to any hashed file resets the
+  approval to `pending`, clears the granted scopes, the path grants and the secret
+  values, and ends every session ([Shapes](#shapes)).
+- A dangerous feature (`network`, `exec`, `fsRead`, `fsWrite`, `secrets`) needs an
+  explicit scope in the manifest. The user can narrow or decline each scope during
+  approval, and intentd enforces only the granted subset.
+- intentd hard-blocks its own state, even at level 3 with `cwdMode: "any"` or a root of
+  `/` ([Blocked paths](#blocked-paths)).
+
+#### Permission scopes
+
+`permissions.scopes` is an object with the optional keys below. Unknown keys, wrong
+types and the rules below broken are `invalid-manifest` with the JSON pointer in
+`field`. A scope whose feature is not in `features` is `invalid-manifest`, and so is a
+feature from the table that has no scope (`openExternal` excepted, its scope is
+optional). A level 1 or 2 manifest may have only the `openExternal` scope.
+
+```jsonc
+"scopes": {
+  "network": {
+    "origins": ["https://api.github.com", "https://*.example.com"],  // req, 1–64 unique entries
+    "methods": ["GET", "POST"],         // optional, default ["GET", "HEAD"]; 1–7 unique, from GET HEAD POST PUT PATCH DELETE OPTIONS
+    "allowPrivateNet": false            // optional, default false
+  },
+  "exec": {
+    "commands": ["git", "/usr/local/bin/ffmpeg"],   // req, 1–64 unique entries
+    "allowShell": false,                // optional, default false
+    "cwdMode": "temp"                   // optional, default "temp": "temp" | "approved-dirs" | "any"
+  },
+  "fs": {
+    "read": ["~/Documents/Notes", "$USER_PICK"],     // req with fsRead, else absent; 1–32 unique entries
+    "write": ["$USER_PICK"]             // req with fsWrite, else absent; 1–32 unique entries
+  },
+  "secrets": {
+    "names": ["GITHUB_TOKEN"],          // req, 1–16 unique names
+    "bindings": {                       // optional; default: every name is bound to every origin and command
+      "GITHUB_TOKEN": { "origins": ["https://api.github.com"], "commands": [] }
+    }
+  },
+  "openExternal": { "schemes": ["https", "mailto"] }   // optional; without the object the default is ["https"]; in the object schemes is req, 1–2 entries
+}
+```
+
+- **Origin.** `"*"` (alone in the list) or `<scheme>://<host>[:<port>]` with scheme
+  `https` or `http`, a lowercase ASCII host (IDNA A-labels) or an IP literal (IPv6 in
+  brackets), no userinfo, path, query or fragment, at most 253 chars of host. A default
+  port is not written (`https://a.com:443` is invalid). The written origin must equal
+  its WHATWG URL origin serialization (so no trailing dot, upper case, non-canonical
+  IPv6 or IPv4 forms), and each DNS label is `[a-z0-9-]` (no `_`). `*.` as the first host label
+  matches every subdomain of the rest, not the rest itself; it cannot be followed by a
+  public suffix of one label (`https://*.com` is invalid).
+- **Command.** `"*"` (alone in the list), a program name (1–255 chars of
+  `[A-Za-z0-9._+-]`, not `.` or `..`, resolved on the sanitized `PATH` at call time),
+  or an absolute path of at most 4096 bytes without NUL.
+- **fs entry.** `"$USER_PICK"` (at most once per list), an absolute path, or a path
+  that starts with `~/` (the home directory of the daemon user). At most 4096 bytes, no
+  NUL, no `..` segment. Path checks happen at approval and at each call, not at install.
+  The syntax does not depend on the daemon platform: an absolute path is `/…` or a drive
+  form `X:\…` / `X:/…` on every platform (and for absolute commands too); a path that
+  does not exist on the daemon host fails at approval or call time.
+- **Secret name.** The [§5.56 name rule](./secrets.md#names). A binding key must be
+  in `names`. A binding `origins` entry must be in `network.origins`; a `commands` entry
+  must be in `exec.commands` or be `"$SHELL"` (shell calls, see
+  [`app.exec.run`](#appexecrun)). A name without a binding is bound to every granted
+  origin and every granted command, never to `"$SHELL"`. In a binding, a missing
+  `origins` or `commands` list is `[]`: the name is bound to nothing of that kind.
+- **Schemes.** A unique subset of `"https"` and `"mailto"`. `file`, `javascript`,
+  `data` and every other value are `invalid-manifest`.
+
+#### Risk tiers
+
+The daemon computes `App.risk` from the requested permissions and the host shows it.
+`tier` is `"critical"` when any critical flag is present, else `"scoped"` when any
+level 3 feature or a non-default `openExternal` scope is requested, else `"standard"`.
+`flags` lists the critical flags, sorted:
+
+| Flag | When |
+| --- | --- |
+| `network-any-origin` | `network.origins` is `["*"]` |
+| `network-private` | `network.allowPrivateNet` is true |
+| `exec-any-command` | `exec.commands` is `["*"]` |
+| `exec-shell` | `exec.allowShell` is true |
+| `exec-cwd-any` | `exec.cwdMode` is `"any"` |
+| `fs-write-broad` | an `fs.write` entry (after `~` expands) is the home directory, an ancestor of it, or `/` (on Windows a drive root) |
+| `fs-sensitive` | an `fs.read` or `fs.write` entry is a [sensitive path](#blocked-paths) or inside one |
+
+`app.approve` computes the same flags from the **granted** scopes. When any is present,
+`riskAcknowledged: true` is required, else `risk-not-acknowledged`.
+
+#### Approving scopes
+
+`app.approve` takes four M3 params:
+
+- `grantedScopes` (object, required when a granted feature has a scope, else absent):
+  the granted subset, in the manifest shape, with these rules. A granted feature without
+  its scope, a scope for a feature that is not granted, or a value outside the request
+  is `invalid-params` (`detail` names the key).
+  - `network`: `origins` a non-empty subset of the requested origins; `methods` a
+    non-empty subset of the requested methods; `allowPrivateNet` true only when
+    requested.
+  - `exec`: `commands` a non-empty subset; `allowShell` true only when requested;
+    `cwdMode` the requested mode or a narrower one (`temp` < `approved-dirs` < `any`).
+  - `fs`: `read` and `write` are lists of paths. Each is a requested literal entry as
+    written in the manifest (intentd expands `~/` with the home directory of the daemon
+    user, so a host never needs that directory), its expanded absolute form, or a folder
+    the user chose in the host's native folder picker for a `$USER_PICK` entry of the
+    same list (at most 8 picks per list).
+    The daemon canonicalizes each path (`realpath`); a missing path, a non-directory,
+    or a path that is or is inside a [blocked path](#blocked-paths) is
+    `path-outside-root`. A list may be empty when its feature is not granted, or when
+    the requested list contains `$USER_PICK` (the app then gets folders only from the
+    runtime pickers through [session path grants](#session-path-grants)).
+  - `secrets`: `names` a non-empty subset. `bindings` is optional: intentd computes
+    it from the requested bindings, restricted to the granted names, origins and
+    commands; `"$SHELL"` stays only when `allowShell: true` is granted. A given
+    `bindings` must equal that result.
+  - `openExternal`: `schemes` a non-empty subset of the requested (or default) schemes.
+    With `openExternal` granted and no manifest scope, the host may send
+    `{ "schemes": ["https"] }` or omit the scope (both mean the default).
+- `executionPolicy` (object, only when `exec` is granted): `{ "exec": "auto" |
+  "prompt-each-time" }`. Default `"prompt-each-time"` when the granted exec scope has
+  `exec-any-command` or `exec-shell`, else `"auto"`.
+- `riskAcknowledged` (boolean, default false): see [Risk tiers](#risk-tiers).
+- **Preview before install.** `app.install { dryRun: true, previewGrant }` checks a
+  proposed grant against the staged source before anything is installed. `previewGrant`
+  is `{ level, features, grantedScopes?, executionPolicy? }` with the `app.approve`
+  rules (no `bundleHash`, no `riskAcknowledged`). The result adds `risk` for the
+  proposed grant, and `app.approval` shows it as `approved` with the canonical values. It
+  is user-only (an agent gets `-32003 { code: "forbidden", detail: "user-only" }`) and,
+  like every `dryRun`, stores nothing and keeps the upload.
+- `dryRun` (boolean, default false): validate the whole call, then answer with the
+  would-be `App` (`approval.status: "approved"`, with the canonical `grantedScopes`
+  and the effective `executionPolicy`) and the `risk` of the **proposed grant**, and
+  store, end and publish nothing. The `riskAcknowledged` check is skipped, so a host
+  calls it while the user changes the selection and gets the critical flags it must
+  show (`fs-write-broad` and `fs-sensitive` depend on the daemon host's home
+  directory). It is user-only like every `app.approve`.
+
+The stored `grantedScopes` holds canonical paths. A `$USER_PICK` entry is never stored;
+the picked paths are.
+
+#### Blocked paths
+
+intentd refuses these paths for every `app.fs.*` call, every `cwd`, every granted fs
+root and every session path grant, with `path-outside-root` and `reason: "blocked"`:
+the daemon data directory (the app library included), its config and state
+directories, its socket and named pipe paths, the owner token file and every auth
+token or credential file of the daemon, and the desktop host's profile directory when
+the host reports it in `app.session.open { hostBlockedPaths }` (at most 8 absolute
+paths of the host's own state, such as its profile directory; they apply to that
+session only and only when the daemon runs on the same machine). A root that contains a blocked path stays valid at
+call time, but the blocked subtree is cut out of it (`list` omits it, other calls
+refuse it). At approval a root that *is* or is *inside* a blocked path is refused.
+
+**Sensitive paths** are `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.azure`,
+`~/.docker`, `~/.config/gcloud`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`,
+`~/.pypirc` and, on macOS, `~/Library/Keychains`. A broader root does not reach them
+(they are cut out like blocked paths, with `reason: "blocked"`). Only a root that is at or inside a sensitive
+path reaches it, and such a root is flagged `fs-sensitive`; the host shows it in the
+critical tier.
+
+#### Path resolution
+
+Every `path` and `cwd` param is an absolute path (at most 4096 bytes, no NUL). The
+daemon resolves it with `realpath`; for a path that does not exist yet (`write`,
+`mkdir`) it resolves the nearest existing ancestor and appends the rest, whose segments
+must not be `.` or `..`. The resolved path must be inside a root of the needed access
+(the granted `fs.read` or `fs.write` roots, or a session path grant), else
+`path-outside-root` with `reason: "outside-root"`. A symlink inside a root whose target
+is outside every root is therefore refused. File opens use no-follow flags on the
+resolved path, so a symlink swapped in after the check is refused, not followed. Read
+access needs a read root; write access needs a write root. A write root does not give
+read access.
+
+#### `app.network.fetch`
+
+| Params | Result |
+| --- | --- |
+| `url` (req), `method?` (default `"GET"`), `headers?`, `bodyText?` \| `bodyBase64?`, `secretHeaders?`, `timeoutMs?`, `maxResponseBytes?` | `{ status, statusText, headers, bodyBase64, truncated, finalUrl }` |
+
+- `url`: an absolute `http` or `https` URL of at most 8192 chars with no userinfo. Its
+  origin must match a granted origin (`"*"` matches all), else `scope-denied`.
+  `method` must be in the granted methods, else `scope-denied`.
+- `headers`: at most 64 entries, at most 32 KiB in total, names are HTTP tokens and
+  values have no CR, LF or NUL. `Host`, `Content-Length`, `Connection`, `Keep-Alive`,
+  `Transfer-Encoding`, `TE`, `Upgrade`, `Trailer` and any `Proxy-*` name are
+  `invalid-params`. The daemon sends no cookies of its own and keeps no cookie jar or
+  HTTP cache. A missing `User-Agent` is `IntentApp/<appId>`.
+- `bodyText` (UTF-8) or `bodyBase64`, not both, at most 16 MiB decoded. A body with
+  `GET` or `HEAD` is `invalid-params`.
+- `secretHeaders`: `{ "<header name>": "<template>" }`, at most 16 entries. Each
+  `{{NAME}}` in a template is replaced in intentd with the value of secret `NAME`. The
+  name must be granted and bound to the request origin, else `secret-not-bound`; a
+  granted name with no provided value is `secret-missing`. A header in both `headers`
+  and `secretHeaders` is `invalid-params`.
+- **Private networks.** Unless the grant has `allowPrivateNet: true`, the daemon
+  resolves the host itself and refuses with `private-network-blocked` when **any**
+  resolved address (or an IP literal host) is loopback (`127.0.0.0/8`, `::1`),
+  unspecified (`0.0.0.0/8`, `::`), private (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `fc00::/7`), shared (`100.64.0.0/10`), link-local
+  (`169.254.0.0/16`, `fe80::/10`), deprecated site-local (`fec0::/10`), multicast,
+  broadcast, or an IPv6 form that embeds a blocked IPv4 address: IPv4-mapped,
+  IPv4-compatible, NAT64 `64:ff9b::/96` and 6to4 (`2002::/16`). The local-use NAT64
+  prefix `64:ff9b:1::/48` is always blocked (RFC 8215 leaves its layout open). It then connects only to a checked address, so DNS
+  rebinding cannot reach a blocked one. The daemon never uses a proxy for app fetches.
+- **Redirects.** The daemon follows at most 5 redirects. It checks each hop like the
+  first request (origin, method, private networks). A `303`, and a `301` or `302` for a
+  `POST`, change the method to `GET` and drop the body. A hop to another origin drops
+  `Authorization`, `Cookie` and every secret header, and computes the secret headers
+  again only for secrets bound to the new origin. A hop out of scope is `scope-denied`;
+  a sixth redirect is `network-error` with `detail: "too many redirects"`. `finalUrl` is
+  the URL of the last response.
+- **Response.** `headers` has lowercase names; repeated headers are joined with `", "`
+  (`set-cookie` values with `"\n"`). intentd sets `Accept-Encoding: gzip, deflate` itself (an app value is replaced) and
+  decodes those two; any other `Content-Encoding` is `network-error`.
+  `maxResponseBytes` is 1–16777216 (default 16777216); a longer body is cut at the limit
+  and `truncated` is true. TLS certificates are always verified.
+- **Limits.** `timeoutMs` 1000–60000 (default 30000) covers the whole call, redirects
+  included; expiry is `timeout`. At most 4 calls per app are in flight and at most 60
+  start per rolling 60 s; over either is `rate-limited` with `retryAfterMs`. A DNS,
+  connect or TLS failure is `network-error` with a `detail`. An HTTP error status is a
+  normal result.
+
+#### `app.exec.run`
+
+| Params | Result |
+| --- | --- |
+| `command` (req), `args?`, `shell?` (default false), `cwd?`, `env?`, `secretEnv?`, `stdin?`, `timeoutMs?`, `maxOutputBytes?` | `{ exitCode, signal, stdout, stderr, timedOut, truncated, durationMs }` |
+
+- **No shell by default.** With `shell: false`, `command` must equal a granted
+  `commands` entry (or the grant is `["*"]`), else `scope-denied`. A program name is
+  resolved on the sanitized `PATH`, an absolute path must name an executable regular
+  file; else `command-not-found`. The daemon spawns the file directly with `args` (no
+  shell, like `execFile`). `args`: at most 1024 strings, each at most 32 KiB, no NUL.
+- **Shell.** `shell: true` needs a granted `allowShell: true`, else `scope-denied`.
+  `command` is then a script for `/bin/sh -c` (Windows `cmd.exe /d /s /c`), `args`
+  must be absent, and the `commands` list does not restrict it.
+- **cwd.** `temp` (the default mode): `cwd` must be absent; the daemon creates a
+  private temporary directory (mode `0700`) and deletes it after the call.
+  `approved-dirs`: `cwd` absent means a temporary directory, else it must resolve inside
+  a granted fs root or a session path grant (read or write), else `path-outside-root`.
+  `any`: any existing directory that is not a [blocked path](#blocked-paths). A `cwd`
+  with mode `temp` is `scope-denied`.
+- **Environment.** The child does not inherit the daemon environment. It gets `PATH`,
+  `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ` and `TMPDIR` from the daemon
+  (on Windows also `SystemRoot`, `ComSpec`, `PATHEXT`, `USERPROFILE`, `TEMP`, `TMP`),
+  `TERM=dumb`, then `env`, then `secretEnv`. `env`: at most 128 entries, names
+  `^[A-Za-z_][A-Za-z0-9_]{0,127}$`, values at most 32 KiB without NUL. These names are
+  `invalid-params` in `env` and `secretEnv`, and are never set from the daemon:
+  `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, every `DYLD_*`, `NODE_OPTIONS`,
+  `ELECTRON_RUN_AS_NODE`, every `INTENTD_*` and every `INTENT_*`.
+- **secretEnv.** `{ "<env name>": "<secret name>" }`, at most 16 entries. The secret
+  must be granted and bound to `command` (the matching `commands` entry, or `"$SHELL"`
+  for a shell call), else `secret-not-bound`; a missing value is `secret-missing`.
+- **Output.** `stdin`: at most 1 MiB of UTF-8, written then closed (no `stdin` means
+  an empty stdin). `stdout` and `stderr` are decoded as UTF-8 with replacement
+  characters. `maxOutputBytes` is 1–1048576 (default 1048576) per stream; the daemon
+  keeps reading past it but keeps no more bytes, and sets `truncated`. Before the
+  result is sent, every provided secret value of the app is replaced by
+  `[REDACTED:<NAME>]` in `stdout` and `stderr`.
+- **Limits.** `timeoutMs` 1000–120000 (default 30000), counted from the spawn (after a
+  prompt). On expiry the daemon sends `SIGTERM` to the process group, `SIGKILL` 2 s
+  later (Windows: the job object is terminated), and answers with `timedOut: true`.
+  At most 2 calls per app are in flight; a third is `rate-limited` with
+  `retryAfterMs: 1000`. When the session ends (or the daemon stops) during a call, the
+  daemon kills the process group the same way and answers `process-killed` if the
+  connection is still open. `signal` is the name of the signal that ended the process
+  (`"SIGTERM"`, or `"SIGKILL"` after the grace period; Windows `null`) or `null`;
+  `exitCode` is `null` when a signal ended the process.
+- **Prompt each time.** With `executionPolicy.exec: "prompt-each-time"`, each call
+  first waits for a user answer through [App permission prompts](#app-permission-prompts).
+  A reject, a cancel or the 5-minute timeout is `user-denied` and nothing runs.
+
+#### `app.fs.*`
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `app.fs.stat` | `path` (req) | `{ path, type, sizeBytes, modifiedAt, createdAt }` |
+| `app.fs.list` | `path` (req), `cursor?`, `limit?` (1–1000, default 200), `includeHidden?` (default true) | `{ entries: [{ name, type, sizeBytes, modifiedAt }], nextCursor }` |
+| `app.fs.read` | `path` (req), `offset?` (default 0), `length?` (1–16777216, default 16777216) | `{ contentBase64, sizeBytes, offset, bytesRead, eof }` |
+| `app.fs.write` | `path` (req), `contentBase64` (req, ≤ 16 MiB decoded), `mode?` (`"overwrite"` default \| `"create"` \| `"append"`), `createParents?` (default false) | `{ sizeBytes }` |
+| `app.fs.mkdir` | `path` (req), `recursive?` (default false) | `{ created: boolean }` |
+| `app.fs.delete` | `path` (req), `recursive?` (default false) | `{ deleted: boolean }` |
+
+- `path` is the resolved path in results. `type` is `"file"`, `"directory"`,
+  `"symlink"` or `"other"`; `stat` follows symlinks (the target must be in a root),
+  `list` reports a symlink entry as `"symlink"` and does not follow it. Times are ISO
+  8601 UTC; `createdAt` is `null` when the file system has none. `list` sorts by name
+  (UTF-8 bytes) and omits blocked and sensitive subtrees as above.
+- A missing file or directory is `file-not-found`; a directory where a file is needed
+  (or the reverse) is `invalid-params`. `write` with `mode: "create"` on an existing
+  path is `file-exists`. `overwrite` writes a temporary file in the same directory and
+  renames it. `mkdir` of an existing directory answers `{ created: false }`; `mkdir`
+  of an existing file is `invalid-params`.
+  `delete` of a missing path answers `{ deleted: false }`; a non-empty directory
+  without `recursive` is `invalid-params`; a recursive delete never follows symlinks.
+  `delete` is the one exception to realpath resolution: intentd resolves the parent
+  directory and removes the last entry itself, so deleting a symlink removes the link
+  and never touches its target.
+  Deleting a granted root itself is `path-outside-root`.
+- At most 8 `app.fs.*` calls per app are in flight; more is `rate-limited` with
+  `retryAfterMs: 100`.
+
+#### Session path grants
+
+`app.session.grantPath { sessionId, path, access }` (user-only) → `{ path }`. The host
+calls it after the user chose a folder or files in the native picker of
+`intent.fs.pickDirectory` / `intent.fs.pickFiles`. `access` is `"read"` or `"write"`;
+it needs the `fsRead` or `fsWrite` feature granted and a `$USER_PICK` entry in the
+manifest's `fs.read` or `fs.write` list, else `scope-denied`. `path` is canonicalized
+and checked against [blocked paths](#blocked-paths) like an approval root. A file path
+grants that one file. The grant lasts until the session ends, is not stored, and is
+returned resolved. An unknown or ended session is `session-invalid`. At most 64 grants
+per session; a 65th is `invalid-params`.
+
+A session grant gets the same critical flags as an approval root: `fs-sensitive` when
+the resolved path is or is inside a [sensitive path](#blocked-paths), and
+`fs-write-broad` for a write grant of the home directory, an ancestor of it, or `/`.
+With either flag, `riskAcknowledged: true` is required, else `risk-not-acknowledged`
+with `flags` and nothing is granted. The host asks for it in host-owned UI after the
+picker (a critical confirmation naming the folder), never in the app window.
+
+#### Secrets
+
+intentd keeps app secret values in the **OS credential store of the daemon host**
+([Secret storage](#secret-storage)), so they survive a daemon restart. A value is never
+in SQLite, settings, the app library directory, logs, tracing, Sentry, events, audit rows
+or any result. An app never reads a value. intentd injects a value only into a bound
+`secretHeaders` or `secretEnv`. This differs from agent secrets
+([§5.56](./secrets.md#storage-and-lifetime)), which stay memory-only.
+
+| Method | Caller | Params | Result |
+| --- | --- | --- | --- |
+| `app.secrets.list` | app | none | `{ secrets: [{ name, provided, persisted, origins, commands }] }` (granted names; the effective bindings) |
+| `app.secrets.request` | app | `name` (req), `reason?` (≤ 280 chars) | `{ provided: boolean, requestId: string \| null }` |
+| `app.secrets.provide` | user-only | `appId` (req), `name` (req), `value` (req, 1–8192 UTF-8 bytes, no NUL), `requestId?` | `{ provided: true, persisted: boolean }` |
+| `app.secrets.forget` | administrator | `appId` (req), `name?` (all names when absent) | `{ forgotten: number }` |
+| `app.secrets.dismiss` | administrator | `appId` (req), `requestId` (req) | `{ dismissed: boolean }` |
+
+- `request` for a name that is not granted is `secret-not-bound`. When the value is
+  provided it answers `{ provided: true, requestId: null }`. Otherwise it creates (or
+  reuses, per name) a pending request and publishes `app:secret-requested`; the host
+  shows a masked input in host-owned UI, never in the app window. At most 4 pending
+  requests per app; a 5th is `rate-limited` with `retryAfterMs: 1000`.
+- `provide` needs a granted name, else `secret-not-bound`, and an approved app, else
+  `not-approved`. It resolves the pending request for the name, replaces any earlier
+  value and publishes `app:secrets-changed` when the `provided`, `persisted` or
+  `requestId` of the name changed (a re-provide that only moves a value between the
+  store and memory publishes it too). `forget` publishes it when it dropped a value.
+- intentd deletes the stored value (from memory and from the credential store) on
+  `forget`, `app.revoke`, `app.uninstall`, an approval reset (a new bundle hash), and a
+  new approval that removes the name. A daemon restart keeps a persisted value; a value
+  that is not persisted is lost. Pending requests end with the session or with
+  `app.secrets.dismiss`.
+- `dismiss` ends a pending request when the user closes the masked input without a
+  value. An unknown or ended `requestId` answers `{ dismissed: false }`. A later
+  `request` for the name creates a new request.
+- `App.secrets[].requestId` is the pending request of the name or `null`, so a host
+  that reconnects can show the open inputs again. A new or ended request publishes
+  `app:secrets-changed`.
+
+#### Secret storage
+
+| Host OS | Store | Item identity |
+| --- | --- | --- |
+| macOS | Login Keychain, generic password | service `dev.intentapp.intentd.app-secrets`, account `<appId>/<name>` |
+| Windows | Credential Manager, generic credential (DPAPI, user scope) | target `intentd:app-secrets:<appId>/<name>` |
+| Linux, Intent OS | Secret Service (D-Bus `org.freedesktop.secrets`, the default collection) | attributes `{ service: "dev.intentapp.intentd.app-secrets", appId, name }`, label `Intent app <appId>: <name>` |
+
+- **No UI from the daemon.** intentd never lets the store show a prompt (macOS: no
+  authentication UI). On Linux it does not unlock a locked collection, create a
+  collection or answer a prompt, and it does not start a Secret Service through D-Bus
+  activation: with no owner of `org.freedesktop.secrets` or no default collection, the
+  store is unavailable. A store that is missing, locked or refuses the call is
+  *unavailable* for that call.
+- **Fallback.** When the store is unavailable at `provide`, intentd keeps the value in
+  memory only (like §5.56) and answers `persisted: false`; the host tells the user that
+  the value lasts until the daemon restarts. A headless remote daemon often has no
+  store. `persisted` in `app.secrets.list` and `App.secrets` says where each value is.
+- **Reads.** intentd reads a persisted value when it injects it and may cache it in
+  memory for the daemon's life. A value it cannot read (store unavailable, item deleted
+  outside Intent, or access denied, for example after the daemon binary changed its
+  code signature) is `secret-missing`, and `provided` turns false; the app asks again.
+- **Index.** intentd keeps a non-secret index of `(appId, name)` pairs in its database
+  so it can answer `provided` without a store read and delete every item on uninstall.
+  At start it deletes store items of its service whose app is uninstalled, not approved
+  for the installed hash, or does not grant the name (for example after a crash during
+  an uninstall).
+- **Deletes that cannot finish.** Every delete (forget, revoke, uninstall, approval
+  reset, a grant that drops the name) first drops the memory copy and writes a durable
+  *pending delete* marker for the item in the index, then deletes the store item. When
+  the store is unavailable, the marker stays: the name is `provided: false`, every use
+  is `secret-missing`, and intentd never reads or injects that store item again. intentd
+  retries the delete at start and before each later store call, and removes the marker
+  only after the store confirms. A later `provide` for the name writes a new item and
+  clears the marker only after the old item is gone. The result of the call does not
+  wait for the store: `forget` counts a name with a marker as forgotten.
+- Store items are written with the daemon user's default access rules and are not
+  synchronized (macOS: not iCloud Keychain, `kSecAttrSynchronizable` false).
+
+#### App permission prompts
+
+The [§8](../08-permission-flow.md) prompt shape, on its own methods for app sessions:
+
+| Method | Caller | Params | Result |
+| --- | --- | --- | --- |
+| `app.pendingPermissions` | administrator | `appId?` | `{ requests: AppPermissionRequest[] }` |
+| `app.respondPermission` | user-only | `requestId` (req), `outcome` (req) | `{ resolved: boolean }` |
+
+```jsonc
+// AppPermissionRequest — the §8 normalized request plus appId
+{ "requestId": "aperm_1718600000000_1", "appId": "repo-tools", "sessionId": "as_7d1e…",
+  "title": "Run command", "description": "git status --short (cwd /Users/me/src/app)",
+  "options": [
+    { "id": "allow_once", "label": "Allow", "description": null, "destructive": false, "kind": "allow_once" },
+    { "id": "reject_once", "label": "Deny", "description": null, "destructive": true, "kind": "reject_once" }
+  ],
+  "agentName": null, "riskLevel": "high", "timestamp": 1718600000000 }
+```
+
+`description` shows the command, the args, the `cwd` and the secret names (never
+values), at most 2048 chars. `outcome` is the §8 shape. `allow_once` runs the call;
+`reject_once`, `{ "outcome": "cancelled" }`, an unanswered prompt after 5 minutes and
+a session end answer the app with `user-denied`. Each request publishes
+`app:permission-request` and its end publishes `app:permission-resolved`. A late or
+repeated answer is `{ resolved: false }`. At most 2 prompts per app are open (the
+in-flight cap of `app.exec.run`).
+
+#### Audit log
+
+intentd appends an audit row for each M3 app method call (allowed or refused), each
+prompt answer, each path grant, each secret `provide` / `forget` (name only), and each
+`app.approve`, `app.revoke` and approval reset. Rows are kept for 30 days and at most
+10000 per app (oldest first out), and `app.uninstall` deletes them.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `app.audit.list` | `appId` (req), `cursor?`, `limit?` (1–500, default 100) | `{ entries: AppAuditEntry[], nextCursor }` |
+
+```jsonc
+// AppAuditEntry — newest first
+{ "id": "aud_01J…", "appId": "repo-tools", "at": "2026-11-28T12:00:00.000Z",
+  "sessionId": "as_7d1e…",              // | null for library actions
+  "action": "app.exec.run",             // the method, or "approve" | "revoke" | "approval-reset" | "grant-path" | "secret-provide" | "secret-forget" | "prompt-answer"
+  "outcome": "ok",                      // "ok" | "denied" | "error"
+  "code": null,                         // the error data.code | null
+  "summary": "git status --short",      // ≤ 1024 chars; URL without query, command and args, path; secret values redacted
+  "durationMs": 41 }                    // | null
+```
+
+An administrator connection may call it; agents may too. It publishes nothing.
+
 ### Errors
 
 All `app.*` refusals that a user can act on are `-32602` with `data.code`; transient or
@@ -628,7 +1140,7 @@ service failures are `-32603`. `data.detail` (a string) may add context; never p
 | -32602 | `{ code: "invalid-package", detail, entry }` | The package is not a usable ZIP archive or breaks a [package rule](#app-packages); `entry` is the raw entry name or `null` |
 | -32602 | `{ code: "invalid-manifest", detail, field }` | Manifest is not JSON, too large, or breaks a field rule; `field` is a JSON pointer such as `/permissions/features/0` |
 | -32602 | `{ code: "invalid-bundle", detail, path }` | Symlink or special file, too many files, a file or the total too large, a bad path (also inside a package); `path` is the bundle path or `null` |
-| -32602 | `{ code: "level-unavailable" }` | Level 3 in `app.install` or `app.approve` (M1) |
+| -32602 | `{ code: "level-unavailable" }` | Level 3 in `app.install` or `app.approve` without `intentAppsPrivileged: 1` |
 | -32602 | `{ code: "hash-mismatch", bundleHash }` | `app.approve` / `app.readBundle` with a hash other than the installed one; `bundleHash` is the installed hash |
 | -32602 | `{ code: "not-approved" }` | `app.session.open` for an app that is not approved for its installed hash |
 | -32602 | `{ code: "file-not-found" }` | `app.readBundle` path that names no file of the bundle |
@@ -638,13 +1150,24 @@ service failures are `-32603`. `data.detail` (a string) may add context; never p
 | -32602 | `{ code: "quota-exceeded", limitBytes, usedBytes }` | `app.storage.set` over the per-app quota |
 | -32602 | `{ code: "provider-unknown" }` / `{ code: "model-unknown" }` | `app.complete` with a provider or model not in `app.models.list` |
 | -32602 | `{ code: "invalid-params", detail }` | Any other param rule (types, ranges, `level` mismatch, `features` not a subset, bad cursor) |
-| -32603 | `{ code: "rate-limited", retryAfterMs }` | `app.notify` over 10 per 60 s; a third concurrent `app.complete` |
-| -32603 | `{ code: "timeout" }` | `app.complete` exceeded `timeoutMs` |
+| -32602 | `{ code: "scope-denied", detail }` | M3: an origin, method, command, shell, `cwd` mode or picker access outside the granted scope |
+| -32602 | `{ code: "private-network-blocked", address }` | M3: `app.network.fetch` reached a loopback, private, link-local or other blocked address without `allowPrivateNet` |
+| -32602 | `{ code: "path-outside-root", reason, path }` | M3: a path outside every granted root (`reason: "outside-root"`) or a blocked path (`"blocked"`); also an approval root that is missing, not a directory or blocked |
+| -32602 | `{ code: "secret-not-bound", name }` | M3: a secret name that is not granted, or not bound to the origin or command |
+| -32602 | `{ code: "secret-missing", name }` | M3: a granted secret with no provided value |
+| -32602 | `{ code: "command-not-found", command }` | M3: `app.exec.run` program not found on the sanitized `PATH`, or not an executable file |
+| -32602 | `{ code: "file-exists" }` | M3: `app.fs.write` with `mode: "create"` on an existing path |
+| -32602 | `{ code: "risk-not-acknowledged", flags }` | M3: `app.approve` of critical scopes without `riskAcknowledged: true` |
+| -32602 | `{ code: "user-denied" }` | M3: the user rejected an `app.exec.run` prompt, or it timed out or was cancelled |
+| -32603 | `{ code: "rate-limited", retryAfterMs }` | `app.notify` over 10 per 60 s; a third concurrent `app.complete`; M3 in-flight and rate caps |
+| -32603 | `{ code: "timeout" }` | `app.complete` exceeded `timeoutMs`; `app.network.fetch` exceeded `timeoutMs` |
+| -32603 | `{ code: "network-error", detail }` | M3: DNS, connect, TLS or redirect-limit failure of `app.network.fetch` |
+| -32603 | `{ code: "process-killed" }` | M3: the daemon killed an `app.exec.run` process because the session ended or the daemon stopped |
 
 ### Events
 
-All three are **daemon-global** (no `workspaceId`), persisted like other lifecycle
-rows, and delivered to administrator connections only. They are not on the
+All of them are **daemon-global** (no `workspaceId`), persisted like other lifecycle
+rows (except as noted below), and delivered to administrator connections only. They are not on the
 collaborator or host member event allowlists, and app connections receive no events.
 They are unrelated to the existing `app:ui-*` / `app:workspace-open` UI events.
 
@@ -653,9 +1176,15 @@ They are unrelated to the existing `app:ui-*` / `app:workspace-open` UI events.
 | `app:installed` | `{ appId, version, bundleHash, replaced: boolean }` | `app.install` (not `dryRun`) |
 | `app:removed` | `{ appId }` | `app.uninstall` that removed an app |
 | `app:approval-changed` | `{ appId, bundleHash, status, level, features }` — the new `App.approval` values plus the installed hash | `app.approve` (when something changed), `app.revoke` (when it revoked), `app.install` with `approvalReset` |
+| `app:secret-requested` | `{ appId, requestId, name, reason }` (M3; `reason` string \| null) | `app.secrets.request` that created a pending request |
+| `app:secrets-changed` | `{ appId, names }` (M3; the names whose `provided`, `persisted` or `requestId` changed) | `app.secrets.provide`, `app.secrets.forget` that dropped a value, and the drops listed in [Secrets](#secrets) |
+| `app:permission-request` | `AppPermissionRequest` (M3) | `app.exec.run` under `prompt-each-time` |
+| `app:permission-resolved` | `{ appId, requestId, outcome }` (M3; `outcome` `"allowed"` \| `"denied"`) | Each end of an app permission prompt |
 
-Clients re-read `app.list` / `app.get` on any of them. `App.open` changes publish
-nothing; the host knows its own windows.
+Clients re-read `app.list` / `app.get` on the library events. `App.open` changes
+publish nothing; the host knows its own windows. The M3 prompt and secret events are
+not persisted as history rows. After a reconnect the host reads open prompts with
+`app.pendingPermissions` and the provided state of secrets from `App.secrets`.
 
 ### The app bridge (window.intent)
 
@@ -684,12 +1213,38 @@ interface IntentBridge {
   };
   window: { setAlwaysOnTop(on: boolean): Promise<void>; close(): Promise<void> };
   shortcuts: { register(accelerator: string): Promise<void>; unregister(accelerator: string): Promise<boolean>; unregisterAll(): Promise<void> };
-  on(type: "shortcut" | "session-ended", listener: (data: any) => void): () => void;   // returns an unsubscribe function
+  // M3 (intentAppsPrivileged: 1)
+  network: { fetch(req: NetworkFetchRequest): Promise<NetworkFetchResult> };
+  exec: { run(req: ExecRunRequest): Promise<ExecRunResult> };
+  fs: {
+    stat(path: string): Promise<FsStat>;
+    list(path: string, opts?: { cursor?: string; limit?: number; includeHidden?: boolean }): Promise<{ entries: FsEntry[]; nextCursor: string | null }>;
+    read(path: string, opts?: { offset?: number; length?: number }): Promise<FsReadResult>;
+    write(path: string, contentBase64: string, opts?: { mode?: "overwrite" | "create" | "append"; createParents?: boolean }): Promise<{ sizeBytes: number }>;
+    mkdir(path: string, opts?: { recursive?: boolean }): Promise<{ created: boolean }>;
+    delete(path: string, opts?: { recursive?: boolean }): Promise<{ deleted: boolean }>;
+    pickDirectory(opts?: { access?: "read" | "write"; title?: string }): Promise<{ path: string } | null>;   // null when the user cancels
+    pickFiles(opts?: { multiple?: boolean; title?: string }): Promise<{ paths: string[] } | null>;
+  };
+  clipboard: { writeText(text: string): Promise<void>; readText(): Promise<string> };
+  secrets: { list(): Promise<{ secrets: AppSecretInfo[] }>; request(name: string, opts?: { reason?: string }): Promise<{ provided: boolean; requestId: string | null }> };
+  os: { openExternal(url: string): Promise<void> };
+  tray: { set(spec: TraySpec | null): Promise<void> };
+  on(type: "shortcut" | "session-ended" | "tray-action" | "secrets-changed", listener: (data: any) => void): () => void;   // returns an unsubscribe function
+}
+
+interface TraySpec {
+  icon?: string;            // bundle path of a PNG; icon or title required
+  title?: string;           // 1–32 chars (macOS menu bar text; ignored where unsupported)
+  tooltip?: string;         // ≤ 128 chars
+  menu?: Array<{ id: string; label: string; type?: "normal" | "checkbox" | "separator"; enabled?: boolean; checked?: boolean }>;   // ≤ 32 items; id 1–64 chars, unique
 }
 
 interface AppInfo {
   appId: string; name: string; version: string; bundleHash: string;
   level: 1 | 2 | 3; features: string[];
+  grantedScopes: object | null;               // M3: as AppSession.grantedScopes (session path grants not included)
+  executionPolicy: { exec: "auto" | "prompt-each-time" } | null;   // M3
   platform: "mac" | "windows" | "linux" | "intent-os";
   bridgeVersion: 1;
 }
@@ -711,21 +1266,49 @@ interface AppInfo {
 | host-local | `intent.shortcuts.unregister(acc)` / `unregisterAll()` | 2 `globalShortcuts` | All are released when the window closes |
 | host-local | `intent.on("shortcut", fn)` | 2 `globalShortcuts` | `data = { accelerator }` |
 | host-local | `intent.on("session-ended", fn)` | 1 | `data = { reason: "closed" \| "revoked" \| "uninstalled" \| "updated" \| "disconnected" }`; the window closes after the listeners run. `"disconnected"` only when a reopen failed (below) |
+| `app.network.fetch` | `intent.network.fetch(req)` | 3 `network` | Resolves the result unchanged |
+| `app.exec.run` | `intent.exec.run(req)` | 3 `exec` | Resolves the result unchanged; a non-zero `exitCode` or `timedOut` is not a rejection |
+| `app.fs.stat` / `list` / `read` | `intent.fs.stat` / `list` / `read` | 3 `fsRead` | Resolves the result unchanged |
+| `app.fs.write` / `mkdir` / `delete` | `intent.fs.write` / `mkdir` / `delete` | 3 `fsWrite` | Resolves the result unchanged |
+| `app.session.grantPath` | `intent.fs.pickDirectory(opts)` | 3 `fsRead` (`access: "read"`, default) or `fsWrite` (`"write"`) | Host shows the native folder picker, then grants the folder on its administrator connection; resolves `null` on cancel. The manifest list needs `$USER_PICK`, else `scope-denied` without a picker |
+| `app.session.grantPath` | `intent.fs.pickFiles(opts)` | 3 `fsRead` | Native file picker; read grant per file; more than 64 picked files is `invalid-params` and grants nothing |
+| `app.secrets.list` / `request` | `intent.secrets.list()` / `request(name, opts)` | 3 `secrets` | Host shows the masked input for a new request in host-owned UI |
+| host-local | `intent.on("secrets-changed", fn)` | 3 `secrets` | `data = { names }`, from `app:secrets-changed` of this app |
+| host-local | `intent.clipboard.writeText(text)` | 2 `clipboardWrite` | `text` at most 1 MiB, else `invalid-params` |
+| host-local | `intent.clipboard.readText()` | 3 `clipboardRead` | Only while the app window has focus, else `forbidden` (`message` says why) |
+| host-local | `intent.os.openExternal(url)` | 2 `openExternal` | Scheme in the granted `schemes` (default `https`), else `scope-denied`. An `https` URL follows the https URL rule; a `mailto:` URL is at most 2048 printable ASCII chars. At most 10 per 60 s (`rate-limited`) |
+| host-local | `intent.tray.set(spec)` | 2 `tray` | `null` removes it. A bad spec is `invalid-params`. The tray item goes away when the window closes |
+| host-local | `intent.on("tray-action", fn)` | 2 `tray` | `data = { itemId }`; `itemId` is `null` for a click on the tray icon itself |
 
 `principal.me` has no bridge call; `intent.app.info()` covers it.
 
 **Reconnect.** When the host's administrator connection drops, the daemon ends the
 host's sessions. After it reconnects, the host calls `app.session.open` again for each
 open window and attaches a new app connection; when the new `AppSession` has the same
-`bundleHash`, `level` and `features`, the window stays open and only calls made during
+`bundleHash`, `level`, `features`, `grantedScopes` and `executionPolicy`, the window stays open and only calls made during
 the gap reject with `disconnected`. Otherwise (or when open fails) the host emits
 `session-ended` and closes the window. The reasons map from the cause of the end:
 `closed` (the user or `intent.window.close()`), `revoked` (`app.revoke`), `uninstalled`
 (`app.uninstall`), `updated` (a replace install or a changed feature grant),
 `disconnected` (reopen failed).
 
+**Remote libraries.** The native pickers choose paths on the host computer. When the
+app library is on a daemon of another machine, `intent.fs.pickDirectory` and
+`intent.fs.pickFiles` reject with `not-supported`, and the approval dialog offers no
+**Choose folder…** (a `$USER_PICK` list is then granted empty, or the user declines the
+feature). Literal `~/` entries still work, because intentd expands them.
+
+**Links.** A link that leaves the app (`window.open`, a `target` link, a navigation or
+redirect away from `intent-app://<appId>/`) is handled like `intent.os.openExternal`:
+it needs the `openExternal` feature, a granted scheme and a free slot of the same rate
+limit, else the host drops it without a message. With `intentAppsPrivileged: 1` this
+holds at every level, because a link can carry app data out of the sandbox. On a daemon
+without it (no app can list `openExternal`), the host opens only `https` links in the
+browser, as before M3. The app never navigates its own window away.
+
 **Host-local feature checks.** The host checks host-local calls against the session's
-`level` and `features` and rejects a miss with `forbidden`. Daemon calls are checked by
+`level`, `features` and `grantedScopes` and rejects a miss with `forbidden` (a scope
+miss with `scope-denied`). Daemon calls are checked by
 the daemon; the host does not pre-filter them.
 
 **IPC.** Renderer to main: `ipcRenderer.invoke("intent-app:invoke", { call, args })`,
@@ -737,7 +1320,8 @@ the app window's own `webContents` and frame `intent-app://<appId>/`.
 
 **`on()` is synchronous.** It returns the unsubscribe function. An unknown event type
 throws `not-supported` synchronously; `on("shortcut", …)` without the `globalShortcuts`
-feature throws `forbidden` synchronously.
+feature, `on("tray-action", …)` without `tray` and `on("secrets-changed", …)` without
+`secrets` throw `forbidden` synchronously.
 
 **Rejection shape.** The raw `window.intent` rejects with a plain object
 `{ code, message, data? }` (`data` omitted when empty), not an `Error` instance,
@@ -751,10 +1335,50 @@ because only plain objects survive `contextBridge` intact. The SDK turns it into
 | `forbidden` | Any `-32003`, or a host-local feature miss |
 | the daemon `data.code` | Any `-32602` / `-32603` with a `data.code` above (`invalid-key`, `value-too-large`, `quota-exceeded`, `rate-limited`, `provider-unknown`, `model-unknown`, `timeout`, `invalid-params`, …); `data` is the daemon `error.data` without `code` |
 | `unavailable` | `app.complete` answered `{ available: false, reason }` |
+| `scope-denied`, `private-network-blocked`, `path-outside-root`, `secret-not-bound`, `secret-missing`, `user-denied`, `process-killed`, `network-error`, … | M3 daemon `data.code` values, mapped like the others |
 | `shortcut-unavailable` | Host could not register the accelerator |
 | `not-supported` | Unknown bridge call, or the daemon lacks `intentApps: 1` |
 | `disconnected` | The app connection closed or the session ended before the answer |
 | `internal` | Anything else |
+
+### Install approval dialog (host contract)
+
+Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
+
+- **When.** A user-started install calls `app.install { dryRun: true }` and opens the
+  dialog at once with the would-be `App`. On **Approve & Install** the host calls
+  `app.install` (not `dryRun`) and then `app.approve` with the returned `bundleHash`.
+  When that hash differs from the dry-run hash (the source changed), the host does not
+  approve: it shows the dialog again for the new bundle. An agent install (an agent calls `app.install` from its workspace,
+  seen as `app:installed` with a `pending` app) never steals focus: the App Library shows
+  a pending badge and a **Review & Approve** action that opens the dialog.
+- **Header.** Icon, name, version, the source (workspace and path, or "Package"), the
+  `bundleHash` (short form, copyable) and an **Unverified publisher** badge (always in
+  M1–M3, as `publisher.verified` is false).
+- **Three tiers**, from `App.risk` and the requested permissions:
+  1. *Standard*: one toggle per level 2 feature.
+  2. *Scoped external* (amber): one checkbox per network origin (and the methods),
+     the read and write folder lists with **Choose folder…** for each `$USER_PICK`
+     (the native picker; the result goes into `grantedScopes.fs`), clipboard read, and
+     the secret names with their bindings.
+  3. *Critical* (red): the exec commands, shell and `cwd` mode, and every critical
+     flag. **Ask before each command** (`executionPolicy.exec`) defaults on when the
+     exec grant has `exec-any-command` or `exec-shell`.
+- **Friction.** The host gets the flags of the current selection from
+  `app.install { dryRun: true, previewGrant }` before the install, and from
+  `app.approve { dryRun: true }` for an installed app (Review & Approve). While the current selection has a critical flag, **Approve & Install**
+  stays disabled until the user ticks a risk acknowledgement checkbox; the host then
+  sends `riskAcknowledged: true`. A declined feature or scope is left out of
+  `features` / `grantedScopes`.
+- **Window chrome.** An open level 3 window shows host-owned UI outside the app's web
+  contents (the app cannot draw over it or remove it): a permission pill with the
+  granted classes (`NET`, `CLI`, `FS`) and a one-click **Revoke & Close**, which calls
+  `app.revoke` and closes the window. When `app.revoke` fails, the window still closes
+  and the host shows the failure in the App Library, so the user can revoke again. The
+  manifest `window` size is the app area; the host adds the chrome to the window
+  size. App permission prompts and secret inputs also show in host-owned UI, attached
+  to the app window.
+- **Audit log.** The App Library shows `app.audit.list` for each app.
 
 ### Window identity and open entry (host contract)
 
@@ -776,9 +1400,13 @@ Informative. Package uploads are staged like attachment uploads; the unpack scra
 directory is a private temporary directory of the daemon. Installed files live under `<data dir>/apps/<appId>/<hash hex>/`; the
 previous hash directory is deleted after a successful replace. App records, approvals
 and `app.storage` rows are in intent-store tables keyed by `appId`. Session tokens are
-memory-only.
+memory-only. M3 adds the granted scopes and execution policy to the approval row and an
+audit table keyed by `appId`, and an index of provided secret names. Secret values are in
+the OS credential store ([Secret storage](#secret-storage)), or in memory when it is
+unavailable. Session path grants and pending prompts are memory-only.
 
 ### Capability probe
 
-`intentApps: 1` in `client.hello` is the probe. A daemon without this section answers
+`intentApps: 1` in `client.hello` is the probe; `intentAppsPrivileged: 1` is the M3
+probe. A daemon without this section answers
 `-32601` to `app.*` methods on an administrator connection.
