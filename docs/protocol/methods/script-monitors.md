@@ -565,8 +565,8 @@ Add `waitingOnScriptMonitors?: [{ monitorId, scriptId, runId, scriptName, expire
 to AgentLite (agent.list/get), diagnostics rows, agent:idle, and monitoring-idle
 completion-watch advisories. Omit when empty, never null. Only active rows count.
 As with hooks, an idle owner with an active script monitor is externally waiting:
-completion watches/after_all defer and may send their existing one-per-waiting-
-period advisory (`watchStillArmed: true`, `childExternallyWaiting: true`). Terminal
+completion watches/after_all defer silently. A script monitor alone never sends the
+monitoring-idle advisory; an advisory sent for a PR-monitor wait lists it. Terminal
 retirement re-evaluates deferred settlement; a queued wake keeps the owner pending
 until delivered. Silent cancellation must also re-evaluate settlement.
 
