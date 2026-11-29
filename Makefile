@@ -373,8 +373,9 @@ event-catalog-check: ## Check the protocol event-type sidecar against the intent
 # script exits 3 for "not shipped yet", 5 when additionally a human must act
 # (re-run a failed intentd Release-plz run, or fix it when the same error
 # repeats across main commits; or re-run a cloudlands-fe Release Alpha job
-# queued past SHIPPED_IN_STALL_MINUTES, default 30; 0 disables that probe), 6 when release-plz confirmed the intentd
-# commits need no release (they ride the next one), and 4 for a transient
+# queued past SHIPPED_IN_STALL_MINUTES, default 30; 0 disables that probe),
+# 6 when release-plz confirmed the intentd commits need no release (they ride
+# the next one), and 4 for a transient
 # GitHub failure (rate limit, 5xx, network) worth retrying (make reports them
 # as `Error 3` / `Error 5` / `Error 6` / `Error 4`); background hooks should
 # invoke scripts/shipped-in.sh directly so they can branch on those codes.

@@ -28,8 +28,8 @@
 # workflow run named on stderr -- intentd's Release-plz run for main HEAD
 # failed once --, fix intentd main or its release tag when the same error
 # failed Release-plz on two or more main commits (stderr says a re-run will
-# not help and lists open intentd PRs that mention release-plz or the failing
-# runs), or re-run the active Release Alpha run on
+# not help and lists open intentd PRs that name a failing run, or mention
+# release-plz and were opened since the failures began), or re-run the active Release Alpha run on
 # intent-hq/cloudlands-fe when it looks stalled (a job queued longer than
 # SHIPPED_IN_STALL_MINUTES, default 30; 0 disables the probe) -- stderr names
 # the run, job and queue age; 6 = every uncarried pair is an intentd commit on
@@ -373,12 +373,14 @@ release_plz_skipped() {
 # duplicate fixes (intentd#3884/#3885 and #3886). The probe reads the last
 # error line of the failed job's log and walks older completed main
 # Release-plz runs (cancelled ones are superseded and skipped) back to the
-# first one that succeeded, failed differently or failed in another job; the
-# same error on two or more main SHAs is a repeated failure. Best-effort: a
+# first one that did not fail, failed differently or failed in another job;
+# the same error on two or more main SHAs is a repeated failure. Best-effort: a
 # failure keeps the re-run advice and notes why.
 repeat_skipped() {
   probe_skipped "intentd repeated-failure probe" "$@"
 }
+
+runner_error_pattern='HTTP response: 5[0-9]{2}|got 5[0-9]{2}|status 5[0-9]{2}|spurious network error|operation was canceled|exceeded the maximum execution time|shutdown signal|lost communication with the server'
 
 # The final error of a job log, as "<comparison key>\t<summary>": the last
 # `error:` line with its "Caused by:" lines. Runner timestamps, ANSI colours
@@ -434,12 +436,13 @@ job_final_error() {
 # Reads release_plz_verdict's job, job_id, run_id, run_url, run_number and
 # head; sets repeat_* and succeeds only for a repeated failure.
 repeated_failure() {
-  local current key runs id sha conclusion url jobs other_id other shas logs=1
+  local current key runs id sha conclusion url created jobs other_id other seen_shas logs=1 capped=0
   current=$(job_final_error "$job_id") || return 1
   [[ -n "$current" ]] || return 1
   IFS=$'\t' read -r key repeat_line <<<"$current"
-  # A network or 5xx error can repeat by chance; a re-run still helps.
-  ! grep -qiE "$transient_pattern|HTTP response: 5[0-9]{2}" <<<"$key" || return 1
+  # Network, 5xx and runner-level errors (cancellation, timeout, a lost or
+  # shut-down runner) repeat by chance; a re-run still helps.
+  ! grep -qiE "$transient_pattern|$runner_error_pattern" <<<"$key" || return 1
   runs=$(gh api "repos/$intentd_repo/actions/workflows/release-plz.yml/runs?branch=main&event=push&per_page=30" \
     2>"$gh_err") ||
     { repeat_skipped "gh api recent Release-plz runs on $intentd_repo failed"; return 1; }
@@ -450,24 +453,25 @@ runs = [run for run in json.load(sys.stdin)["workflow_runs"]
         if run["run_number"] < current and run["status"] == "completed"
         and run.get("conclusion") not in ("cancelled", "skipped")]
 for run in sorted(runs, key=lambda run: run["run_number"], reverse=True):
-    print(run["id"], run["head_sha"], run["conclusion"], run["html_url"])
+    print(run["id"], run["head_sha"], run["conclusion"], run["html_url"], run["created_at"])
 ' "$run_number" 2>"$gh_err") ||
     { repeat_skipped "could not read the recent Release-plz runs on $intentd_repo"; return 1; }
-  repeat_count=1 repeat_first_url=$run_url repeat_first_sha=$head repeat_ids=$run_id
-  shas=" $head "
-  while read -r id sha conclusion url; do
-    [[ -n "$id" ]] || break
-    case "$conclusion" in
-      failure | timed_out) ;;
-      *) break ;;
-    esac
-    # Bounds the log downloads per poll.
-    ((logs < 8)) || break
+  repeat_count=1 repeat_first_url=$run_url repeat_first_sha=$head repeat_ids=$run_id repeat_since=$run_created
+  seen_shas=" $head "
+  # fd 3 keeps the run list away from the stdin of the commands below.
+  while read -r -u 3 id sha conclusion url created; do
+    [[ -n "$id" && "$conclusion" == failure ]] || break
+    # Past the log budget, older failed runs only move the date fix PRs must
+    # be newer than back to the start of the failure streak.
+    if ((capped || logs >= 5)); then
+      capped=1 repeat_since=$created
+      continue
+    fi
     jobs=$(gh api "repos/$intentd_repo/actions/runs/$id/jobs?per_page=100" --paginate 2>"$gh_err") ||
       { repeat_skipped "gh api jobs for Release-plz run $id on $intentd_repo failed"; break; }
     other_id=$(printf '%s\n' "$jobs" | python3 -c "$jobs_pages_py"'
 for job in jobs:
-    if job.get("name") == sys.argv[1] and job.get("conclusion") in ("failure", "timed_out"):
+    if job.get("name") == sys.argv[1] and job.get("conclusion") == "failure":
         print(job.get("id") or "")
         break
 ' "$job" 2>"$gh_err") ||
@@ -476,30 +480,54 @@ for job in jobs:
     other=$(job_final_error "$other_id") || break
     logs=$((logs + 1))
     [[ -n "$other" && "${other%%$'\t'*}" == "$key" ]] || break
-    repeat_first_url=$url repeat_first_sha=$sha repeat_ids+="|$id"
-    if [[ "$shas" != *" $sha "* ]]; then
-      shas+="$sha "
+    repeat_first_url=$url repeat_first_sha=$sha repeat_ids+="|$id" repeat_since=$created
+    if [[ "$seen_shas" != *" $sha "* ]]; then
+      seen_shas+="$sha "
       repeat_count=$((repeat_count + 1))
     fi
-  done <<<"$runs"
+  done 3<<<"$runs"
   ((repeat_count >= 2))
 }
 
 # Reads release_plz_verdict's locals and repeated_failure's repeat_*.
+# Candidate fixes: open PRs naming a failing run, or mentioning release-plz
+# and opened since the failure streak began (older PRs that mention it in
+# passing are not fixes). Release PRs (release-plz-* branches) never count.
 report_repeated_failure() {
   local prs pr
   echo "shipped-in: the intentd $job job concluded $detail on main $head ($run_url); $pending wait on the next intentd release (after v$version), which cannot start until the failure is fixed" >&2
   echo "shipped-in: repeated failure: the same error ended the $job job on $repeat_count main commits since $repeat_first_sha (first failing run $repeat_first_url): $repeat_line" >&2
   echo "shipped-in: a re-run will not help -- intentd main or its v$version release tag is broken and needs a fix" >&2
-  prs=$(gh api "repos/$intentd_repo/pulls?state=open&per_page=100" --paginate \
-    --jq ".[] | select((.title + \"\n\" + (.body // \"\")) | test(\"release[-_ ]?plz|$repeat_ids\"; \"i\")) | \"#\(.number) \(.title) (\(.html_url))\"" \
-    2>"$gh_err") ||
+  prs=$(gh api "repos/$intentd_repo/pulls?state=open&per_page=100" --paginate 2>"$gh_err") ||
     { repeat_skipped "gh api open pulls on $intentd_repo failed"; return 0; }
+  prs=$(printf '%s\n' "$prs" | python3 -c '
+import json, re, sys
+text = sys.stdin.read()
+decoder = json.JSONDecoder()
+pos, prs = 0, []
+while True:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        break
+    page, pos = decoder.raw_decode(text, pos)
+    prs.extend(page)
+since, run_ids = sys.argv[1], sys.argv[2].split("|")
+mention = re.compile(r"release[-_ ]?plz", re.I)
+for pr in prs:
+    if pr["head"]["ref"].startswith("release-plz-"):
+        continue
+    about = pr["title"] + "\n" + (pr.get("body") or "")
+    if any(run_id in about for run_id in run_ids) or (
+            mention.search(about) and pr["created_at"] >= since):
+        print("#%d %s (%s)" % (pr["number"], pr["title"], pr["html_url"]))
+' "$repeat_since" "$repeat_ids" 2>"$gh_err") ||
+    { repeat_skipped "could not read the open pulls on $intentd_repo"; return 0; }
   if [[ -z "$prs" ]]; then
-    echo "shipped-in: no open intentd PR mentions release-plz or the failing runs yet" >&2
+    echo "shipped-in: no open intentd PR names the failing runs or mentions release-plz since the failures began" >&2
     return 0
   fi
-  echo "shipped-in: open intentd PRs that mention release-plz or the failing runs -- wait on or help with them instead of asking for a re-run:" >&2
+  echo "shipped-in: open intentd PRs that may fix it -- wait on or help with them instead of asking for a re-run:" >&2
   while IFS= read -r pr; do
     echo "shipped-in:   $pr" >&2
   done <<<"$prs"
@@ -507,7 +535,7 @@ report_repeated_failure() {
 
 release_plz_verdict() {
   local intentd_idx=() i head prs run run_id run_url run_state run_conclusion verdict
-  local kind detail job job_id manifest version tag_sha status pending="" pending_count=0 pending_fe=0 run_number
+  local kind detail job job_id manifest version tag_sha status pending="" pending_count=0 pending_fe=0 run_number run_created
   for i in ${newest_uncarried_idx[@]+"${newest_uncarried_idx[@]}"}; do
     if [[ "${components[i]}" == intentd ]]; then
       intentd_idx+=("$i")
@@ -531,11 +559,12 @@ if data["total_count"] > len(data["workflow_runs"]):
 runs = [run for run in data["workflow_runs"] if run["head_sha"] == sys.argv[1]]
 if runs:
     run = max(runs, key=lambda run: run["run_number"])
-    print(run["id"], run["html_url"], run["status"], run.get("conclusion") or "none", run["run_number"])
+    print(run["id"], run["html_url"], run["status"], run.get("conclusion") or "none", run["run_number"],
+          run.get("created_at") or "")
 ' "$head" 2>"$gh_err") ||
     { release_plz_skipped "could not read the Release-plz runs on $intentd_repo"; return 0; }
   [[ -n "$run" ]] || return 0
-  read -r run_id run_url run_state run_conclusion run_number <<<"$run"
+  read -r run_id run_url run_state run_conclusion run_number run_created <<<"$run"
   # A run (or re-run attempt) still in flight has no verdict yet.
   [[ "$run_state" == completed ]] || return 0
   verdict=$(gh api "repos/$intentd_repo/actions/runs/$run_id/jobs?per_page=100" --paginate 2>"$gh_err") ||
@@ -616,7 +645,8 @@ for line in sys.stdin:
   # A verdict for a HEAD that moved meanwhile is stale: the next poll redoes it.
   [[ "$(gh api "repos/$intentd_repo/git/ref/heads/main" --jq .object.sha 2>"$gh_err")" == "$head" ]] || return 0
   if [[ "$kind" == failed ]]; then
-    if [[ -n "$job_id" ]] && repeated_failure; then
+    # A timed-out job proves nothing about main; only plain failures repeat.
+    if [[ -n "$job_id" && "$detail" == failure ]] && repeated_failure; then
       report_repeated_failure
       exit 5
     fi

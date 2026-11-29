@@ -1080,8 +1080,9 @@ promotions of deleted prereleases are not preserved by this retention policy.
   (`SHIPPED_IN_STALL_MINUTES` overrides the threshold; `0` disables the probe).
   A failed Release-plz job asks for a re-run unless the same final log error also
   failed it on an earlier main commit (consecutive failed runs, back to the last
-  success): then stderr says a re-run will not help, names the first failing run and
-  lists open intentd PRs that mention release-plz or the failing runs. It
+  success; timeouts, cancellations and network errors never count): then stderr says a
+  re-run will not help, names the first failing run and lists open intentd PRs that
+  name a failing run, or mention release-plz and were opened since the failures began. It
   exits 6 when every uncarried pair is an intentd commit on main that release-plz's
   "Release-plz no release needed" job confirms changed no package since the tag
   stderr names: it rides the next intentd release (a pending cloudlands-fe pair keeps
