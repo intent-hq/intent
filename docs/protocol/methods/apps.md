@@ -1028,8 +1028,11 @@ or any result. An app never reads a value. intentd injects a value only into a b
 | Linux, Intent OS | Secret Service (D-Bus `org.freedesktop.secrets`, the default collection) | attributes `{ service: "dev.intentapp.intentd.app-secrets", appId, name }`, label `Intent app <appId>: <name>` |
 
 - **No UI from the daemon.** intentd never lets the store show a prompt (macOS: no
-  authentication UI; Linux: it does not unlock a locked collection). A store that is
-  missing, locked or refuses the call is *unavailable* for that call.
+  authentication UI). On Linux it does not unlock a locked collection, create a
+  collection or answer a prompt, and it does not start a Secret Service through D-Bus
+  activation: with no owner of `org.freedesktop.secrets` or no default collection, the
+  store is unavailable. A store that is missing, locked or refuses the call is
+  *unavailable* for that call.
 - **Fallback.** When the store is unavailable at `provide`, intentd keeps the value in
   memory only (like §5.56) and answers `persisted: false`; the host tells the user that
   the value lasts until the daemon restarts. A headless remote daemon often has no
