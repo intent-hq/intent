@@ -24,10 +24,13 @@
 #
 # Exit codes: 0 = printed a carrying tag; 3 = no scanned release carries every
 # pair yet (stdout empty; stderr names the pairs the newest scanned release
-# misses); 5 = same, but the release pipeline needs a human to re-run a
-# workflow run named on stderr: intentd's Release-plz run for main HEAD
-# failed, or the active Release Alpha run on
-# intent-hq/cloudlands-fe looks stalled (a job queued longer than
+# misses); 5 = same, but the release pipeline needs a human: re-run the
+# workflow run named on stderr -- intentd's Release-plz run for main HEAD
+# failed once --, fix intentd main or its release tag when the same error
+# failed Release-plz on two or more main commits (stderr says a re-run will
+# not help and lists open intentd PRs that mention release-plz or the failing
+# runs), or re-run the active Release Alpha run on
+# intent-hq/cloudlands-fe when it looks stalled (a job queued longer than
 # SHIPPED_IN_STALL_MINUTES, default 30; 0 disables the probe) -- stderr names
 # the run, job and queue age; 6 = every uncarried pair is an intentd commit on
 # main that release-plz confirmed needs no release (no package changed since
@@ -104,7 +107,8 @@ fail() {
 # rate-limit probe below keeps its own file so the original text survives.
 gh_err=$(mktemp)
 probe_err=$(mktemp)
-trap 'rm -f "$gh_err" "$probe_err"' EXIT
+log_file=$(mktemp)
+trap 'rm -f "$gh_err" "$probe_err" "$log_file"' EXIT
 
 script_dir=.
 [[ "${BASH_SOURCE[0]}" == */* ]] && script_dir=${BASH_SOURCE[0]%/*}
@@ -360,9 +364,150 @@ release_plz_skipped() {
   probe_skipped "intentd release-plz probe" "$@"
 }
 
+# Repeated-failure probe for a failed Release-plz job: a broken manifest or an
+# unpackageable release tag fails `cargo package` the same way on every main
+# commit, so a re-run cannot pass. 2026-11-28: Release-plz PR runs
+# 46115097298 .. 46144980847 all failed in cargo package (intentd#3867's
+# manifest, then the v0.11.321 baseline tag, fixed by intentd#3888) while this
+# script kept asking for a re-run for ~24 h, and two workspaces opened
+# duplicate fixes (intentd#3884/#3885 and #3886). The probe reads the last
+# error line of the failed job's log and walks older completed main
+# Release-plz runs (cancelled ones are superseded and skipped) back to the
+# first one that succeeded, failed differently or failed in another job; the
+# same error on two or more main SHAs is a repeated failure. Best-effort: a
+# failure keeps the re-run advice and notes why.
+repeat_skipped() {
+  probe_skipped "intentd repeated-failure probe" "$@"
+}
+
+# The final error of a job log, as "<comparison key>\t<summary>": the last
+# `error:` line with its "Caused by:" lines. Runner timestamps, ANSI colours
+# and the runner's exit-code line are dropped; command output quoted in an
+# error chain (`cargo package failed: "...\n..."`) is unescaped first, so the
+# cargo error inside counts. Temp paths and commit SHAs are not differences.
+final_error_py='
+import re, sys
+ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+stamp = re.compile(r"^﻿?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?")
+error = re.compile(r"(?i)##\[error\]|error(\[[a-z0-9]+\])?:")
+runner_exit = re.compile(r"##\[error\]Process completed with exit code [0-9]+\.?$")
+lines = []
+with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
+    for line in log:
+        line = stamp.sub("", line.rstrip("\r\n")).replace("\\u{1b}", "\x1b")
+        lines.extend(ansi.sub("", line).replace("\t", " ").split("\\n"))
+last = None
+for n, line in enumerate(lines):
+    line = line.strip()
+    if error.match(line) and not runner_exit.match(line):
+        last = n
+if last is None:
+    sys.exit(0)
+found = [lines[last].strip()]
+n = last + 1
+while n < len(lines) and not lines[n].strip():
+    n += 1
+if n < len(lines) and lines[n].strip() == "Caused by:":
+    for line in lines[n + 1:]:
+        if not line[:1].isspace() or not line.strip().strip("\"\x27"):
+            break
+        found.append(line.strip())
+key = re.sub(r"/tmp/[^/\s`\x27\"]+", "/tmp/*", " ".join(found[:5]))
+key = re.sub(r"\b[0-9a-f]{40}\b", "<sha>", key)
+print("%s\t%s" % (key, " -- ".join(found[:3])[:400]))
+'
+
+# Logs carry ANSI colours, which newer gh refuses to print without
+# --allow-escape-sequences; older gh does not know the flag.
+job_final_error() {
+  if ! gh api "repos/$intentd_repo/actions/jobs/$1/logs" --allow-escape-sequences >"$log_file" 2>"$gh_err"; then
+    if ! grep -q 'unknown flag' "$gh_err" ||
+      ! gh api "repos/$intentd_repo/actions/jobs/$1/logs" >"$log_file" 2>"$gh_err"; then
+      repeat_skipped "gh api log of job $1 on $intentd_repo failed"
+      return 1
+    fi
+  fi
+  python3 -c "$final_error_py" "$log_file" 2>"$gh_err" ||
+    { repeat_skipped "could not read the log of job $1 on $intentd_repo"; return 1; }
+}
+
+# Reads release_plz_verdict's job, job_id, run_id, run_url, run_number and
+# head; sets repeat_* and succeeds only for a repeated failure.
+repeated_failure() {
+  local current key runs id sha conclusion url jobs other_id other shas logs=1
+  current=$(job_final_error "$job_id") || return 1
+  [[ -n "$current" ]] || return 1
+  IFS=$'\t' read -r key repeat_line <<<"$current"
+  # A network or 5xx error can repeat by chance; a re-run still helps.
+  ! grep -qiE "$transient_pattern|HTTP response: 5[0-9]{2}" <<<"$key" || return 1
+  runs=$(gh api "repos/$intentd_repo/actions/workflows/release-plz.yml/runs?branch=main&event=push&per_page=30" \
+    2>"$gh_err") ||
+    { repeat_skipped "gh api recent Release-plz runs on $intentd_repo failed"; return 1; }
+  runs=$(printf '%s\n' "$runs" | python3 -c '
+import json, sys
+current = int(sys.argv[1])
+runs = [run for run in json.load(sys.stdin)["workflow_runs"]
+        if run["run_number"] < current and run["status"] == "completed"
+        and run.get("conclusion") not in ("cancelled", "skipped")]
+for run in sorted(runs, key=lambda run: run["run_number"], reverse=True):
+    print(run["id"], run["head_sha"], run["conclusion"], run["html_url"])
+' "$run_number" 2>"$gh_err") ||
+    { repeat_skipped "could not read the recent Release-plz runs on $intentd_repo"; return 1; }
+  repeat_count=1 repeat_first_url=$run_url repeat_first_sha=$head repeat_ids=$run_id
+  shas=" $head "
+  while read -r id sha conclusion url; do
+    [[ -n "$id" ]] || break
+    case "$conclusion" in
+      failure | timed_out) ;;
+      *) break ;;
+    esac
+    # Bounds the log downloads per poll.
+    ((logs < 8)) || break
+    jobs=$(gh api "repos/$intentd_repo/actions/runs/$id/jobs?per_page=100" --paginate 2>"$gh_err") ||
+      { repeat_skipped "gh api jobs for Release-plz run $id on $intentd_repo failed"; break; }
+    other_id=$(printf '%s\n' "$jobs" | python3 -c "$jobs_pages_py"'
+for job in jobs:
+    if job.get("name") == sys.argv[1] and job.get("conclusion") in ("failure", "timed_out"):
+        print(job.get("id") or "")
+        break
+' "$job" 2>"$gh_err") ||
+      { repeat_skipped "could not read the jobs of Release-plz run $id on $intentd_repo"; break; }
+    [[ -n "$other_id" ]] || break
+    other=$(job_final_error "$other_id") || break
+    logs=$((logs + 1))
+    [[ -n "$other" && "${other%%$'\t'*}" == "$key" ]] || break
+    repeat_first_url=$url repeat_first_sha=$sha repeat_ids+="|$id"
+    if [[ "$shas" != *" $sha "* ]]; then
+      shas+="$sha "
+      repeat_count=$((repeat_count + 1))
+    fi
+  done <<<"$runs"
+  ((repeat_count >= 2))
+}
+
+# Reads release_plz_verdict's locals and repeated_failure's repeat_*.
+report_repeated_failure() {
+  local prs pr
+  echo "shipped-in: the intentd $job job concluded $detail on main $head ($run_url); $pending wait on the next intentd release (after v$version), which cannot start until the failure is fixed" >&2
+  echo "shipped-in: repeated failure: the same error ended the $job job on $repeat_count main commits since $repeat_first_sha (first failing run $repeat_first_url): $repeat_line" >&2
+  echo "shipped-in: a re-run will not help -- intentd main or its v$version release tag is broken and needs a fix" >&2
+  prs=$(gh api "repos/$intentd_repo/pulls?state=open&per_page=100" --paginate \
+    --jq ".[] | select((.title + \"\n\" + (.body // \"\")) | test(\"release[-_ ]?plz|$repeat_ids\"; \"i\")) | \"#\(.number) \(.title) (\(.html_url))\"" \
+    2>"$gh_err") ||
+    { repeat_skipped "gh api open pulls on $intentd_repo failed"; return 0; }
+  if [[ -z "$prs" ]]; then
+    echo "shipped-in: no open intentd PR mentions release-plz or the failing runs yet" >&2
+    return 0
+  fi
+  echo "shipped-in: open intentd PRs that mention release-plz or the failing runs -- wait on or help with them instead of asking for a re-run:" >&2
+  while IFS= read -r pr; do
+    echo "shipped-in:   $pr" >&2
+  done <<<"$prs"
+}
+
 release_plz_verdict() {
   local intentd_idx=() i head prs run run_id run_url run_state run_conclusion verdict
-  local kind detail job manifest version tag_sha status pending="" pending_count=0 pending_fe=0
+  local kind detail job job_id manifest version tag_sha status pending="" pending_count=0 pending_fe=0 run_number
   for i in ${newest_uncarried_idx[@]+"${newest_uncarried_idx[@]}"}; do
     if [[ "${components[i]}" == intentd ]]; then
       intentd_idx+=("$i")
@@ -386,11 +531,11 @@ if data["total_count"] > len(data["workflow_runs"]):
 runs = [run for run in data["workflow_runs"] if run["head_sha"] == sys.argv[1]]
 if runs:
     run = max(runs, key=lambda run: run["run_number"])
-    print(run["id"], run["html_url"], run["status"], run.get("conclusion") or "none")
+    print(run["id"], run["html_url"], run["status"], run.get("conclusion") or "none", run["run_number"])
 ' "$head" 2>"$gh_err") ||
     { release_plz_skipped "could not read the Release-plz runs on $intentd_repo"; return 0; }
   [[ -n "$run" ]] || return 0
-  read -r run_id run_url run_state run_conclusion <<<"$run"
+  read -r run_id run_url run_state run_conclusion run_number <<<"$run"
   # A run (or re-run attempt) still in flight has no verdict yet.
   [[ "$run_state" == completed ]] || return 0
   verdict=$(gh api "repos/$intentd_repo/actions/runs/$run_id/jobs?per_page=100" --paginate 2>"$gh_err") ||
@@ -401,7 +546,7 @@ import re
 stuck = ("failure", "timed_out", "startup_failure")
 for job in jobs:
     if job.get("conclusion") in stuck:
-        print("failed\t%s\t%s" % (job["conclusion"], job["name"]))
+        print("failed\t%s\t%s\t%s" % (job["conclusion"], job["name"], job.get("id") or ""))
         sys.exit(0)
 if sys.argv[1] in stuck:
     print("failed\t%s\tRelease-plz run" % sys.argv[1])
@@ -416,7 +561,7 @@ for job in jobs:
 ' "$run_conclusion" 2>"$gh_err") ||
     { release_plz_skipped "could not read the jobs of Release-plz run $run_id on $intentd_repo"; return 0; }
   [[ -n "$verdict" ]] || return 0
-  IFS=$'\t' read -r kind detail job <<<"$verdict"
+  IFS=$'\t' read -r kind detail job job_id <<<"$verdict"
   # Every open PR, like the readiness guard: search results can lag or cap.
   prs=$(gh api "repos/$intentd_repo/pulls?state=open&per_page=100" --paginate \
     --jq ".[] | select((.head.ref | startswith(\"release-plz-\")) and .head.repo.full_name == \"$intentd_repo\") | .number" \
@@ -471,6 +616,10 @@ for line in sys.stdin:
   # A verdict for a HEAD that moved meanwhile is stale: the next poll redoes it.
   [[ "$(gh api "repos/$intentd_repo/git/ref/heads/main" --jq .object.sha 2>"$gh_err")" == "$head" ]] || return 0
   if [[ "$kind" == failed ]]; then
+    if [[ -n "$job_id" ]] && repeated_failure; then
+      report_repeated_failure
+      exit 5
+    fi
     echo "shipped-in: the intentd $job job concluded $detail on main $head ($run_url); $pending wait on the next intentd release (after v$version), which cannot start until someone re-runs it" >&2
     exit 5
   fi
