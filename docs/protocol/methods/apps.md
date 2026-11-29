@@ -149,8 +149,9 @@ features; a level 3 manifest may list every feature. A level 3 feature in a leve
 manifest and any other value are `invalid-manifest`. The names `mcp`, `workspaceRead`
 and `agentTasks` are reserved for M2 and are `invalid-manifest` until a docs change
 defines them. The M3 features (from `clipboardWrite` down) need
-`intentAppsPrivileged: 1`. A daemon without it refuses a level 3 manifest at install
-with `level-unavailable` and an M3 feature with `invalid-manifest`.
+`intentAppsPrivileged: 1`. A daemon without it refuses an M3 feature with
+`invalid-manifest` (field `/permissions/features/<i>`), and then a level 3 manifest
+with `level-unavailable`. The feature check runs first.
 
 #### Bundle limits
 
@@ -294,6 +295,7 @@ directory is deleted when the install ends, on success or failure.
   "fileCount": 4,
   "sizeBytes": 18234,
   "permissions": { "level": 2, "features": ["models", "notifications"], "scopes": {} },   // requested, from the manifest; scopes {} without intentAppsPrivileged
+  // permissions.scopes is the manifest scopes with the defaults of Permission scopes applied
   "risk": { "tier": "standard", "flags": [] },   // M3: computed from permissions (see Risk tiers); { "standard", [] } without intentAppsPrivileged
   "window": { "width": 960, "height": 640, "minWidth": null, "minHeight": null, "resizable": true, "alwaysOnTop": false },
   "approval": {
@@ -688,7 +690,7 @@ optional). A level 1 or 2 manifest may have only the `openExternal` scope.
 "scopes": {
   "network": {
     "origins": ["https://api.github.com", "https://*.example.com"],  // req, 1–64 unique entries
-    "methods": ["GET", "POST"],         // optional, default ["GET", "HEAD"]; unique, from GET HEAD POST PUT PATCH DELETE OPTIONS
+    "methods": ["GET", "POST"],         // optional, default ["GET", "HEAD"]; 1–7 unique, from GET HEAD POST PUT PATCH DELETE OPTIONS
     "allowPrivateNet": false            // optional, default false
   },
   "exec": {
@@ -706,14 +708,16 @@ optional). A level 1 or 2 manifest may have only the `openExternal` scope.
       "GITHUB_TOKEN": { "origins": ["https://api.github.com"], "commands": [] }
     }
   },
-  "openExternal": { "schemes": ["https", "mailto"] }   // optional, default ["https"]
+  "openExternal": { "schemes": ["https", "mailto"] }   // optional; without the object the default is ["https"]; in the object schemes is req, 1–2 entries
 }
 ```
 
 - **Origin.** `"*"` (alone in the list) or `<scheme>://<host>[:<port>]` with scheme
   `https` or `http`, a lowercase ASCII host (IDNA A-labels) or an IP literal (IPv6 in
   brackets), no userinfo, path, query or fragment, at most 253 chars of host. A default
-  port is not written (`https://a.com:443` is invalid). `*.` as the first host label
+  port is not written (`https://a.com:443` is invalid). The written origin must equal
+  its WHATWG URL origin serialization (so no trailing dot, upper case, non-canonical
+  IPv6 or IPv4 forms), and each DNS label is `[a-z0-9-]` (no `_`). `*.` as the first host label
   matches every subdomain of the rest, not the rest itself; it cannot be followed by a
   public suffix of one label (`https://*.com` is invalid).
 - **Command.** `"*"` (alone in the list), a program name (1–255 chars of
@@ -722,11 +726,15 @@ optional). A level 1 or 2 manifest may have only the `openExternal` scope.
 - **fs entry.** `"$USER_PICK"` (at most once per list), an absolute path, or a path
   that starts with `~/` (the home directory of the daemon user). At most 4096 bytes, no
   NUL, no `..` segment. Path checks happen at approval and at each call, not at install.
+  The syntax does not depend on the daemon platform: an absolute path is `/…` or a drive
+  form `X:\…` / `X:/…` on every platform (and for absolute commands too); a path that
+  does not exist on the daemon host fails at approval or call time.
 - **Secret name.** The [§5.56 name rule](./secrets.md#names). A binding key must be
   in `names`. A binding `origins` entry must be in `network.origins`; a `commands` entry
   must be in `exec.commands` or be `"$SHELL"` (shell calls, see
   [`app.exec.run`](#appexecrun)). A name without a binding is bound to every granted
-  origin and every granted command, never to `"$SHELL"`.
+  origin and every granted command, never to `"$SHELL"`. In a binding, a missing
+  `origins` or `commands` list is `[]`: the name is bound to nothing of that kind.
 - **Schemes.** A unique subset of `"https"` and `"mailto"`. `file`, `javascript`,
   `data` and every other value are `invalid-manifest`.
 
@@ -768,7 +776,9 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
     folder picker for a `$USER_PICK` entry of the same list (at most 8 picks per list).
     The daemon canonicalizes each path (`realpath`); a missing path, a non-directory,
     or a path that is or contains a [blocked path](#blocked-paths) is
-    `path-outside-root`. A list may be empty only when its feature is not granted.
+    `path-outside-root`. A list may be empty when its feature is not granted, or when
+    the requested list contains `$USER_PICK` (the app then gets folders only from the
+    runtime pickers through [session path grants](#session-path-grants)).
   - `secrets`: `names` a non-empty subset; `bindings` the requested bindings
     restricted to the granted origins, commands and names (the daemon computes it; a
     given `bindings` must equal that result).
@@ -795,7 +805,7 @@ refuse it). At approval a root that *is* or is *inside* a blocked path is refuse
 **Sensitive paths** are `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.azure`,
 `~/.docker`, `~/.config/gcloud`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`,
 `~/.pypirc` and, on macOS, `~/Library/Keychains`. A broader root does not reach them
-(they are cut out like blocked paths). Only a root that is at or inside a sensitive
+(they are cut out like blocked paths, with `reason: "blocked"`). Only a root that is at or inside a sensitive
 path reaches it, and such a root is flagged `fs-sensitive`; the host shows it in the
 critical tier.
 
@@ -901,7 +911,8 @@ read access.
   At most 2 calls per app are in flight; a third is `rate-limited` with
   `retryAfterMs: 1000`. When the session ends (or the daemon stops) during a call, the
   daemon kills the process group the same way and answers `process-killed` if the
-  connection is still open. `signal` is the signal name (`"SIGKILL"`) or `null`;
+  connection is still open. `signal` is the name of the signal that ended the process
+  (`"SIGTERM"`, or `"SIGKILL"` after the grace period; Windows `null`) or `null`;
   `exitCode` is `null` when a signal ended the process.
 - **Prompt each time.** With `executionPolicy.exec: "prompt-each-time"`, each call
   first waits for a user answer through [App permission prompts](#app-permission-prompts).
@@ -926,11 +937,13 @@ read access.
 - A missing file or directory is `file-not-found`; a directory where a file is needed
   (or the reverse) is `invalid-params`. `write` with `mode: "create"` on an existing
   path is `file-exists`. `overwrite` writes a temporary file in the same directory and
-  renames it. `mkdir` of an existing directory answers `{ created: false }`.
+  renames it. `mkdir` of an existing directory answers `{ created: false }`; `mkdir`
+  of an existing file is `invalid-params`.
   `delete` of a missing path answers `{ deleted: false }`; a non-empty directory
   without `recursive` is `invalid-params`; a recursive delete never follows symlinks.
   Deleting a granted root itself is `path-outside-root`.
-- At most 8 `app.fs.*` calls per app are in flight; more is `rate-limited`.
+- At most 8 `app.fs.*` calls per app are in flight; more is `rate-limited` with
+  `retryAfterMs: 100`.
 
 #### Session path grants
 
@@ -942,7 +955,7 @@ manifest's `fs.read` or `fs.write` list, else `scope-denied`. `path` is canonica
 and checked against [blocked paths](#blocked-paths) like an approval root. A file path
 grants that one file. The grant lasts until the session ends, is not stored, and is
 returned resolved. An unknown or ended session is `session-invalid`. At most 64 grants
-per session.
+per session; a 65th is `invalid-params`.
 
 #### Secrets
 
@@ -964,7 +977,7 @@ or any result. An app never reads a value. intentd injects a value only into a b
   provided it answers `{ provided: true, requestId: null }`. Otherwise it creates (or
   reuses, per name) a pending request and publishes `app:secret-requested`; the host
   shows a masked input in host-owned UI, never in the app window. At most 4 pending
-  requests per app.
+  requests per app; a 5th is `rate-limited` with `retryAfterMs: 1000`.
 - `provide` needs a granted name, else `secret-not-bound`, and an approved app, else
   `not-approved`. It resolves the pending request for the name, replaces any earlier
   value and publishes `app:secrets-changed`. `forget` publishes it when it dropped a
@@ -1235,7 +1248,8 @@ the app window's own `webContents` and frame `intent-app://<appId>/`.
 
 **`on()` is synchronous.** It returns the unsubscribe function. An unknown event type
 throws `not-supported` synchronously; `on("shortcut", …)` without the `globalShortcuts`
-feature throws `forbidden` synchronously.
+feature, `on("tray-action", …)` without `tray` and `on("secrets-changed", …)` without
+`secrets` throw `forbidden` synchronously.
 
 **Rejection shape.** The raw `window.intent` rejects with a plain object
 `{ code, message, data? }` (`data` omitted when empty), not an `Error` instance,
