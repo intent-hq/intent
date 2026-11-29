@@ -2817,8 +2817,9 @@ the commit returns, in the background:
 1. **Home.** On an orchestrator, a workspace with a repository and no home
    gets one by the create rules ([choosing the home](#workspace-homes),
    step 2: the first row of the ordered machine list that can be a home
-   now). When no row can, the workspace stays without a home; move it with
-   `workspace.setHome`.
+   now). When no row can, the workspace stays without a home and the import
+   does not try again; move it with `workspace.setHome`. Its agents are
+   still placed.
 2. **Runners.** Each marked agent walks the
    [ordered machine list](#ordered-machine-list) with its provider and
    model, as an unplaced `agent.create` does, so the first row that offers
@@ -2827,12 +2828,19 @@ the commit returns, in the background:
    once; a cloud entry starts its sandbox at the agent's first message.
    The "This computer" row leaves the agent on this daemon. Each placement
    sends `agent:updated`.
-3. **No runner.** An agent that no row admits keeps its mark and gets a
+3. **No runner.** On an orchestrator, an agent that is not placed (no row
+   admits it, or its machine fails to record it) keeps its mark and gets a
    `blocker` attention request naming the refusal. Its next start
    (`agent.sendMessage` and the other starts in the
    [orchestrator table](#orchestrator-mode)) walks the list again; when
    that fails too, the start fails with the placement refusal instead of
-   `orchestrator-mode`.
+   `orchestrator-mode`. A start that arrives while a placement runs waits
+   for it. On any other daemon the agent loses its mark and runs on this
+   daemon, with no blocker.
+
+The home and runners are chosen once, after the commit. If the daemon stops
+first, an orchestrator places the agents at their next start and the workspace has no
+home until `workspace.setHome`.
 
 On an orchestrator the import also skips the local provider-install check
 of each agent's model selection: the machines run the providers, and
