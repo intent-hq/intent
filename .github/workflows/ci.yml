@@ -127,7 +127,8 @@ jobs:
       - run: node --test scripts/agent-eval/*.test.mjs
       - run: node --test scripts/check-breaking-token.test.mjs scripts/check-submodule-pins.test.mjs scripts/check-docs-pr-scope.test.mjs
 
-  # Standard-library-only Python suites run without submodules. Use the same
+  # Standard-library-only Python suites run without submodules, except the
+  # intentd-marked classes below on a PR that changes what they read. Use the same
   # entry point locally and in CI; tomllib requires Python 3.11 or newer.
   # Includes offline prerelease retention/deletion tests and a functional check
   # that their failures fail this target. No cleanup credentials or live scan.
@@ -166,6 +167,9 @@ jobs:
       # was ejected from the queue (intent#10293). When a file they read changes
       # (scripts/test-ci-event-policy.py checks this pathspec covers them), check
       # intentd out at its pin and make a missing file fail instead of skip.
+      # PRs only: the queue's shell-tests already runs these with intentd. A
+      # PR that only moves the intentd gitlink is covered upstream instead
+      # (intentd PRs run monorepo-consumer-checks).
       - name: Select intentd test changes
         id: intentd
         if: steps.select.outputs.selected == 'true'
@@ -174,7 +178,9 @@ jobs:
         run: |
           set -euo pipefail
           selected=true
-          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+          if [ "$EVENT" != pull_request ]; then
+            selected=false
+          elif git rev-parse -q --verify HEAD^2 >/dev/null; then
             changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
             if [ -z "$changed" ]; then selected=false; fi
           fi

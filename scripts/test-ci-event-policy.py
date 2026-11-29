@@ -525,6 +525,11 @@ class EventPolicy(unittest.TestCase):
         tests = steps[names.index('make test-scripts')]
         self.assertEqual(tests['env'], {'INTENT_REQUIRE_INTENTD':
                                         "${{ steps.intentd.outputs.selected == 'true' && '1' || '0' }}"})
+        queue = workflow('ci.yml')['jobs']['shell-tests']['steps']
+        queue_runs = [s.get('run', '') for s in queue]
+        self.assertIn('git submodule update --init --depth=1 packages/intentd', queue_runs,
+                      'python-tests leaves the queue run of these classes to shell-tests')
+        self.assertTrue(any('python3 -S -B scripts/test_rust_test_policy.py' in r for r in queue_runs))
         self.assertLess(names.index('Select intentd test changes'), names.index('make test-scripts'))
         self.assertLess(names.index('git submodule update --init --depth=1 packages/intentd'),
                         names.index('make test-scripts'))
@@ -550,7 +555,7 @@ class EventPolicy(unittest.TestCase):
         self.assertIn("scripts/test_rust_test_policy.py ('Makefile')", missing['Makefile'])
         self.assertIn("scripts/test_rust_test_policy.py ('itself')", missing['scripts/test_rust_test_policy.py'])
 
-    def test_intentd_test_selection_executes_real_diff_and_fails_open(self):
+    def test_intentd_test_selection_executes_real_diff_on_pull_requests(self):
         steps = workflow('ci.yml')['jobs']['python-tests']['steps']
         command = next(s['run'] for s in steps if s.get('name') == 'Select intentd test changes')
         with tempfile.TemporaryDirectory() as temp:
@@ -565,7 +570,7 @@ class EventPolicy(unittest.TestCase):
             git('add', '.')
             git('commit', '-qm', 'test: base')
             def run(event):
-                output = root/'output'
+                output = root/'.git/step-output'
                 output.unlink(missing_ok=True)
                 result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', command], cwd=root,
                     env={**os.environ, 'EVENT': event, 'GITHUB_OUTPUT': str(output)}, capture_output=True, text=True)
@@ -582,12 +587,13 @@ class EventPolicy(unittest.TestCase):
             for path in ('scripts/test_flake_triage.py', 'scripts/flake_triage.py', 'scripts/fixtures/a.json'):
                 pr_merge(path)
                 self.assertEqual(run('pull_request'), 'selected=false\n', path)
-            self.assertEqual(run('merge_group'), 'selected=true\n')
             for path in ('Makefile', '.github/workflows/ci.yml', 'scripts/test_rust_test_policy.py',
                          'scripts/resumable_nextest.py', 'scripts/intentd_checkout.py',
                          'scripts/_vendor/tomli/LICENSE', 'docs/protocol/fixtures/transfer-selection/contract.json'):
                 pr_merge(path)
                 self.assertEqual(run('pull_request'), 'selected=true\n', path)
+            # The queue's shell-tests runs these with intentd; do not run them twice.
+            self.assertEqual(run('merge_group'), 'selected=false\n')
             git('checkout', '-q', 'main')
             self.assertEqual(run('pull_request'), 'selected=true\n', 'a non-merge checkout must run the tests')
 

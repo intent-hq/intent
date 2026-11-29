@@ -1262,11 +1262,10 @@ with mock.patch.object(gate, 'transfer_fixture_identity', return_value=None):
             self.assertNotIn(blocker, unchanged)
             self.assertEqual(unchanged, "\n".join(help_text.splitlines()[1:]))
 
+@unittest.skipUnless(sys.platform == "linux", "canonical fixture integration needs Linux")
+@skip_unless_intentd("scripts/test-prepare-acp-callback-fixture.py", "canonical fixture integration needs intentd")
 class CallbackValidatorPortabilityTests(unittest.TestCase):
     def test_synthetic_suite_on_arm64_keeps_checks_and_skips_only_native_cli(self):
-        path = SCRIPT.parents[1] / "packages/intentd/scripts/test-prepare-acp-callback-fixture.py"
-        if not path.is_file() or sys.platform != "linux":
-            self.skipTest("canonical fixture integration needs intentd and Linux")
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(CallbackValidatorTests)
         expected_count = suite.countTestCases()
         result = unittest.TestResult()
