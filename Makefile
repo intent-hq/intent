@@ -744,15 +744,17 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy --workspace --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd --tests --features repository-test-fixtures --jobs $(BUILD_JOBS) -- -D warnings
 
-# The local twin of intentd CI store-postgres's first Clippy step. The
+# The local twin of intentd CI store-postgres's two Clippy steps. The
 # workspace clippy builds intent-store without its `postgres` feature, so the
 # Postgres backend and its tests compile to nothing there: an unused doc
 # comment on a parity_test! call passed make check and failed that job
-# (intentd#3672). A separate pass keeps the feature out of the workspace lint.
-# The orchestrator's Clippy step stays CI-only: with the feature on it rebuilds
-# every crate the orchestrator links.
-clippy-postgres: ensure-intentd-submodule ## cargo clippy -p intent-store --features postgres --all-targets -- -D warnings (CI store-postgres's Clippy step)
+# (intentd#3672). intentd-orchestrator builds only with that feature, so its
+# tests are invisible to the workspace lint too: one stopped compiling and
+# failed the merge queue after make check passed (intentd#3855). Separate
+# passes keep the feature out of the workspace lint.
+clippy-postgres: ensure-intentd-submodule ## cargo clippy intent-store and intentd-orchestrator --features postgres --all-targets -- -D warnings (both CI store-postgres Clippy steps)
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a
