@@ -479,7 +479,7 @@ Rules for an `app-package` upload, in addition to the §5.9 rules:
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `app.session.open` | `appId` (req) | `AppSession` (with `token`) |
+| `app.session.open` | `appId` (req), `hostBlockedPaths?` (M3) | `AppSession` (with `token`) |
 | `app.session.close` | `sessionId` (req) | `{ closed: boolean }` |
 | `app.session.attach` | `token` (req) | `AppSession` (without `token`) |
 | `app.session.grantPath` | `sessionId` (req), `path` (req), `access` (req) | `{ path }` (M3, user-only; see [Session path grants](#session-path-grants)) |
@@ -777,7 +777,7 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
     the user chose in the host's native folder picker for a `$USER_PICK` entry of the
     same list (at most 8 picks per list).
     The daemon canonicalizes each path (`realpath`); a missing path, a non-directory,
-    or a path that is or contains a [blocked path](#blocked-paths) is
+    or a path that is or is inside a [blocked path](#blocked-paths) is
     `path-outside-root`. A list may be empty when its feature is not granted, or when
     the requested list contains `$USER_PICK` (the app then gets folders only from the
     runtime pickers through [session path grants](#session-path-grants)).
@@ -808,7 +808,9 @@ root and every session path grant, with `path-outside-root` and `reason: "blocke
 the daemon data directory (the app library included), its config and state
 directories, its socket and named pipe paths, the owner token file and every auth
 token or credential file of the daemon, and the desktop host's profile directory when
-the host reports it at attach. A root that contains a blocked path stays valid at
+the host reports it in `app.session.open { hostBlockedPaths }` (at most 8 absolute
+paths of the host's own state, such as its profile directory; they apply to that
+session only and only when the daemon runs on the same machine). A root that contains a blocked path stays valid at
 call time, but the blocked subtree is cut out of it (`list` omits it, other calls
 refuse it). At approval a root that *is* or is *inside* a blocked path is refused.
 
@@ -869,7 +871,8 @@ read access.
   a sixth redirect is `network-error` with `detail: "too many redirects"`. `finalUrl` is
   the URL of the last response.
 - **Response.** `headers` has lowercase names; repeated headers are joined with `", "`
-  (`set-cookie` values with `"\n"`). The body is decoded from its content encoding.
+  (`set-cookie` values with `"\n"`). intentd sets `Accept-Encoding: gzip, deflate` itself (an app value is replaced) and
+  decodes those two; any other `Content-Encoding` is `network-error`.
   `maxResponseBytes` is 1–16777216 (default 16777216); a longer body is cut at the limit
   and `truncated` is true. TLS certificates are always verified.
 - **Limits.** `timeoutMs` 1000–60000 (default 30000) covers the whole call, redirects
@@ -951,6 +954,9 @@ read access.
   of an existing file is `invalid-params`.
   `delete` of a missing path answers `{ deleted: false }`; a non-empty directory
   without `recursive` is `invalid-params`; a recursive delete never follows symlinks.
+  `delete` is the one exception to realpath resolution: intentd resolves the parent
+  directory and removes the last entry itself, so deleting a symlink removes the link
+  and never touches its target.
   Deleting a granted root itself is `path-outside-root`.
 - At most 8 `app.fs.*` calls per app are in flight; more is `rate-limited` with
   `retryAfterMs: 100`.
