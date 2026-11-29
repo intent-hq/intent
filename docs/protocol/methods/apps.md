@@ -305,7 +305,7 @@ directory is deleted when the install ends, on success or failure.
     "grantedScopes": null,                   // M3: GrantedScopes | null (null unless approved or revoked, or nothing scoped granted)
     "executionPolicy": null                  // M3: { "exec": "auto" | "prompt-each-time" } | null (null unless exec is granted)
   },
-  "secrets": [],                             // M3: [{ "name": "GITHUB_TOKEN", "provided": false }] for granted secret names; never a value
+  "secrets": [],                             // M3: [{ "name": "GITHUB_TOKEN", "provided": false, "persisted": false }] for granted secret names; never a value
   "source": { "workspaceId": "ws-1", "path": "apps/pomodoro" },   // the workspace install source | null for a package install or when the workspace is gone
   "installedAt": "2026-11-26T11:59:00.000Z", // first install of this id
   "updatedAt": "2026-11-26T11:59:00.000Z",   // last install, approval or revoke
@@ -946,15 +946,18 @@ per session.
 
 #### Secrets
 
-Secret values live only in intentd memory, like [§5.56](./secrets.md#storage-and-lifetime):
-never in SQLite, settings, logs, tracing, events, audit rows or any result. An app never
-reads a value. intentd injects a value only into a bound `secretHeaders` or `secretEnv`.
+intentd keeps app secret values in the **OS credential store of the daemon host**
+([Secret storage](#secret-storage)), so they survive a daemon restart. A value is never
+in SQLite, settings, the app library directory, logs, tracing, Sentry, events, audit rows
+or any result. An app never reads a value. intentd injects a value only into a bound
+`secretHeaders` or `secretEnv`. This differs from agent secrets
+([§5.56](./secrets.md#storage-and-lifetime)), which stay memory-only.
 
 | Method | Caller | Params | Result |
 | --- | --- | --- | --- |
-| `app.secrets.list` | app | none | `{ secrets: [{ name, provided, origins, commands }] }` (granted names; the effective bindings) |
+| `app.secrets.list` | app | none | `{ secrets: [{ name, provided, persisted, origins, commands }] }` (granted names; the effective bindings) |
 | `app.secrets.request` | app | `name` (req), `reason?` (≤ 280 chars) | `{ provided: boolean, requestId: string \| null }` |
-| `app.secrets.provide` | user-only | `appId` (req), `name` (req), `value` (req, 1–8192 UTF-8 bytes, no NUL), `requestId?` | `{ provided: true }` |
+| `app.secrets.provide` | user-only | `appId` (req), `name` (req), `value` (req, 1–8192 UTF-8 bytes, no NUL), `requestId?` | `{ provided: true, persisted: boolean }` |
 | `app.secrets.forget` | administrator | `appId` (req), `name?` (all names when absent) | `{ forgotten: number }` |
 
 - `request` for a name that is not granted is `secret-not-bound`. When the value is
@@ -966,9 +969,37 @@ reads a value. intentd injects a value only into a bound `secretHeaders` or `sec
   `not-approved`. It resolves the pending request for the name, replaces any earlier
   value and publishes `app:secrets-changed`. `forget` publishes it when it dropped a
   value.
-- Values are dropped on `forget`, `app.revoke`, `app.uninstall`, an approval reset or a
-  new approval that removes the name, and a daemon restart. Pending requests end with
-  the session.
+- intentd deletes the stored value (from memory and from the credential store) on
+  `forget`, `app.revoke`, `app.uninstall`, an approval reset (a new bundle hash), and a
+  new approval that removes the name. A daemon restart keeps a persisted value; a value
+  that is not persisted is lost. Pending requests end with the session.
+
+#### Secret storage
+
+| Host OS | Store | Item identity |
+| --- | --- | --- |
+| macOS | Login Keychain, generic password | service `dev.intentapp.intentd.app-secrets`, account `<appId>/<name>` |
+| Windows | Credential Manager, generic credential (DPAPI, user scope) | target `intentd:app-secrets:<appId>/<name>` |
+| Linux, Intent OS | Secret Service (D-Bus `org.freedesktop.secrets`, the default collection) | attributes `{ service: "dev.intentapp.intentd.app-secrets", appId, name }`, label `Intent app <appId>: <name>` |
+
+- **No UI from the daemon.** intentd never lets the store show a prompt (macOS: no
+  authentication UI; Linux: it does not unlock a locked collection). A store that is
+  missing, locked or refuses the call is *unavailable* for that call.
+- **Fallback.** When the store is unavailable at `provide`, intentd keeps the value in
+  memory only (like §5.56) and answers `persisted: false`; the host tells the user that
+  the value lasts until the daemon restarts. A headless remote daemon often has no
+  store. `persisted` in `app.secrets.list` and `App.secrets` says where each value is.
+- **Reads.** intentd reads a persisted value when it injects it and may cache it in
+  memory for the daemon's life. A value it cannot read (store unavailable, item deleted
+  outside Intent, or access denied, for example after the daemon binary changed its
+  code signature) is `secret-missing`, and `provided` turns false; the app asks again.
+- **Index.** intentd keeps a non-secret index of `(appId, name)` pairs in its database
+  so it can answer `provided` without a store read and delete every item on uninstall.
+  At start it deletes store items of its service whose app is uninstalled, not approved
+  for the installed hash, or does not grant the name (for example after a crash during
+  an uninstall).
+- Store items are written with the daemon user's default access rules and are not
+  synchronized (macOS: not iCloud Keychain, `kSecAttrSynchronizable` false).
 
 #### App permission prompts
 
@@ -1276,8 +1307,9 @@ directory is a private temporary directory of the daemon. Installed files live u
 previous hash directory is deleted after a successful replace. App records, approvals
 and `app.storage` rows are in intent-store tables keyed by `appId`. Session tokens are
 memory-only. M3 adds the granted scopes and execution policy to the approval row and an
-audit table keyed by `appId`; secret values, session path grants and pending prompts are
-memory-only.
+audit table keyed by `appId`, and an index of provided secret names. Secret values are in
+the OS credential store ([Secret storage](#secret-storage)), or in memory when it is
+unavailable. Session path grants and pending prompts are memory-only.
 
 ### Capability probe
 
