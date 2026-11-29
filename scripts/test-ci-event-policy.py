@@ -121,6 +121,121 @@ def intentd_test_modules():
             if re.search(r'^[ \t]*@skip_unless_intentd\(', (ROOT / 'scripts' / f'{m}.py').read_text(), re.M)]
 
 
+VERSION_PIN_SKIP = re.compile(r'^the pinned intentd predates intentd#\d+')
+
+
+def callee(call):
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
+
+
+def scope_nodes(statements):
+    """Nodes of these statements, not descending into nested defs, classes or lambdas."""
+    stack = list(statements)
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(c for c in ast.iter_child_nodes(node)
+                     if not isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)))
+
+
+INTENTD_PATH = re.compile(r'^(?:\./)?packages/intentd(?:/|$)')
+
+
+def reads_names(expr, names):
+    return any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(expr))
+
+
+def reads_intentd(expr, names, roots):
+    """expr reads an intentd name or a repo packages/intentd path: one joined to
+    __file__ or a name derived from it, or unjoined (make test-scripts runs from
+    the repo root). A fixture such as `temp / "packages/intentd"` is not one."""
+    if reads_names(expr, names):
+        return True
+    joined = {id(n.right): n.left for n in ast.walk(expr) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)}
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and INTENTD_PATH.match(n.value)
+               and (id(n) not in joined or reads_names(joined[id(n)], roots | {'__file__'}))
+               for n in ast.walk(expr))
+
+
+def derived_names(statements, known, derives):
+    """`known` plus the names these statements assign from a value `derives(value, names)` accepts."""
+    names, assigns = set(known), [n for n in scope_nodes(statements) if isinstance(n, (ast.Assign, ast.AnnAssign))]
+    while True:
+        new = {t.id for n in assigns if n.value is not None and derives(n.value, names)
+               for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)} - names
+        if not new:
+            return names
+        names |= new
+
+
+def intentd_scope(statements, names, roots):
+    """(intentd names, repo-root names) visible in these statements."""
+    roots = derived_names(statements, roots, lambda value, found: reads_names(value, found | {'__file__'}))
+    return derived_names(statements, names, lambda value, found: reads_intentd(value, found, roots)), roots
+
+
+def hand_written_intentd_skips(source):
+    """'Class[.method] (line N)' for each skip whose condition reads packages/intentd
+    outside a scripts/intentd_checkout.py @skip_unless_intentd class or method.
+    Version-pin skips ("the pinned intentd predates intentd#N") are allowed."""
+    tree = ast.parse(source)
+    imported = {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom)
+                and n.module == 'intentd_checkout' for a in n.names if a.name == 'INTENTD'}
+    module_names, module_roots = intentd_scope(tree.body, imported, set())
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+
+    def marked(node):
+        return any(isinstance(d, ast.Call) and callee(d) == 'skip_unless_intentd' for d in node.decorator_list)
+
+    def class_marked(cls, seen=frozenset()):
+        return marked(cls) or any(isinstance(b, ast.Name) and b.id in classes and b.id not in seen
+                                  and class_marked(classes[b.id], seen | {cls.name}) for b in cls.bases)
+
+    def pinned(reason):
+        return isinstance(reason, ast.Constant) and isinstance(reason.value, str) \
+            and VERSION_PIN_SKIP.match(reason.value) is not None
+
+    def decorator_skips(node):
+        for d in node.decorator_list:
+            if isinstance(d, ast.Call) and callee(d) in ('skipUnless', 'skipIf') and d.args:
+                reason = d.args[1] if len(d.args) > 1 else next((k.value for k in d.keywords if k.arg == 'reason'), None)
+                if reads_intentd(d.args[0], module_names, module_roots) and not pinned(reason):
+                    yield d.lineno
+
+    def body_skips(fn):
+        names, roots = intentd_scope(fn.body, module_names, module_roots)
+        parents = {c: p for p in ast.walk(fn) for c in ast.iter_child_nodes(p)}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Raise):
+                call = node.exc
+                if not (isinstance(call, ast.Name) and call.id == 'SkipTest'
+                        or isinstance(call, ast.Call) and callee(call) == 'SkipTest'):
+                    continue
+            elif isinstance(node, ast.Call) and callee(node) == 'skipTest':
+                call = node
+            else:
+                continue
+            conditions, at = [], node
+            while at is not fn:
+                at = parents[at]
+                if isinstance(at, (ast.If, ast.While, ast.IfExp)):
+                    conditions.append(at.test)
+            reason = call.args[0] if isinstance(call, ast.Call) and call.args else None
+            if any(reads_intentd(c, names, roots) for c in conditions) and not pinned(reason):
+                yield node.lineno
+
+    found = []
+    for cls in classes.values():
+        if class_marked(cls):
+            continue
+        found += [f'{cls.name} (line {line})' for line in decorator_skips(cls)]
+        for fn in cls.body:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and not marked(fn):
+                found += [f'{cls.name}.{fn.name} (line {line})' for line in [*decorator_skips(fn), *body_skips(fn)]]
+    return sorted(found)
+
+
 def uncovered_intentd_test_reads(pathspec):
     """Files the intentd-marked modules read (named paths, the module itself, the
     marker and ci.yml) that the "Select intentd test changes" pathspec misses."""
@@ -554,6 +669,77 @@ class EventPolicy(unittest.TestCase):
                                                 ('Makefile', 'scripts/test_rust_test_policy.py')])
         self.assertIn("scripts/test_rust_test_policy.py ('Makefile')", missing['Makefile'])
         self.assertIn("scripts/test_rust_test_policy.py ('itself')", missing['scripts/test_rust_test_policy.py'])
+
+    def test_intentd_skips_use_the_shared_marker(self):
+        # intent#10319 review: CallbackValidatorPortabilityTests kept an inline
+        # skipTest on an intentd path, so it skipped on PRs that required intentd.
+        found = {f'scripts/{m}.py: {site}' for m in test_scripts_modules()
+                 for site in hand_written_intentd_skips((ROOT / 'scripts' / f'{m}.py').read_text())}
+        if found:
+            self.fail('mark these classes @skip_unless_intentd (scripts/intentd_checkout.py) instead of '
+                      'skipping on the intentd checkout by hand:\n' + '\n'.join(f'  {s}' for s in sorted(found)))
+
+    def test_intentd_skip_scan_rules(self):
+        header = ('import sys, unittest\nfrom pathlib import Path\n'
+                  'from intentd_checkout import skip_unless_intentd\n'
+                  'SCRIPT = Path(__file__).resolve()\nROOT = SCRIPT.parents[1]\n'
+                  'COMPONENT = ROOT / "packages/intentd"\nHELPERS = COMPONENT / "scripts"\n')
+        cases = {
+            'incident': ('class CallbackValidatorPortabilityTests(unittest.TestCase):\n'
+                         '    def test_a(self):\n'
+                         '        path = SCRIPT.parents[1] / "packages/intentd/scripts/x.py"\n'
+                         '        if not path.is_file() or sys.platform != "linux":\n'
+                         '            self.skipTest("needs intentd and Linux")\n',
+                         ['CallbackValidatorPortabilityTests.test_a (line 12)']),
+            'class decorator via a derived constant': (
+                '@unittest.skipUnless((HELPERS / "x.sh").is_file(), "initialize intentd")\n'
+                'class A(unittest.TestCase):\n    def test_a(self): pass\n', ['A (line 8)']),
+            'method skipIf': ('class A(unittest.TestCase):\n'
+                              '    @unittest.skipIf(not COMPONENT.is_dir(), "initialize intentd")\n'
+                              '    def test_a(self): pass\n', ['A.test_a (line 9)']),
+            'bare import and raise': ('from unittest import skipUnless, SkipTest\nclass A(unittest.TestCase):\n'
+                                      '    @skipUnless(Path("packages/intentd/x").exists(), "r")\n'
+                                      '    def test_a(self): pass\n'
+                                      '    def setUp(self):\n'
+                                      '        if not COMPONENT.exists():\n'
+                                      '            raise SkipTest("r")\n',
+                                      ['A.setUp (line 14)', 'A.test_a (line 10)']),
+            'marked class': ('@skip_unless_intentd("scripts/x.sh", "r")\nclass A(unittest.TestCase):\n'
+                             '    def setUp(self):\n'
+                             '        if not (COMPONENT / "y").is_file():\n'
+                             '            self.skipTest("r")\n', []),
+            'marked base and method': ('@skip_unless_intentd("scripts/x.sh", "r")\nclass A(unittest.TestCase):\n'
+                                       '    pass\nclass B(A):\n'
+                                       '    @unittest.skipUnless(COMPONENT.is_dir(), "r")\n'
+                                       '    def test_b(self): pass\n'
+                                       'class C(unittest.TestCase):\n'
+                                       '    @skip_unless_intentd("scripts/x.sh", "r")\n'
+                                       '    @unittest.skipUnless(COMPONENT.is_dir(), "r")\n'
+                                       '    def test_c(self): pass\n', []),
+            'version pin': ('class A(unittest.TestCase):\n'
+                            '    @unittest.skipUnless((COMPONENT / "scripts/new.py").is_file(),\n'
+                            '                         "the pinned intentd predates intentd#3103")\n'
+                            '    def test_a(self): pass\n', []),
+            'unrelated skips and scoped locals': ('import shutil\nclass A(unittest.TestCase):\n'
+                                                  '    @unittest.skipUnless(shutil.which("cargo"), "needs Cargo")\n'
+                                                  '    def test_a(self):\n'
+                                                  '        path = COMPONENT / "x"\n'
+                                                  '    def test_b(self):\n'
+                                                  '        path = ROOT / "Makefile"\n'
+                                                  '        if not path.is_file() or sys.platform != "linux":\n'
+                                                  '            self.skipTest("needs Linux")\n'
+                                                  '        if COMPONENT.is_dir():\n'
+                                                  '            pass\n'
+                                                  '    def test_c(self):\n'
+                                                  '        component = self.root / "mono/packages/intentd"\n'
+                                                  '        fixture = self.root / "packages/intentd"\n'
+                                                  '        done = run(cwd=component)\n'
+                                                  '        if done.returncode or not fixture.is_dir():\n'
+                                                  '            self.skipTest("needs Rust")\n', []),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(hand_written_intentd_skips(header + body), expected)
 
     def test_intentd_test_selection_executes_real_diff_on_pull_requests(self):
         steps = workflow('ci.yml')['jobs']['python-tests']['steps']
