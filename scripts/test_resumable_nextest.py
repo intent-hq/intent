@@ -24,6 +24,8 @@ SPEC = importlib.util.spec_from_file_location("resumable_nextest", SCRIPT)
 gate = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(gate)
+sys.path.insert(0, str(SCRIPT.parent))
+from intentd_checkout import skip_unless_intentd  # noqa: E402
 
 
 def setUpModule():
@@ -721,13 +723,13 @@ class CallbackFixtureManifestTests(unittest.TestCase):
                       self.manifest.component_files(INTENTD, self.manifest.PREPARE))
 
 
+@unittest.skipUnless(sys.platform == "linux", "canonical fixture integration needs Linux")
+@skip_unless_intentd("scripts/test-prepare-acp-callback-fixture.py", "canonical fixture integration needs intentd")
 class CallbackValidatorTests(unittest.TestCase):
     """Exercise the component verifier with its own synthetic fixture builder."""
 
     def setUp(self):
         path = SCRIPT.parents[1] / "packages/intentd/scripts/test-prepare-acp-callback-fixture.py"
-        if not path.is_file() or sys.platform != "linux":
-            self.skipTest("canonical fixture integration needs intentd and Linux")
         spec = importlib.util.spec_from_file_location("fixture_tests", path)
         fixture_tests = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fixture_tests)

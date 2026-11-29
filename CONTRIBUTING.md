@@ -658,7 +658,11 @@ and for any other changed file that matches the pathspec of the ci.yml
 lists cannot drift), and skips them when no module names the script.
 On pull requests, CI runs `make test-scripts` only when a file in that pathspec
 changed; `scripts/test-ci-event-policy.py` fails when a module names a tracked
-file (such as the vendored tomli `LICENSE`) the pathspec misses.
+file (such as the vendored tomli `LICENSE`) the pathspec misses. Test classes
+that read `packages/intentd` use `skip_unless_intentd` from
+`scripts/intentd_checkout.py`: they skip without the submodule, but when a file
+in the "Select intentd test changes" pathspec changes, python-tests checks
+intentd out and sets `INTENT_REQUIRE_INTENTD=1`, so a missing file fails instead.
 From the ci.yml `shell-tests` job (read from
 that job, so the lists cannot drift) it picks, for each changed `.sh` or `.py`
 script directly under `scripts/`, the suites that are the script itself, its

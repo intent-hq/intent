@@ -2,7 +2,8 @@
 
 The component must be initialized for integration cases. The shell-tests CI job
 runs this file directly (and requires the component); test-scripts can still run
-in a submodule-free checkout.
+in a submodule-free checkout, and PR python-tests checks intentd out and requires
+it when a file these cases read changes (scripts/intentd_checkout.py).
 """
 import json
 import os
@@ -18,6 +19,7 @@ import unittest.mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import rust_test_policy_manifest  # noqa: E402
+from intentd_checkout import skip_unless_intentd  # noqa: E402
 
 COMPONENT = ROOT / "packages/intentd"
 POLICY = "INTENTD_ASSERT_BOUND_CALLER"
@@ -45,8 +47,7 @@ def launcher_env(environ):
             and k not in CALLER_NAMES and k not in CI_NAMES}
 
 
-@unittest.skipUnless((COMPONENT / "scripts/with-test-policy.sh").is_file(),
-                     "initialize intentd for real launcher integration")
+@skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for real launcher integration")
 class RustTestPolicyTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="policy gate's ")
@@ -612,8 +613,7 @@ if is_test:
                         self.assertEqual(sum(c['args'][0] == command for c in calls), count, calls)
 
 
-@unittest.skipUnless((COMPONENT / "scripts/with-test-policy.sh").is_file(),
-                     "initialize intentd for real launcher integration")
+@skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for real launcher integration")
 class RunnerEnvironmentTests(unittest.TestCase):
     """The queue failure of intent#8303, reproduced on any host: the routes
     behave as locally even when the caller runs on a CI runner."""
@@ -764,8 +764,8 @@ class ManifestTests(unittest.TestCase):
                       rust_test_policy_manifest.component_files(COMPONENT, ROOT))
 
 
-@unittest.skipUnless((COMPONENT / "scripts/with-test-policy.sh").is_file() and shutil.which("node"),
-                     "initialize intentd and install Node for transfer launcher integration")
+@skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for transfer launcher integration")
+@unittest.skipUnless(shutil.which("node"), "install Node for transfer launcher integration")
 class RustTransferFixtureTests(unittest.TestCase):
     git = RustTestPolicyTests.git
     make = RustTestPolicyTests.make
