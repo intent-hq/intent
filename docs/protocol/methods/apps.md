@@ -355,7 +355,7 @@ app, and ends every session. A revoke drops the provided secret values too.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `app.install` | Exactly one source: `workspaceId` + `path`, or `uploadId` (`intentAppPackages: 1`). Plus `replace?: boolean` (default false), `dryRun?: boolean` (default false) | `{ app: App, replaced: boolean, approvalReset: boolean, dryRun: boolean }` |
+| `app.install` | Exactly one source: `workspaceId` + `path`, or `uploadId` (`intentAppPackages: 1`). Plus `replace?: boolean` (default false), `dryRun?: boolean` (default false), `previewGrant?` (M3, only with `dryRun: true`) | `{ app: App, replaced: boolean, approvalReset: boolean, dryRun: boolean }`; with `previewGrant` also `risk: { tier, flags }` |
 | `app.uninstall` | `appId` (req) | `{ removed: boolean }` |
 | `app.list` | none | `{ apps: App[] }` |
 | `app.get` | `appId` (req) | `{ app: App }` |
@@ -485,7 +485,7 @@ Rules for an `app-package` upload, in addition to the §5.9 rules:
 | `app.session.open` | `appId` (req), `hostBlockedPaths?` (M3) | `AppSession` (with `token`) |
 | `app.session.close` | `sessionId` (req) | `{ closed: boolean }` |
 | `app.session.attach` | `token` (req) | `AppSession` (without `token`) |
-| `app.session.grantPath` | `sessionId` (req), `path` (req), `access` (req) | `{ path }` (M3, user-only; see [Session path grants](#session-path-grants)) |
+| `app.session.grantPath` | `sessionId` (req), `path` (req), `access` (req), `riskAcknowledged?` (default false) | `{ path }` (M3, user-only; see [Session path grants](#session-path-grants)) |
 
 **Open.** User-only, on an administrator connection. The app must be `approved` for
 its installed hash, else `not-approved`. The token is 32 random bytes, hex-encoded. The
@@ -795,6 +795,13 @@ level 3 feature or a non-default `openExternal` scope is requested, else `"stand
   "prompt-each-time" }`. Default `"prompt-each-time"` when the granted exec scope has
   `exec-any-command` or `exec-shell`, else `"auto"`.
 - `riskAcknowledged` (boolean, default false): see [Risk tiers](#risk-tiers).
+- **Preview before install.** `app.install { dryRun: true, previewGrant }` checks a
+  proposed grant against the staged source before anything is installed. `previewGrant`
+  is `{ level, features, grantedScopes?, executionPolicy? }` with the `app.approve`
+  rules (no `bundleHash`, no `riskAcknowledged`). The result adds `risk` for the
+  proposed grant, and `app.approval` shows it as `approved` with the canonical values. It
+  is user-only (an agent gets `-32003 { code: "forbidden", detail: "user-only" }`) and,
+  like every `dryRun`, stores nothing and keeps the upload.
 - `dryRun` (boolean, default false): validate the whole call, then answer with the
   would-be `App` (`approval.status: "approved"`, with the canonical `grantedScopes`
   and the effective `executionPolicy`) and the `risk` of the **proposed grant**, and
@@ -980,6 +987,13 @@ grants that one file. The grant lasts until the session ends, is not stored, and
 returned resolved. An unknown or ended session is `session-invalid`. At most 64 grants
 per session; a 65th is `invalid-params`.
 
+A session grant gets the same critical flags as an approval root: `fs-sensitive` when
+the resolved path is or is inside a [sensitive path](#blocked-paths), and
+`fs-write-broad` for a write grant of the home directory, an ancestor of it, or `/`.
+With either flag, `riskAcknowledged: true` is required, else `risk-not-acknowledged`
+with `flags` and nothing is granted. The host asks for it in host-owned UI after the
+picker (a critical confirmation naming the folder), never in the app window.
+
 #### Secrets
 
 intentd keeps app secret values in the **OS credential store of the daemon host**
@@ -1046,6 +1060,15 @@ or any result. An app never reads a value. intentd injects a value only into a b
   At start it deletes store items of its service whose app is uninstalled, not approved
   for the installed hash, or does not grant the name (for example after a crash during
   an uninstall).
+- **Deletes that cannot finish.** Every delete (forget, revoke, uninstall, approval
+  reset, a grant that drops the name) first drops the memory copy and writes a durable
+  *pending delete* marker for the item in the index, then deletes the store item. When
+  the store is unavailable, the marker stays: the name is `provided: false`, every use
+  is `secret-missing`, and intentd never reads or injects that store item again. intentd
+  retries the delete at start and before each later store call, and removes the marker
+  only after the store confirms. A later `provide` for the name writes a new item and
+  clears the marker only after the old item is gone. The result of the call does not
+  wait for the store: `forget` counts a name with a marker as forgotten.
 - Store items are written with the daemon user's default access rules and are not
   synchronized (macOS: not iCloud Keychain, `kSecAttrSynchronizable` false).
 
@@ -1323,7 +1346,10 @@ because only plain objects survive `contextBridge` intact. The SDK turns it into
 Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
 
 - **When.** A user-started install calls `app.install { dryRun: true }` and opens the
-  dialog at once with the would-be `App`. An agent install (an agent calls `app.install` from its workspace,
+  dialog at once with the would-be `App`. On **Approve & Install** the host calls
+  `app.install` (not `dryRun`) and then `app.approve` with the returned `bundleHash`.
+  When that hash differs from the dry-run hash (the source changed), the host does not
+  approve: it shows the dialog again for the new bundle. An agent install (an agent calls `app.install` from its workspace,
   seen as `app:installed` with a `pending` app) never steals focus: the App Library shows
   a pending badge and a **Review & Approve** action that opens the dialog.
 - **Header.** Icon, name, version, the source (workspace and path, or "Package"), the
@@ -1339,7 +1365,8 @@ Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
      flag. **Ask before each command** (`executionPolicy.exec`) defaults on when the
      exec grant has `exec-any-command` or `exec-shell`.
 - **Friction.** The host gets the flags of the current selection from
-  `app.approve { dryRun: true }`. While the current selection has a critical flag, **Approve & Install**
+  `app.install { dryRun: true, previewGrant }` before the install, and from
+  `app.approve { dryRun: true }` for an installed app (Review & Approve). While the current selection has a critical flag, **Approve & Install**
   stays disabled until the user ticks a risk acknowledgement checkbox; the host then
   sends `riskAcknowledged: true`. A declined feature or scope is left out of
   `features` / `grantedScopes`.
