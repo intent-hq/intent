@@ -862,8 +862,9 @@ read access.
   resolved address (or an IP literal host) is loopback (`127.0.0.0/8`, `::1`),
   unspecified (`0.0.0.0/8`, `::`), private (`10.0.0.0/8`, `172.16.0.0/12`,
   `192.168.0.0/16`, `fc00::/7`), shared (`100.64.0.0/10`), link-local
-  (`169.254.0.0/16`, `fe80::/10`), multicast, broadcast, or an IPv4-mapped or
-  IPv4-compatible IPv6 form of these. It then connects only to a checked address, so DNS
+  (`169.254.0.0/16`, `fe80::/10`), deprecated site-local (`fec0::/10`), multicast,
+  broadcast, or an IPv6 form that embeds a blocked IPv4 address: IPv4-mapped,
+  IPv4-compatible, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) and 6to4 (`2002::/16`). It then connects only to a checked address, so DNS
   rebinding cannot reach a blocked one. The daemon never uses a proxy for app fetches.
 - **Redirects.** The daemon follows at most 5 redirects. It checks each hop like the
   first request (origin, method, private networks). A `303`, and a `301` or `302` for a
