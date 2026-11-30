@@ -23,6 +23,7 @@ import glob
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -30,8 +31,10 @@ import subprocess
 import sys
 import tempfile
 
+# The folder name carries the owning wrapper's PID, so a sweep never takes the
+# folder of a live run (a reused PID only delays a sweep).
 PREFIX = "intent-scratch-pg-"
-OWNER = "owner.pid"
+OWNED = re.compile(re.escape(PREFIX) + r"(\d+)-")
 START_ATTEMPTS = 5
 # pgserver 0.1.4 ships wheels for CPython 3.9-3.12 only.
 PGSERVER_PYTHON = "3.12"
@@ -52,6 +55,15 @@ max_connections = 200
 
 class Failure(Exception):
     pass
+
+
+class Interrupted(Exception):
+    pass
+
+
+# Signals the wrapper got. Helpers and the command run in their own sessions, so
+# a terminal Ctrl-C reaches them only through the wrapper, exactly once.
+received = []
 
 
 def say(label, message):
@@ -114,11 +126,15 @@ def stop(bin_dir, folder):
 
 
 def owner_alive(folder):
+    owner = OWNED.match(folder.name)
+    if not owner:
+        return True
     try:
-        pid = int((folder / OWNER).read_text())
-        os.kill(pid, 0)
-    except (OSError, ValueError):
+        os.kill(int(owner.group(1)), 0)
+    except ProcessLookupError:
         return False
+    except OSError:
+        pass
     return True
 
 
@@ -135,20 +151,34 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def start(label, bin_dir, folder):
+def check_interrupted():
+    if received:
+        raise Interrupted
+
+
+def start(label, bin_dir, folder, password):
     data = folder / "data"
     log = folder / "server.log"
-    initdb = subprocess.run([str(bin_dir / "initdb"), "-D", str(data), "-U", "postgres", "-A", "trust",
-                             "-E", "UTF8", "--no-sync"], capture_output=True, text=True)
+    pwfile = folder / "password"
+    pwfile.write_text(password + "\n")
+    # A password, not trust: any local user can reach 127.0.0.1, and a
+    # superuser can run programs as this user (COPY ... FROM PROGRAM).
+    initdb = subprocess.run([str(bin_dir / "initdb"), "-D", str(data), "-U", "postgres", "-A", "scram-sha-256",
+                             f"--pwfile={pwfile}", "-E", "UTF8", "--no-sync"],
+                            capture_output=True, text=True, start_new_session=True)
+    pwfile.unlink()
+    check_interrupted()
     if initdb.returncode != 0:
-        raise Failure(f"initdb failed (Postgres refuses to run as root):\n{initdb.stdout}{initdb.stderr}")
+        raise Failure(f"initdb failed:\n{initdb.stdout}{initdb.stderr}")
     config = data / "postgresql.conf"
     base_config = config.read_text()
     for _ in range(START_ATTEMPTS):
         port = free_port()
         config.write_text(base_config + CONFIG.format(port=port))
         started = subprocess.run([str(bin_dir / "pg_ctl"), "-D", str(data), "-l", str(log), "-w", "-t", "60",
-                                  "start"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                                  "start"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
+        check_interrupted()
         if started.returncode == 0:
             return port
         server_log = log.read_text(errors="replace") if log.exists() else ""
@@ -158,30 +188,50 @@ def start(label, bin_dir, folder):
     raise Failure(f"pg_ctl start lost the port race {START_ATTEMPTS} times")
 
 
+def signal_group(child, signum):
+    try:
+        os.killpg(child.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
 def run(label, command):
+    if os.geteuid() == 0:
+        raise Failure("Postgres refuses to run as root; run PG=1 as an ordinary user")
     bin_dir = find_bin_dir(label)
     sweep(label, bin_dir)
-    folder = Path(tempfile.mkdtemp(prefix=PREFIX))
+    folder = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}-"))
     child = None
-    received = []
+    forwarded = []
 
     def forward(signum, _frame):
         received.append(signum)
-        if child is not None and child.poll() is None:
-            child.send_signal(signum)
+        if child is not None:
+            forwarded.append(signum)
+            signal_group(child, signum)
 
     previous = {signum: signal.signal(signum, forward) for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
-        (folder / OWNER).write_text(str(os.getpid()))
-        port = start(label, bin_dir, folder)
-        if received:
-            return 128 + received[0]
-        url = f"postgres://postgres@127.0.0.1:{port}/postgres"
-        say(label, f"scratch Postgres on {url} ({bin_dir}); INTENT_STORE_REQUIRE_PG=1, removed after the run")
+        password = secrets.token_hex(16)
+        port = start(label, bin_dir, folder, password)
+        url = f"postgres://postgres:{password}@127.0.0.1:{port}/postgres"
+        say(label, f"scratch Postgres on postgres://postgres:***@127.0.0.1:{port}/postgres ({bin_dir});"
+                   " INTENT_STORE_REQUIRE_PG=1, removed after the run")
         env = dict(os.environ, INTENT_STORE_TEST_PG_URL=url, INTENT_STORE_REQUIRE_PG="1")
-        child = subprocess.Popen(command, env=env)
+        check_interrupted()
+        child = subprocess.Popen(command, env=env, start_new_session=True)
+        # A signal that landed while Popen ran found no child to forward to.
+        if received and not forwarded:
+            forwarded.append(received[0])
+            signal_group(child, received[0])
         status = child.wait()
         return 128 - status if status < 0 else status
+    except Interrupted:
+        return 128 + received[0]
+    except Failure:
+        if received:
+            return 128 + received[0]
+        raise
     finally:
         stop(bin_dir, folder)
         for signum, handler in previous.items():

@@ -129,7 +129,8 @@ that read `INTENT_STORE_TEST_PG_URL` against a throwaway server, with skipping
 off, and deletes it afterwards (the Neki tests still need `INTENT_STORE_NEKI_URL`):
 `make test-select PG=1 FEATURES=intentd-orchestrator/postgres E='binary(tenant_settings)'`.
 `scripts/scratch_postgres.py` makes a cluster in a temp folder (fsync off, a
-free `127.0.0.1` port), sets `INTENT_STORE_TEST_PG_URL` and
+free `127.0.0.1` port, a random password; Postgres refuses to run as root,
+so `PG=1` fails in root sandboxes), sets `INTENT_STORE_TEST_PG_URL` and
 `INTENT_STORE_REQUIRE_PG=1` as CI's `store-postgres` job does, and stops and
 deletes it when the run ends, fails or is interrupted; the next run removes a
 folder left by a killed run. It uses the first of `PG_BIN`, `pg_config`,

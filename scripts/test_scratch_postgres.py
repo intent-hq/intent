@@ -4,16 +4,21 @@ Failure modes the wrapper must handle:
   1. the command fails: its exit code passes through, and Postgres is still
      stopped and its folder deleted;
   2. the command must see the URL and INTENT_STORE_REQUIRE_PG=1, so no
-     Postgres test can skip;
+     INTENT_STORE_TEST_PG_URL test can skip; the server needs a password, so
+     other users on a shared host cannot connect as superuser;
   3. initdb fails: the command never runs, the folder is deleted;
   4. the server loses a port race: start retries on another port;
   5. `pg_ctl stop` fails: the postmaster is killed anyway;
   6. the wrapper gets SIGTERM / SIGINT: the command ends, then cleanup runs;
-  7. a wrapper killed outright left a folder: the next run sweeps it;
+     a terminal Ctrl-C reaches the command once, not twice, and during
+     startup it exits 130 rather than reporting a startup failure;
+  7. a wrapper killed outright left a folder: the next run sweeps it, but
+     never the folder of a run that is still alive;
   8. no Postgres binaries: a clear error naming how to get them.
 """
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -28,7 +33,11 @@ SCRIPT = ROOT / "scripts/scratch_postgres.py"
 INITDB = """#!/usr/bin/env bash
 set -eu
 [ -z "${FAKE_INITDB_FAIL:-}" ] || { echo "initdb: boom" >&2; exit 1; }
-while [ $# -gt 0 ]; do case "$1" in -D) data="$2"; shift 2;; *) shift;; esac; done
+printf '%s\n' "$@" >"$FAKE_STATE/initdb-args"
+if [ -n "${FAKE_INITDB_SLEEP:-}" ]; then touch "$FAKE_STATE/initdb-started"; sleep "$FAKE_INITDB_SLEEP"; fi
+while [ $# -gt 0 ]; do
+  case "$1" in -D) data="$2"; shift 2;; --pwfile=*) cp "${1#--pwfile=}" "$FAKE_STATE/password"; shift;; *) shift;; esac
+done
 mkdir -p "$data"
 : >"$data/postgresql.conf"
 """
@@ -58,16 +67,45 @@ esac
 """
 
 
+# Counts the SIGINTs it gets and exits 130 shortly after the first.
+COUNT_SIGINTS = """import os, signal, sys, time
+seen = []
+signal.signal(signal.SIGINT, lambda *_: seen.append(1))
+open(sys.argv[1], "w").close()
+while not seen:
+    time.sleep(0.01)
+time.sleep(0.5)
+open(sys.argv[2], "w").write(str(len(seen)))
+sys.exit(130)
+"""
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    # A killed child of the fake pg_ctl may linger as a zombie of init.
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except OSError:
-        return True
+    # A killed child of the fake pg_ctl may linger as a zombie until init
+    # (Linux) or launchd (macOS) reaps it.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return bool(state.strip()) and not state.strip().startswith("Z")
+
+
+def wait_dead(pid, timeout=10):
+    deadline = time.monotonic() + timeout
+    while alive(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def wait_for(path, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{path.name} never appeared")
+        time.sleep(0.05)
 
 
 class ScratchPostgresTests(unittest.TestCase):
@@ -113,7 +151,7 @@ class ScratchPostgresTests(unittest.TestCase):
     def assert_cleaned_up(self):
         self.assertEqual(list(self.tmp.glob("intent-scratch-pg-*")), [], "the data folder must be deleted")
         for pid in self.postmasters():
-            self.assertFalse(alive(pid), f"postmaster {pid} is still running")
+            self.assertTrue(wait_dead(pid), f"postmaster {pid} is still running")
 
     def test_command_sees_the_database_and_cannot_skip(self):
         probe = ("import os; print(os.environ['INTENT_STORE_TEST_PG_URL']);"
@@ -122,8 +160,13 @@ class ScratchPostgresTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         url, require = result.stdout.splitlines()[-2:]
         port = (self.state / "ports").read_text().split()[-1]
-        self.assertEqual(url, f"postgres://postgres@127.0.0.1:{port}/postgres")
+        match = re.fullmatch(rf"postgres://postgres:([0-9a-f]{{32}})@127\.0\.0\.1:{port}/postgres", url)
+        self.assertIsNotNone(match, url)
         self.assertEqual(require, "1")
+        self.assertEqual((self.state / "password").read_text().strip(), match.group(1))
+        initdb_args = (self.state / "initdb-args").read_text().split("\n")
+        self.assertIn("scram-sha-256", initdb_args, "trust auth would let any local user in as superuser")
+        self.assertNotIn(match.group(1), result.stderr, "the password stays out of the log")
         self.assertIn("[test-select] scratch Postgres", result.stderr)
         self.assert_cleaned_up()
 
@@ -169,6 +212,32 @@ class ScratchPostgresTests(unittest.TestCase):
                 self.assertEqual(wrapper.returncode, 128 + signum, stderr)
                 self.assert_cleaned_up()
 
+    def test_terminal_ctrl_c_reaches_the_command_once(self):
+        ready, count = self.state / "ready", self.state / "count"
+        # Ctrl-C sends SIGINT to the whole foreground process group.
+        wrapper = subprocess.Popen(self.argv(sys.executable, "-c", COUNT_SIGINTS, str(ready), str(count)),
+                                   env=self.env(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True)
+        wait_for(ready)
+        os.killpg(wrapper.pid, signal.SIGINT)
+        _, stderr = wrapper.communicate(timeout=30)
+        self.assertEqual(wrapper.returncode, 130, stderr)
+        self.assertEqual(count.read_text(), "1")
+        self.assert_cleaned_up()
+
+    def test_ctrl_c_during_startup_exits_130_without_running_the_command(self):
+        marker = self.state / "ran"
+        wrapper = subprocess.Popen(self.argv("touch", str(marker)), env=self.env(FAKE_INITDB_SLEEP="1"),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        wait_for(self.state / "initdb-started")
+        os.killpg(wrapper.pid, signal.SIGINT)
+        _, stderr = wrapper.communicate(timeout=30)
+        self.assertEqual(wrapper.returncode, 130, stderr)
+        self.assertNotIn("failed", stderr)
+        self.assertFalse(marker.exists())
+        self.assert_cleaned_up()
+
     def test_folder_of_a_killed_wrapper_is_swept_by_the_next_run(self):
         command_pid = self.state / "command.pid"
         wrapper = subprocess.Popen(self.argv("sh", "-c", f'echo $$ >"{command_pid}"; exec sleep 300'),
@@ -182,9 +251,14 @@ class ScratchPostgresTests(unittest.TestCase):
         wrapper.wait(timeout=30)
         self.assertEqual(len(list(self.tmp.glob("intent-scratch-pg-*"))), 1)
         self.assertTrue(alive(self.postmasters()[0]), "the orphaned server outlives its wrapper")
+        # A run that is still alive (this test process) keeps its folder.
+        live = self.tmp / f"intent-scratch-pg-{os.getpid()}-live"
+        live.mkdir()
         result = self.run_wrapper("true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("removed a leftover scratch Postgres", result.stderr)
+        self.assertTrue(live.is_dir(), "a live run's folder was swept")
+        live.rmdir()
         self.assert_cleaned_up()
 
     def test_missing_binaries_name_how_to_get_them(self):
