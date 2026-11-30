@@ -595,7 +595,7 @@ caller that is not an app principal (the administrator included) gets
 | `app.storage.list` | `prefix?` (default `""`), `cursor?`, `limit?` (1–1000, default 100) | `{ keys: string[], nextCursor: string \| null }` |
 | `app.notify` | `title` (req), `body?`, `tag?` | `{ notificationId: string }` |
 | `app.models.list` | none | `{ defaultProvider: string \| null, providers: AppModelProvider[] }` |
-| `app.complete` | `prompt` (req), `system?`, `provider?`, `model?`, `reasoningEffort?`, `timeoutMs?` | `{ available: true, text, provider, model }` or `{ available: false, reason }` |
+| `app.complete` | `prompt` (req), `system?`, `provider?`, `model?`, `reasoningEffort?`, `timeoutMs?`, `tools?` | `{ available: true, text, provider, model, tools?, toolUses? }` or `{ available: false, reason }` |
 
 **Storage.** A durable key-value store per app id, in the daemon database. It is kept
 across `replace` installs and revokes and deleted by uninstall.
@@ -628,8 +628,13 @@ that are registered on this daemon.
   "available": true,                    // false when the adapter cannot run
   "reason": null,                       // string when available is false (display only, never parse)
   "defaultModel": "claude-opus-5-5",    // string | null (provider default)
-  "models": [ { "id": "claude-opus-5-5", "displayName": "Claude Opus 5.5" } ] }
+  "models": [ { "id": "claude-opus-5-5", "displayName": "Claude Opus 5.5" } ],
+  "webTools": true }                    // app.complete can run web search + web fetch
 ```
+
+`webTools` is `true` for claude-code and its profiles when the call runs on this daemon.
+It is `false` for every other provider and on an orchestrator (the call runs on a
+machine without tools). Older daemons omit it; treat a missing value as `false`.
 
 `defaultProvider` is the effective default provider of `agent.completeOnce`, or `null`
 when it has none or it is not one-shot-capable. Models come from the `models.list`
@@ -651,15 +656,30 @@ does not call `agent.completeOnce` and does not change §5.32.
   is not used and not set by `app.complete`.
 - `prompt`: 1–200000 chars. `system`: at most 50000 chars; it is the system prompt.
   `reasoningEffort` has the completeOnce meaning.
-- `timeoutMs`: 1000–300000, default 120000; expiry is `-32603 { code: "timeout" }` and
-  the provider process is reaped.
+- `timeoutMs`: 1000–300000, default 120000 (240000 when web tools run); expiry is
+  `-32603 { code: "timeout" }` and the provider process is reaped.
+- `tools`: an allowlist of tool groups. `"web"` is the only name: the provider's web
+  search and web fetch tools. Any other name, or a value that is not an array of
+  strings, is `invalid-params`. When omitted (or `[]`), the call has no tools, as before.
+  With `["web"]` on a provider whose `webTools` is `true`, the session enables only
+  those two tools: no file, shell or edit tools and no MCP servers. claude-code gets
+  `_meta.claudeCode.options.tools` and `allowedTools` of `["WebSearch", "WebFetch"]`,
+  and the daemon approves (`allow_once`) only a permission request for those two tools;
+  it denies every other request. On a provider without web tools the call runs without
+  tools.
+- When the call sends `tools`, the result also has `tools` (the tool groups the call
+  could use: `["web"]`, or `[]` when the provider has no web tools) and `toolUses`
+  (the tool calls of the turn, in order: `{ name: string | null, title: string }`, where
+  `name` is the provider's tool name such as `"WebSearch"` and `title` is its display
+  text, such as the query or URL). Without `tools`, the result is unchanged.
 - At most 2 calls per app are in flight; a third is `rate-limited` with
   `retryAfterMs: 1000`.
 - A selected provider whose adapter cannot run (`available: false` in
   `app.models.list`), or no provider at all (`provider` omitted and `defaultProvider`
   is `null`), is the typed `{ available: false, reason }` result, not an error.
 - The result echoes the `provider` and `model` that ran. Model calls use the owner's
-  provider sign-in; the daemon logs each call with `appId` for audit.
+  provider sign-in; the daemon logs each call with `appId` for audit, and logs the
+  tool names and count of a call that used tools.
 
 ### Privileged capabilities (M3)
 
