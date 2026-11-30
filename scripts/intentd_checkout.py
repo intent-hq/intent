@@ -33,9 +33,14 @@ def skip_unless_intentd(relative: str, reason: str, *, component: Path = INTENTD
         raise AssertionError(message)
 
     def decorate(target):
+        # An inner skip (e.g. a version pin) must not hide the failure.
         if isinstance(target, type):
             target.setUpClass = classmethod(fail)
-            return target
-        return functools.wraps(target)(fail)
+        else:
+            target = functools.wraps(target)(fail)
+        for attribute in ("__unittest_skip__", "__unittest_skip_why__"):
+            if attribute in vars(target):
+                delattr(target, attribute)
+        return target
 
     return decorate

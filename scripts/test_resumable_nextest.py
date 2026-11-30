@@ -716,6 +716,7 @@ class CallbackFixtureManifestTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("is not a directory", result.stderr)
 
+    @skip_unless_intentd("scripts/test-prepare-acp-callback-fixture.py", "initialize intentd to read its pinned helpers")
     @unittest.skipUnless((INTENTD / "scripts/download_retry.py").is_file(),
                          "the pinned intentd predates intentd#3103")
     def test_pinned_component_copies_the_download_retry_sibling(self):

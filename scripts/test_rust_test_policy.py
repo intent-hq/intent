@@ -756,6 +756,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("is not a directory", result.stderr)
 
+    @skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd to read its pinned helpers")
     @unittest.skipUnless((COMPONENT / "scripts/ci-killed-rustc-retry.sh").is_file(),
                          "the pinned intentd predates intentd#2896")
     def test_pinned_component_copies_the_coverage_retry_helper(self):
