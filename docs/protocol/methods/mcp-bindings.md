@@ -132,6 +132,15 @@ ws.app.workspaces.search(query | { query?, pr?, repository?, includeRetired?, li
 ws.app.workspaces.transfer(id, { destination? }?) → ProposalCard
 ```
 
+### ws.appLibrary
+
+```text
+ws.appLibrary.get(appId) → { app }
+ws.appLibrary.install(path | { path, replace?, dryRun? }) → { app, replaced, approvalReset, dryRun, nextStep }
+ws.appLibrary.list() → { apps }
+ws.appLibrary.scaffold({ path, id, name, template? }) → { ok, path, template, files, nextStep }
+```
+
 ### ws.browser
 
 ```text
