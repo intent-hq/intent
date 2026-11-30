@@ -653,9 +653,9 @@ revision. Local selected-head success does not establish that earlier live pins 
 ### What verify:changed selects
 
 The command runs scoped Prettier and ESLint,
-related Vitest tests, colocated component tests that import the changed file directly or
-through a host `.svelte` they import (one hop, `.svelte` imports only — a change to a `.ts`
-module the host imports, or to a component two hops deep, does not select the spec), and
+related Vitest tests, component tests that reach the changed file through their static and
+dynamic imports at any depth (more than `CT_RELATED_CAP` such specs, or a change to a helper
+the `src/test/ct-test.ts` harness imports, select the full component suite instead), and
 only the renderer/main/preload TypeScript boundaries that changed. Ambiguous or high-risk files
 select a conservative suite instead of silently skipping coverage. Any code change (or a
 `knip.jsonc` / `package.json` / `tsconfig*.json` change) also runs knip repo-wide (~3 s,
