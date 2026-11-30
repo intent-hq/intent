@@ -205,6 +205,54 @@ else:
 
 TEST = "intentd::bin/intentd executor::scripts::tests::list_race"
 
+# Failing tests from CI's store-postgres job: two gated, one SQLite-only test
+# in a binary that also holds a gated `mod postgres`.
+FAILED_POSTGRES_LOG = "\n".join([
+    ci_line(colored("  TRY 2 FAIL", "intent-store::postgres_backend", "parity", "lists_match")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "postgres", "one_wins")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "status", "reports_disk")),
+]) + "\n"
+# Sources the RUN= feature inference reads in the intentd checkout.
+POSTGRES_SOURCES = {
+    "crates/intent-store/tests/postgres_backend.rs": '#![cfg(feature = "postgres")]\nmod parity;\n',
+    "crates/intentd-orchestrator/tests/status_extras.rs":
+        '#[tokio::test]\nasync fn reports_disk() {}\n\n#[cfg(feature = "postgres")]\nmod postgres {\n'
+        '    #[tokio::test]\n    async fn one_wins() {}\n}\n',
+}
+
+
+class PostgresFeatureTests(unittest.TestCase):
+    """RUN= adds a postgres feature only for failing tests that need it to build."""
+
+    def features(self, files, *tests):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            return triage.postgres_features(root, [tuple(test.split(" ", 1)) for test in tests])
+
+    def test_a_gated_test_file_needs_its_crates_feature(self):
+        files = {"crates/a/tests/whole.rs": '#![cfg(all(unix, feature = "postgres"))]\n',
+                 "crates/b/tests/dir/main.rs": '#![cfg(feature = "postgres")]\n'}
+        self.assertEqual(self.features(files, "a::whole x::y", "b::dir z"), ["a/postgres", "b/postgres"])
+
+    def test_only_the_gated_part_of_a_mixed_file_counts(self):
+        files = {"crates/a/tests/mixed.rs": (
+            '#[test]\nfn plain() {}\n#[cfg(feature = "postgres")]\n#[test]\nfn only_pg() {}\n'
+            '#[cfg(feature = "postgres")]\nmod postgres {\n    #[test]\n    fn inner() {}\n}\n')}
+        self.assertEqual(self.features(files, "a::mixed plain"), [], "a SQLite-only test needs no database")
+        self.assertEqual(self.features(files, "a::mixed only_pg"), ["a/postgres"])
+        self.assertEqual(self.features(files, "a::mixed postgres::inner"), ["a/postgres"])
+
+    def test_lib_tests_under_a_gated_module(self):
+        files = {"crates/a/src/lib.rs": 'pub mod plain;\n#[cfg(feature = "postgres")]\npub mod postgres;\n'}
+        self.assertEqual(self.features(files, "a postgres::backend::tests::x"), ["a/postgres"])
+        self.assertEqual(self.features(files, "a plain::tests::x"), [])
+
+    def test_unknown_sources_and_binaries_add_nothing(self):
+        self.assertEqual(self.features({}, "a::gone x", "intentd::bin/intentd y"), [])
+
 
 def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
@@ -231,6 +279,10 @@ class EndToEndTests(unittest.TestCase):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.log = self.tmp / "stub.jsonl"
+        # PG=1's preflight finds Postgres here; the fake make never starts it.
+        self.pg_bin = self.tmp / "pg-bin"
+        self.pg_bin.mkdir()
+        (self.pg_bin / "initdb").write_text("")
 
     def commit(self, files, message, branch="main", parent=None):
         if parent:
@@ -242,6 +294,7 @@ class EndToEndTests(unittest.TestCase):
             if text is None:
                 path.unlink()
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
         git(self.src, "add", "-A")
         git(self.src, "commit", "-q", "-m", message)
@@ -251,9 +304,11 @@ class EndToEndTests(unittest.TestCase):
         git(self.src, "push", "-q", "--force", "origin", *refspecs)
 
     def triage(self, *args, env=None):
-        environment = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}}
+        environment = {k: v for k, v in os.environ.items()
+                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "INTENT_STORE_TEST_PG_URL"}}
         environment.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log),
-                           MAKEFLAGS=" -- E=stale", MAKELEVEL="1", **(env or {}))
+                           MAKEFLAGS=" -- E=stale", MAKELEVEL="1")
+        environment.update({"PG_BIN": str(self.pg_bin), **(env or {})})
         result = subprocess.run(
             [sys.executable, str(HERE / "flake_triage.py"), "--repo-root", str(self.root),
              "--intentd-dir", "packages/intentd", "--cache-dir", str(self.cache), *args],
@@ -463,6 +518,8 @@ class EndToEndTests(unittest.TestCase):
                  (("--filterset", "test(=x)", "--pr", "x7"), "PR must be a number"),
                  (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "COUNT=0"), "COUNT"),
                  (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "INTENTD_DIR=/x"), "INTENTD_DIR"),
+                 (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "PG=yes"), "PG must be 0 or 1"),
+                 (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "PG=1"), "postgres FEATURES"),
                  (("--run", "https://github.com/intent-hq/intentd/pull/3"), "run URL"))
         for args, message in cases:
             with self.subTest(args=args):
@@ -470,6 +527,74 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.stress_calls(calls), [])
+
+    def test_postgres_tests_are_stressed_against_a_database(self):
+        # Without a database every Postgres test skips and passes, so a
+        # Postgres flake would read as "no failures" on all three revisions.
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        postgres = ("--stress-arg", "FEATURES=intentd-orchestrator/postgres")
+        cases = (((), None, "PG=1", True),
+                 (("--stress-arg", "PG=1"), None, "PG=1", False),
+                 (("--stress-arg", "PG=0"), None, "PG=0", False),
+                 ((), {"INTENT_STORE_TEST_PG_URL": "postgres://mine"}, None, False),
+                 ((), {"INTENT_STORE_TEST_PG_URL": ""}, "PG=1", True))
+        for extra, env, expected, announced in cases:
+            with self.subTest(extra=extra, env=env):
+                result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)", *postgres, *extra,
+                                            env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                stress = self.stress_calls(calls)
+                self.assertTrue(stress)
+                for call in stress:
+                    pg = [a for a in call["argv"] if a.startswith("PG=")]
+                    self.assertEqual(pg, [expected] if expected else [], call["argv"])
+                self.assertEqual("throwaway Postgres" in result.stdout, announced, result.stdout)
+        result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertFalse([a for a in call["argv"] if a.startswith("PG=")], "no postgres FEATURES, no PG")
+
+    def test_run_of_a_postgres_failure_gets_its_features_and_a_database(self):
+        # Without the features the gated binaries build empty and every
+        # revision reports the tests absent.
+        main = self.commit({"flaky": "intent-store::postgres_backend parity::lists_match 4\n",
+                            **POSTGRES_SOURCES}, "base")
+        pr = self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/12/head")
+        log = self.tmp / "failed.log"
+        log.write_text(FAILED_POSTGRES_LOG)
+        result, calls = self.triage("--run", "https://github.com/intent-hq/intentd/actions/runs/1/job/2",
+                                    env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-12-{main}",
+                                         "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stress = self.stress_calls(calls)
+        self.assertTrue(stress)
+        for call in stress:
+            self.assertIn("FEATURES=intent-store/postgres intentd-orchestrator/postgres", call["argv"])
+            self.assertIn("PG=1", call["argv"])
+        self.assertIn("throwaway Postgres", result.stdout)
+        # An explicit FEATURES wins over the inferred one.
+        result, calls = self.triage("--run", "https://github.com/intent-hq/intentd/actions/runs/1/job/2",
+                                    "--stress-arg", "FEATURES=intent-store/postgres",
+                                    env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-12-{main}",
+                                         "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertEqual([a for a in call["argv"] if a.startswith("FEATURES=")], ["FEATURES=intent-store/postgres"])
+
+    def test_missing_postgres_fails_before_any_stress_run(self):
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        empty = self.tmp / "no-pg"
+        empty.mkdir()
+        result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)",
+                                    "--stress-arg", "FEATURES=intent-store/postgres", env={"PG_BIN": str(empty)})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("PG=0", result.stderr)
+        self.assertEqual(self.stress_calls(calls), [])
 
     def test_a_concurrent_triage_is_refused(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
@@ -505,7 +630,7 @@ class MakeTargetTests(unittest.TestCase):
     def run_make(self, *arguments, env=None):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "PR", "BRANCH", "RUN", "BASE", "COUNT",
-                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR"}}
+                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR", "PG"}}
         environment.update(env or {})
         result = subprocess.run(["make", "--no-print-directory", "flake-triage", *arguments],
                                 cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
@@ -518,7 +643,7 @@ class MakeTargetTests(unittest.TestCase):
     def test_variables_reach_the_script(self):
         expression = "test(/it's a $/) | test(=a  b)"
         call = self.run_make(f"E={expression}", "PR=3560", "BASE=abc123", "COUNT=200", "LOAD=1", "STALL=1",
-                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d")
+                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d", "PG=1")
         argv = call["argv"]
         self.assertEqual(self.value(argv, "--filterset"), expression)
         self.assertEqual(self.value(argv, "--pr"), "3560")
@@ -527,7 +652,7 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(self.value(argv, "--repo-root"), str(self.root))
         self.assertEqual(self.value(argv, "--intentd-dir"), "packages/intentd")
         stress = [argv[i + 1] for i, a in enumerate(argv) if a == "--stress-arg"]
-        self.assertEqual(stress, ["COUNT=200", "LOAD=1", "STALL=1", "FEATURES=intent-store/postgres x"])
+        self.assertEqual(stress, ["COUNT=200", "LOAD=1", "STALL=1", "PG=1", "FEATURES=intent-store/postgres x"])
         self.assertIsNone(call["E"])
         self.assertIsNone(call["PR"])
 
@@ -541,7 +666,7 @@ class MakeTargetTests(unittest.TestCase):
 
     def test_exported_values_are_ignored(self):
         argv = self.run_make(env={"E": "test(/x/)", "PR": "1", "BRANCH": "main", "RUN": "1", "BASE": "x",
-                                  "COUNT": "5"})["argv"]
+                                  "COUNT": "5", "PG": "1"})["argv"]
         for flag in ("--filterset", "--pr", "--branch", "--run", "--base"):
             self.assertEqual(self.value(argv, flag), "", flag)
         self.assertNotIn("--stress-arg", argv)
