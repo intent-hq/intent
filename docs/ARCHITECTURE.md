@@ -1659,8 +1659,11 @@ Open items:
 
 ## Owner work vs request writes (orchestrator mode)
 
-**Status:** design only. No code implements it yet. It applies only to the
-Postgres store (`intentd-orchestrator`). The desktop daemon (SQLite, one
+**Status:** groundwork in place, not used yet. The write role
+([intentd#3859](https://github.com/intent-hq/intentd/pull/3859)) and the gate
+conversions in the table below are merged, but no production path opens a
+request handle: every RPC still runs in the tenant owner. It applies only to
+the Postgres store (`intentd-orchestrator`). The desktop daemon (SQLite, one
 process per database) does not change.
 
 Today one process owns a tenant. It holds the tenant lease (scope
@@ -1758,39 +1761,46 @@ for its RPCs. The `ClaimSlot` stays shared in `tenant_registry::TenantState`.
 3. `Fence` gains `Request`. `begin_write()` calls
    `begin_write_as(self.role.fence())`: `Owner` and `Unclaimed` map to
    `Fence::Check`, `Request` to `Fence::Request`.
-4. `Fence::Request` takes the lock and skips the owner comparison. A request
-   handle in a process that holds a claim still calls `refuse_if_fenced`,
-   because that process's in-memory gates are not converted yet.
-5. New `begin_owner_write()`: refuses with `Error::NotOwner` unless the role
-   is `Owner`, then runs `Fence::Check`. Owner-only repositories use it.
+4. `Fence::Request` takes the lock and skips the owner comparison only in a
+   process that holds no claim. A request handle in a process that holds a
+   claim (such as the owner's `request_writer()`) still compares the owner,
+   so its writes stop at a takeover.
+5. New `begin_owner_write()`: refuses a request handle with
+   `Error::NotOwner`, then runs `Fence::Check`. `Unclaimed` passes, so admin
+   and repair tools keep today's rule. Owner-only writes use it: lease rows,
+   tenant claims and state moves, and machine link ownership (`nodes.rs`).
 
 A process may use a request handle for an RPC only when every gate that RPC
 touches is converted, and the `volatile` state it reads is in the database.
 
 ### Gate conversion table
 
-Families group the 35 `gate` rows of the snapshot. "Lock" is the snapshot's
-writer-lock value (`partial` or `no`; none is `covered`).
+Families group the 35 `gate` rows of the snapshot, plus the store's own gates
+(marked "(store)"). "Lock" is the snapshot's writer-lock value. A row marked
+**done** names the merged change; where a process-local gate stays, it only
+orders this process's own work.
 
 | Family | Gate | Lock | Target mechanism |
 |---|---|---|---|
-| Write, then publish in order | `browser_client_pin_gate` | partial | row lock + event in same transaction |
-| | `browser_tab_gate` | partial | row lock + event in same transaction |
-| | `pending_question_mutation_locks` | partial | row lock + event in same transaction |
-| | `attention_mutation_gates` | partial | row lock + event in same transaction |
-| | `discussion_control_gates` | partial | row lock + event in same transaction |
-| | `agent_queue_publish_gate` | no | version CAS (event carries queue version) |
-| Read-modify-write of one record | `agent_queue_persist_gate` | partial | version CAS (queue version + three-way merge, [intentd#3782](https://github.com/intent-hq/intentd/pull/3782)) |
-| | `settings_revision_gate` | no | version CAS (`tenant_config` revision) |
-| | `settings_secret_gates` | no | version CAS on the `TenantSecrets` row |
-| | `human_instruction_authority` | no | version CAS (admission records the authority version) |
-| | `identity_transition` | partial | row lock on the identity row, shared by invite minting |
+| Write, then publish in order | `browser_client_pin_gate` | partial | **done:** pin + `workspace:updated` delta in one writer transaction ([intentd#3863](https://github.com/intent-hq/intentd/pull/3863)); claimed tabs move only while the setter's pin is still the stored pin, read in the move's transaction, with their `browser:tab-updated` events (`Store::reassign_claimed_browser_tabs_to_pin`, [intentd#3897](https://github.com/intent-hq/intentd/pull/3897)) |
+| | `browser_tab_gate` | partial | **done:** every tab write (upsert, remove, sync, force close, claim, migration, superseded re-home) appends its `browser:tab-*` events in its transaction (`TxEvents`); a claim's write checks the pin it chose its host by (intentd#3897) |
+| | `pending_question_mutation_locks` | partial | **done:** marker set appends `agent:updated` in its CAS transaction and retries when another writer moved the marker; marker clear, proposals, question dismissal and secret resolutions read and write session metadata with their `agent:updated` in one transaction (`Store::edit_agent_session_metadata`, intentd#3897) |
+| | `attention_mutation_gates` | partial | **done:** clears and `resolveBlocker` append `agent:updated` in their transaction; a surfacing appends its event only in a transaction that finds its request still current (`Store::surface_attention_request`, intentd#3897) |
+| | `discussion_control_gates` | partial | **no change needed:** `discussion:activity` is transient and carries the activity `version`, bumped in the control's own transaction; clients merge by version |
+| | `agent_queue_publish_gate` | no | **done:** `agent:queue:updated.data.queueVersion` (shared-store daemons only) is the stored queue version the snapshot shows; clients drop a lower version ([06-events.md](./protocol/06-events.md), intentd#3897) |
+| | `task_event_baselines` (store) | no | **done:** a per-workspace baseline row with a version CAS; projection events are appended in the CAS transaction ([intentd#3906](https://github.com/intent-hq/intentd/pull/3906)). `task_events_enabled` stays per process |
+| Read-modify-write of one record | `agent_queue_persist_gate` | partial | **done:** version CAS (queue version + three-way merge, [intentd#3782](https://github.com/intent-hq/intentd/pull/3782)); drains, sends, removals and the poisoned-queue move claim or merge under the writer lock; claimed rows survive a crash; finished and cancelled entries are recorded (`agent_queue_done`) so no write or claim stores them again ([intentd#3880](https://github.com/intent-hq/intentd/pull/3880)) |
+| | `settings_revision_gate` | no | open: registry writes already CAS on `tenant_config.revision`; the rollback of DB-backed keys still needs a guarded restore |
+| | `settings_secret_gates` | no | open: secret rollback still needs a guarded restore on the `tenant_secrets` row |
+| | `human_instruction_authority` | partial | **done:** `sync`/`replace`/`move_agent_queue` drop instructions whose author is revoked, read in the queue write's transaction, and a member removal bumps the swept agents' queue versions ([intentd#3867](https://github.com/intent-hq/intentd/pull/3867)). It reads the current revocation state, not a recorded authority version |
+| | `identity_transition` | partial | **done:** `FOR UPDATE` on the principal row in the write transaction (`upsert_principal_checked`, `insert_workspace_invite_within_cap_as`, `insert_host_invite_as`); the loser gets `Error::Conflict` or `IdentityLocked` (intentd#3867) |
 | | `group_persist_lane` | no | stays owner-only until an ordered design lands: a row lock alone does not keep enqueue order (a delayed upsert can recreate a settled group). Target: a versioned upsert plus a terminal settled state that refuses later upserts |
-| Quota (count, then insert) | `pr_monitor_registration` | partial | row lock on a per-owner counter row |
-| | `invite_nonce_permits` | no | row lock on a per-tenant counter row |
-| Dedupe and idempotency | `dismissal_notices_sent` | no | unique key (`INSERT ... ON CONFLICT DO NOTHING`) |
-| | `idempotency_inflight` | partial | unique key on a pending row; waiters replay the stored result |
-| | `attachment_idempotency_inflight` | partial | unique key on a pending row; waiters replay |
+| | `note_write_lanes` (store) | covered | already safe: every note update is a CAS on `rev`; the lane only queues this process's writers. Residual: comment orphan flags are set after the persist commits (cosmetic, flags are one-way) |
+| Quota (count, then insert) | `pr_monitor_registration` | partial | **done:** row lock on a per-agent `quota_lock` row (scope `pr-monitor`); the count and the insert, adoption or owner change share one writer transaction ([intentd#3861](https://github.com/intent-hq/intentd/pull/3861)) |
+| | `invite_nonce_permits` | no | **done:** nonces are `invite_nonce` rows (both backends); issue counts and inserts under the per-tenant `quota_lock` row (scope `invite-nonce`); a prove claims the row, which keeps counting until spent or released (intentd#3861) |
+| Dedupe and idempotency | `dismissal_notices_sent` | no | **done:** an `agent_dismissal_notice` row per (agent, message id), `INSERT ... ON CONFLICT DO NOTHING`, released when the marker write fails; both backends ([intentd#3865](https://github.com/intent-hq/intentd/pull/3865)) |
+| | `idempotency_inflight` | partial | **done:** a pending `idempotency_key` row with an expiry by the database clock, renewed while the op runs; taken over only once expired, never by a takeover; waiters replay the stored result (intentd#3865) |
+| | `attachment_idempotency_inflight` | partial | **done:** the same reservation (key `attachment-placement:<key>`) before the binding lookup; waiters replay the binding (intentd#3865) |
 | Single-flight work | `completion_deliveries_in_flight` | partial | lease per watch or group (intentd#3801) |
 | | `completion_watch_registration_gate` | partial | pair lease guarded in the insert (intentd#3810); the in-memory armed check stays |
 | | `automatic_pr_refresh` | no | lease `pr-refresh` per workspace and root (intentd#3809) |
@@ -1800,24 +1810,28 @@ writer-lock value (`partial` or `no`; none is `covered`).
 | Multi-step lifecycle | `agent_retirement_gates` | no | lease `agent-retirement` per agent (intentd#3808) |
 | | `archive_fence` | no | lease `archive-fence` per workspace (intentd#3808) |
 | | `workspace_mutations` | no | lease `workspace-deletion`; other processes' agent inserts and user messages in that workspace are refused (intentd#3808) |
-| Local process and disk | `archive_script_gates` | no | stays owner-only |
-| | `worktree_locks` | no | stays owner-only (the home serializes git work) |
-| | `scripts_running_state` | no | stays owner-only |
+| | `desktop_writes` scope (store) | covered | already safe: the writer lock plus a target-live predicate in each desktop write |
+| Local process and disk | `archive_script_gates` | no | stays owner-only: the run is on the owner's disk (head checkouts). Before unarchive, delete or retire run on a request handle, the run must hold a lease they wait on; `archive_fence_after_archive_script` checks only its own process's gate |
+| | `worktree_locks` | no | stays per host: keyed by local path; git's lock files cover other processes |
+| | `scripts_running_state` | no | stays owner-only: derived from the owner's scripts and workers |
 | | `warm_in_flight` | no | stays per process (local repo cache) |
-| | `repository_review_capacity` | no | stays per process (local capacity) |
+| | `repository_review_capacity` | no | stays per process (local capacity). Its per-branch-pair MR create lock is keyed by boot id; GitLab refuses a duplicate open MR |
 | | `repository_resource_capacity` | no | stays per process |
 | | `repository_child_git_capacity` | no | stays per process |
 | | `repository_checkout_capacity` | no | stays per process |
 | | `repository_selection_capacity` | no | stays per process |
+| | `desktop_writes.maintenance` (store) | no | stays owner-only (startup rehydration) |
+| | `browser_tab_displayed` (store) | no | stays per process: a cache of the host connection's `displayed` fact, not an ordering gate. It moves with presence; browser-tab reads stay with the host's process until then |
+| | `queue_versions` and its `write_lock`, `writer_slot` (store) | covered | stay per process by design: CAS base, recovery lock and pool admission |
 
 Notes:
 
 1. "Stays per process" is correct when the bound protects this process's
    CPU, memory or disk. N replicas then allow N times the work in total.
-2. The store also has process-local gates outside `Services`
-   (`tenant_registry::TenantState`: `note_write_lanes`, `desktop_writes`,
-   `browser_tab_displayed`, `queue_versions.write_lock`). They need the same
-   review before request handles go live.
+2. Every Postgres write holds the tenant's `tenant_writer` row lock for its
+   whole transaction, in every process and role. An in-process gate matters
+   across processes only where its critical section spans more than one
+   transaction or reads outside the transaction it writes in.
 3. A version CAS that loses returns `Error::Conflict` (as the store-backed
    `SettingsRegistry` does). The caller re-reads and retries, or reports the
    conflict.
@@ -1828,14 +1842,21 @@ Notes:
    id, token and expiry (by the database clock), not on the tenant epoch, so
    a takeover does not void it. This holds for delivery claims too
    (intentd#3801).
-2. **One shared mechanism puts events in the domain transaction.** A
-   `WriteTx` method appends the event in the caller's transaction and hands
-   it to the bus after commit. Gate families adopt it one at a time; the bus
-   batching writer stays for events that have no domain row.
+2. **One shared mechanism puts events in the domain transaction.**
+   `WriteTx::append_event` appends the event in the caller's transaction
+   (`SqliteEventTx` on SQLite), and `WriteTx::commit_handing_off` hands it to
+   the bus through `intent_store::CommittedEvents` after COMMIT, before the
+   writer slot is released, so one process's hand-offs follow seq order
+   (intentd#3863). Callers prepare events with `EventBus::prepare_append`.
+   The bus batching writer stays for events that have no domain row; across
+   the two paths, order is by commit.
 3. **A tenant state on the lock row closes request writes.** `tenant_writer`
    has a state (`open`, `closing`, `closed`; intentd#3836). Every writer
    reads it under the lock it already takes and refuses when the tenant is
    not `open`. No extra query. See [Tenant state](#tenant-state).
+4. **A quota row holds no count.** The `quota_lock` row is only a lock
+   anchor; the count is read from the quota's own rows under it, so nothing
+   drifts (intentd#3861).
 
 ## Dependency-direction rules
 
