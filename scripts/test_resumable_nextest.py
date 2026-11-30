@@ -230,6 +230,7 @@ class IntentdIdentityTests(unittest.TestCase):
         checkout = self.root / "mono" / "packages" / "intentd"
         checkout.parent.mkdir(parents=True)
         modules = self.root / "mono" / ".git" / "modules" / "packages" / "intentd"
+        modules.parent.mkdir(parents=True)
         self.git(self.root, "clone", "-q", "--separate-git-dir", str(modules), str(self.repo), str(checkout))
         (checkout / ".git").write_text("gitdir: ../../.git/modules/packages/intentd\n")
         self.git(checkout, "checkout", "-q", "--detach")
