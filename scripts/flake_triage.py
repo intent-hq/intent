@@ -23,11 +23,14 @@ run's own head commit, so PRs queued ahead and later pushes to main or the PR
 do not change what is compared.
 
 The worktrees live at stable paths under GATE_CACHE_DIR/flake-triage/worktrees/
-<checkout hash>/{main,merged,pr}, so a repeat run reuses their Cargo outputs; a
-lock keeps two triages of one checkout apart. A revision whose tree matches one
-already stressed is not run again. Each run's output and a report (report.md,
-report.json) are kept under GATE_CACHE_DIR/flake-triage/runs/<id>/ for seven
-days.
+<checkout hash>/{main,merged,pr}; a lock keeps two triages of one checkout
+apart. Each holds its own Cargo build (13-20 GiB), so the run deletes them when
+it ends, failed or not. KEEP=1 keeps them so a repeat run builds incrementally.
+Every run also deletes other checkouts' sets idle for seven days (kept, or left
+by a killed run) unless a triage holds their lock. A revision whose tree matches
+one already stressed is not run again. Each run's output and a report
+(report.md, report.json) are kept under GATE_CACHE_DIR/flake-triage/runs/<id>/
+for seven days.
 
 With a postgres FEATURES, each stress run gets its own throwaway Postgres
 (PG=1) unless PG or INTENT_STORE_TEST_PG_URL is set: without a database the
@@ -51,6 +54,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -414,6 +418,41 @@ def triage_lock(root: Path):
         yield
 
 
+def remove_worktrees(root: Path) -> None:
+    """Delete a set's worktrees and their build outputs; the caller holds its lock."""
+    owners = {common_dir(root / role) for role in ROLES if (root / role / ".git").exists()}
+    for entry in root.iterdir():
+        if entry.name != "lock":
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+    for owner in owners - {None}:
+        subprocess.run(["git", "--git-dir", owner, "worktree", "prune"], capture_output=True)
+
+
+def sweep_idle(worktrees: Path, own: Path) -> None:
+    """Delete other checkouts' sets that no triage holds and none used for MAX_AGE_SECONDS."""
+    if not worktrees.is_dir():
+        return
+    cutoff = time.time() - MAX_AGE_SECONDS
+    for root in worktrees.iterdir():
+        if root == own or not root.is_dir() or root.is_symlink():
+            continue
+        stamp = root / "lock" if (root / "lock").exists() else root
+        with contextlib.suppress(OSError):
+            if stamp.stat().st_mtime >= cutoff or all(entry.name == "lock" for entry in root.iterdir()):
+                continue
+            # The lock file stays: deleting it would let a triage starting now lock a different inode.
+            with open(root / "lock", "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                remove_worktrees(root)
+            say(f"deleted idle worktrees {root}")
+
+
 # --- stress runs ---------------------------------------------------------------
 
 @dataclass
@@ -461,20 +500,36 @@ def child_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"}}
 
 
+def stop(process: subprocess.Popen) -> None:
+    for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, None)):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        try:
+            process.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir: Path) -> None:
     command = ["make", "-C", str(args.repo_root), "--no-print-directory", "test-stress",
                f"INTENTD_DIR={path}", f"E={args.filterset}", f"GATE_CACHE_DIR={args.cache_dir}", *stress_args]
     record = None
     with open(run_dir / f"{revision.role}.log", "w", encoding="utf-8") as log:
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   errors="replace", env=child_env())
-        for line in process.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            log.write(line)
-            match = RECORD_RE.match(ANSI_RE.sub("", line))
-            if match:
-                record = match["path"]
+                                   errors="replace", env=child_env(), start_new_session=True)
+        try:
+            for line in process.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                log.write(line)
+                match = RECORD_RE.match(ANSI_RE.sub("", line))
+                if match:
+                    record = match["path"]
+        except BaseException:
+            # Stop the whole build before the worktrees it writes to are deleted.
+            stop(process)
+            raise
         code = process.wait()
     summary = None
     if record:
@@ -610,57 +665,68 @@ def triage(args) -> int:
     src = (repo_root / args.intentd_dir).resolve()
     cache_dir = Path(args.cache_dir).expanduser()
     root = worktree_root(cache_dir, src)
+    sweep_idle(root.parent, root)
     with triage_lock(root):
-        base, base_name = resolve_base(src, args.remote, args.base)
-        if args.pr:
-            target = f"{repo} PR #{args.pr}"
-            head = resolve_pr(src, args.remote, int(args.pr))
-        else:
-            target = f"{repo} {args.branch}"
-            head = resolve_branch(src, args.remote, args.branch)
-        revisions = {
-            "main": Revision("main", base, "the queue base" if queue_head else base_name),
-            "merged": Revision("merged", "", "main + the PR head, as the merge queue tests it"),
-            "pr": Revision("pr", head, "the PR head"),
-        }
-        if queue_head:
-            queued = resolve_queue_commit(src, args.remote, queue_head)
-            if queued:
-                revisions["merged"].commit = queued
-                revisions["merged"].describe = "the merge-queue commit the run tested"
+        try:
+            return run_triage(args, src, root, cache_dir, repo, queue_head)
+        finally:
+            if args.keep_worktrees:
+                say(f"kept the worktrees in {root} (KEEP=1)")
             else:
-                say(f"WARNING: could not fetch the queue commit {queue_head[:10]}; "
-                    "rebuilding merged as the queue base + the PR head")
-        knobs = ", ".join(args.stress_arg) or "make test-stress defaults"
-        say(f"{target} against {base_name} {base[:10]} ({knobs}); E={args.filterset}")
-        runs_dir = cache_dir / "flake-triage" / "runs"
-        prune(runs_dir)
-        run_dir = runs_dir / uuid.uuid4().hex
-        run_dir.mkdir(parents=True)
-        seen: dict[str, Revision] = {}
-        remerge = not revisions["merged"].commit
-        for role in ROLES:
-            rev = revisions[role]
-            path = root / role
-            if role == "merged" and remerge:
-                checkout(src, path, base)
-                if not merge(path, head):
-                    rev.state = "conflict"
-                    say("merged: the PR does not merge cleanly onto main; skipping it")
-                    continue
-                rev.commit = git(path, "rev-parse", "HEAD").stdout.strip()
-            rev.tree = git(src, "rev-parse", f"{rev.commit}^{{tree}}").stdout.strip()
-            if rev.tree in seen:
-                same = seen[rev.tree]
-                rev.same_as, rev.state, rev.detail = same.role, same.state, same.detail
-                rev.summary, rev.record = same.summary, same.record
-                say(f"{role}: same tree as {same.role}; not stressed again")
+                remove_worktrees(root)
+
+
+def run_triage(args, src: Path, root: Path, cache_dir: Path, repo: str, queue_head: str) -> int:
+    base, base_name = resolve_base(src, args.remote, args.base)
+    if args.pr:
+        target = f"{repo} PR #{args.pr}"
+        head = resolve_pr(src, args.remote, int(args.pr))
+    else:
+        target = f"{repo} {args.branch}"
+        head = resolve_branch(src, args.remote, args.branch)
+    revisions = {
+        "main": Revision("main", base, "the queue base" if queue_head else base_name),
+        "merged": Revision("merged", "", "main + the PR head, as the merge queue tests it"),
+        "pr": Revision("pr", head, "the PR head"),
+    }
+    if queue_head:
+        queued = resolve_queue_commit(src, args.remote, queue_head)
+        if queued:
+            revisions["merged"].commit = queued
+            revisions["merged"].describe = "the merge-queue commit the run tested"
+        else:
+            say(f"WARNING: could not fetch the queue commit {queue_head[:10]}; "
+                "rebuilding merged as the queue base + the PR head")
+    knobs = ", ".join(args.stress_arg) or "make test-stress defaults"
+    say(f"{target} against {base_name} {base[:10]} ({knobs}); E={args.filterset}")
+    runs_dir = cache_dir / "flake-triage" / "runs"
+    prune(runs_dir)
+    run_dir = runs_dir / uuid.uuid4().hex
+    run_dir.mkdir(parents=True)
+    seen: dict[str, Revision] = {}
+    remerge = not revisions["merged"].commit
+    for role in ROLES:
+        rev = revisions[role]
+        path = root / role
+        if role == "merged" and remerge:
+            checkout(src, path, base)
+            if not merge(path, head):
+                rev.state = "conflict"
+                say("merged: the PR does not merge cleanly onto main; skipping it")
                 continue
-            if not (role == "merged" and remerge):
-                checkout(src, path, rev.commit)
-            say(f"{role}: stressing {rev.commit[:10]} ({rev.describe}) in {path}")
-            stress(rev, path, args, args.stress_arg, run_dir)
-            seen[rev.tree] = rev
+            rev.commit = git(path, "rev-parse", "HEAD").stdout.strip()
+        rev.tree = git(src, "rev-parse", f"{rev.commit}^{{tree}}").stdout.strip()
+        if rev.tree in seen:
+            same = seen[rev.tree]
+            rev.same_as, rev.state, rev.detail = same.role, same.state, same.detail
+            rev.summary, rev.record = same.summary, same.record
+            say(f"{role}: same tree as {same.role}; not stressed again")
+            continue
+        if not (role == "merged" and remerge):
+            checkout(src, path, rev.commit)
+        say(f"{role}: stressing {rev.commit[:10]} ({rev.describe}) in {path}")
+        stress(rev, path, args, args.stress_arg, run_dir)
+        seen[rev.tree] = rev
 
     names: list[str] = []
     for role in ROLES:
@@ -714,6 +780,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--branch", default="", help="intentd branch or ref (make BRANCH=)")
     parser.add_argument("--run", default="", help="GitHub Actions run URL (make RUN=)")
     parser.add_argument("--base", default="", help="main revision (make BASE=; default a fresh origin/main)")
+    parser.add_argument("--keep-worktrees", action="store_true",
+                        help="keep the worktrees and their builds for the next run (make KEEP=1)")
     parser.add_argument("--stress-arg", action="append", default=[], metavar="NAME=VALUE",
                         help="make test-stress variable, e.g. COUNT=200")
     args = parser.parse_args(argv)

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -370,14 +371,32 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(report["tests"][1]["verdict"], "no failures")
         self.assertNotIn("no revision failed", result.stdout, "a healthy test adds no advice")
 
-        # A second run reuses the worktrees (warm builds), even one left mid-merge.
+        # Each worktree holds a full Cargo build (13-20 GiB), so the run deletes them.
+        self.assert_worktrees_deleted()
+
+        # KEEP=1 keeps them, and the next run reuses them (warm builds), even one left mid-merge.
+        result, calls = self.triage("--pr", "7", "--filterset", "test(=list_race)", "--keep-worktrees")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        merged_call = self.stress_calls(calls)[1]
         merged_tree = next(Path(a.split("=", 1)[1]) for a in merged_call["argv"] if a.startswith("INTENTD_DIR="))
+        self.assertTrue(merged_tree.is_dir())
         (merged_tree / "stray").write_text("left over")
-        result, calls = self.triage("--pr", "7", "--filterset", "test(=list_race)")
+        result, calls = self.triage("--pr", "7", "--filterset", "test(=list_race)", "--keep-worktrees")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual({Path(a.split("=", 1)[1]) for c in self.stress_calls(calls) for a in c["argv"]
                           if a.startswith("INTENTD_DIR=")}, trees)
         self.assertFalse((merged_tree / "stray").exists())
+        self.assertIn("kept", result.stdout)
+        result, _ = self.triage("--pr", "7", "--filterset", "test(=list_race)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_worktrees_deleted()
+
+    def assert_worktrees_deleted(self):
+        root = triage.worktree_root(self.cache, self.src)
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["lock"])
+        listed = git(self.src, "worktree", "list", "--porcelain").splitlines()
+        self.assertEqual([line for line in listed if line.startswith("worktree ")], [f"worktree {self.src}"],
+                         "git must not keep records of the deleted worktrees")
 
     def test_caused_by_pr_skips_a_revision_with_the_same_tree(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
@@ -426,6 +445,54 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, "a run that did not complete fails the command")
         self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: inconclusive")
         self.assertIn("exit 101", result.stdout)
+        self.assert_worktrees_deleted()
+
+    def test_a_stress_crash_still_deletes_the_worktrees(self):
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        (self.bin / "make").write_text("#!/bin/sh\nkill -INT $PPID\nsleep 5\n")
+        result, _ = self.triage("--branch", "feature", "--filterset", "test(=list_race)")
+        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
+        self.assert_worktrees_deleted()
+
+    def test_idle_worktrees_of_other_checkouts_are_swept(self):
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        other = self.tmp / "other checkout"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(other)], check=True, capture_output=True)
+        week = 8 * 24 * 60 * 60
+
+        def leftover(name, age, locked=False):
+            # A set kept by KEEP=1, a killed run or an older flake-triage: worktrees with build outputs.
+            root = self.cache / "flake-triage" / "worktrees" / name
+            for role in ("main", "pr"):
+                git(other, "worktree", "add", "-q", "--detach", str(root / role), "main")
+                (root / role / "target").mkdir()
+                (root / role / "target" / "lib.rlib").write_text("build output")
+            (root / "lock").touch()
+            stamp = time.time() - age
+            os.utime(root / "lock", (stamp, stamp))
+            return root
+
+        stale, recent, busy = leftover("stale", week), leftover("recent", 60), leftover("busy", week)
+        legacy = self.cache / "flake-triage" / "worktrees" / "legacy"
+        (legacy / "main").mkdir(parents=True)
+        os.utime(legacy, (time.time() - week,) * 2)
+        with open(busy / "lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result, _ = self.triage("--branch", "feature", "--filterset", "test(=list_race)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(p.name for p in stale.iterdir()), ["lock"], "an idle set is deleted")
+        self.assertEqual(sorted(p.name for p in legacy.iterdir()), ["lock"],
+                         "a set without a lock file is judged by its own age")
+        self.assertTrue((recent / "main" / "target" / "lib.rlib").exists(), "a set used this week is kept")
+        self.assertTrue((busy / "main" / "target" / "lib.rlib").exists(), "a set another triage holds is kept")
+        listed = git(other, "worktree", "list", "--porcelain")
+        self.assertNotIn(str(stale), listed, "the owning checkout forgets the deleted worktrees")
+        self.assertIn(str(recent / "main"), listed)
+        self.assertIn("deleted idle worktrees", result.stdout)
 
     def test_run_url_supplies_the_filter_and_the_pr(self):
         main = self.commit({"flaky": "intent-sourcecontrol gitlab_auth::tests::observed_partial 0\n"
@@ -630,7 +697,7 @@ class MakeTargetTests(unittest.TestCase):
     def run_make(self, *arguments, env=None):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "PR", "BRANCH", "RUN", "BASE", "COUNT",
-                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR", "PG"}}
+                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR", "PG", "KEEP"}}
         environment.update(env or {})
         result = subprocess.run(["make", "--no-print-directory", "flake-triage", *arguments],
                                 cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
@@ -643,7 +710,7 @@ class MakeTargetTests(unittest.TestCase):
     def test_variables_reach_the_script(self):
         expression = "test(/it's a $/) | test(=a  b)"
         call = self.run_make(f"E={expression}", "PR=3560", "BASE=abc123", "COUNT=200", "LOAD=1", "STALL=1",
-                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d", "PG=1")
+                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d", "PG=1", "KEEP=1")
         argv = call["argv"]
         self.assertEqual(self.value(argv, "--filterset"), expression)
         self.assertEqual(self.value(argv, "--pr"), "3560")
@@ -653,6 +720,7 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(self.value(argv, "--intentd-dir"), "packages/intentd")
         stress = [argv[i + 1] for i, a in enumerate(argv) if a == "--stress-arg"]
         self.assertEqual(stress, ["COUNT=200", "LOAD=1", "STALL=1", "PG=1", "FEATURES=intent-store/postgres x"])
+        self.assertIn("--keep-worktrees", argv)
         self.assertIsNone(call["E"])
         self.assertIsNone(call["PR"])
 
@@ -663,13 +731,15 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(self.value(argv, "--branch"), "feat/x'y")
         self.assertEqual(self.value(argv, "--filterset"), "")
         self.assertNotIn("--stress-arg", argv, "defaults are left to make test-stress")
+        self.assertNotIn("--keep-worktrees", argv, "the worktrees are deleted unless KEEP=1")
 
     def test_exported_values_are_ignored(self):
         argv = self.run_make(env={"E": "test(/x/)", "PR": "1", "BRANCH": "main", "RUN": "1", "BASE": "x",
-                                  "COUNT": "5", "PG": "1"})["argv"]
+                                  "COUNT": "5", "PG": "1", "KEEP": "1"})["argv"]
         for flag in ("--filterset", "--pr", "--branch", "--run", "--base"):
             self.assertEqual(self.value(argv, flag), "", flag)
         self.assertNotIn("--stress-arg", argv)
+        self.assertNotIn("--keep-worktrees", argv)
 
 
 if __name__ == "__main__":
