@@ -1388,11 +1388,18 @@ Not wire surface; recorded here so the desktop and Intent OS sides agree.
   `intent-app-<appId>` where the platform allows it. One window per app; a second open
   focuses the open window.
 - Open entry: `intent --open-app <appId>` and `intent://app/<appId>`, handled by the
-  first instance.
+  first instance. Launchers send the one-token form `--open-app=<appId>`: Chromium can
+  insert its own switches between separate arguments of a forwarded command line.
+- Launcher entry: `intent --open-app-launcher` opens the desktop's Apps launcher in the
+  most recently focused window, handled by the first instance. Older builds ignore the
+  argument and only bring a window forward.
 - On Intent OS the host writes `$XDG_STATE_HOME/intent/apps.json` atomically (write a
   temp file, then rename) after each library change:
-  `{ "version": 1, "apps": [{ "id", "name", "icon": "<absolute PNG path>" | null, "windowTitle": "Intent App: <name>" }] }`,
+  `{ "version": 1, "launcher": true, "apps": [{ "id", "name", "icon": "<absolute PNG path>" | null, "windowTitle": "Intent App: <name>" }] }`,
   listing approved apps sorted like `app.list`. The top bar reads only this file.
+  `launcher: true` says the host takes the launcher entry, so the top bar shows one Apps
+  button; without it (an older host, or Intent apps off) the top bar keeps one button per
+  app.
 
 ### Storage (intentd)
 
