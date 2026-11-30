@@ -33,10 +33,13 @@ bump): **repository creation** ([§5.27](./methods/integrations.md#creating-repo
 → `{ owners }` and `github.repos.create { owner, name, private?, description? }` →
 `{ repo }` (initial README commit; a taken name is `-32602`
 `repo-name-taken`), plus, with `gitlabCheckout: 1`, `sourceControl.checkout.namespaces`
-and `sourceControl.checkout.createProject` (new unavailable reason `name-taken`).
+and `sourceControl.checkout.createProject` (new unavailable reason `name-taken`). All
+four are host Owner only (a Member gets `-32003` `repo-create-owner-only`); guests are
+refused by the allowlist (the frozen refusal baseline becomes 205).
 Older daemons answer `-32601` and clients offer Clone only. Behavior change on
-orchestrators only: `workspace.create` with `plainFolder: true`, `isNewRepo: true`
-or a new local `repositoryPath` is refused `-32003` `orchestrator-mode`
+orchestrators only: `workspace.create` with `plainFolder: true`, `isNewRepo: true`,
+`clonePath`, `worktreePath` or a new local `repositoryPath` is refused `-32003`
+`orchestrator-mode`
 ([local folders on an orchestrator](./methods/workspace.md#local-folders-on-an-orchestrator)).
 No store migration; the router surface gains four methods.
 

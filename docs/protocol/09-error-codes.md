@@ -203,8 +203,17 @@ existing numeric codes: `-32602` `order-stale` from `remoteMachines.setOrder`
 (data `{ order }`, the current list), the `placement-unavailable` reason
 `no-agent-machine` (an orchestrator whose list is empty), and `-32003`
 `orchestrator-mode` (a local placement, a local agent start, a test prompt, a
-session import or a local model server on an orchestrator). No new numeric error
-is introduced.
+session import, a local model server, or a `workspace.create` that would make or
+adopt a folder on an orchestrator — see
+[local folders on an orchestrator](./methods/workspace.md#local-folders-on-an-orchestrator)).
+No new numeric error is introduced.
+
+[Repository creation](./methods/integrations.md#creating-repositories) adds `-32602`
+`repo-name-taken` (`github.repos.create`), `-32003`
+`{ code: "forbidden", detail: "repo-create-owner-only" }` (a host Member calling
+`github.repos.owners` / `create` or `sourceControl.checkout.namespaces` /
+`createProject`), and the checkout unavailable reason `name-taken`. No new numeric
+error is introduced.
 
 The [setup retry](./methods/nodes.md#retrying-a-remote-agents-setup) adds
 `data.code` values on `-32602` from `agent.retrySetup` and the remote agent's

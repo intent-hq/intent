@@ -3047,17 +3047,24 @@ fall back to its legacy non-git create path.
 folders on its disk. On an orchestrator, `workspace.create` is refused with `-32003`,
 `data: { code: "orchestrator-mode" }` and the message `New workspaces on an
 orchestrator use a GitHub or GitLab repository`, before any side effect, when the
-request:
+request, with or without `githubUrl` or `repositoryCheckout`:
 
-- sets `plainFolder: true`;
-- sets `isNewRepo: true`; or
-- sets `repositoryPath` without `githubUrl` or `repositoryCheckout`, and that path is
-  neither the `repositoryPath` of an existing workspace (or a folder inside it) nor
-  inside the daemon's repository cache. The check compares canonical paths and runs
-  no git command.
+- sets `plainFolder: true` or `isNewRepo: true`;
+- sets `clonePath` or `worktreePath` (a caller-chosen location on the orchestrator's
+  disk); or
+- sets `repositoryPath` to a path that is neither exactly the `repositoryPath` of an
+  existing workspace row (archived rows count; deleted rows do not) nor inside the
+  daemon's repository cache.
 
-A `githubUrl` or `repositoryCheckout` create, and a create from the repository of an
-existing workspace (a sibling or an applied proposal), work as before. Regular and
+Path rules: `~` is expanded first. A path that exists is compared after
+canonicalization (symlinks resolved); a path that does not exist is compared after
+lexical normalization (`.` and `..` segments removed) and can only match the cache.
+A folder inside an existing workspace's `repositoryPath` does not match. The check
+runs no git command.
+
+A `githubUrl` create without a path (the daemon clones into its cache), a
+`repositoryCheckout` create, and a create from the `repositoryPath` of an existing
+workspace (a sibling or an applied proposal) work as before. Regular and
 node daemons do not change. Clients hide the folder sources on an orchestrator
 (`client.hello` `server.daemonMode: "orchestrator"`) and offer GitHub or GitLab only.
 

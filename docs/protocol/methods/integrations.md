@@ -152,12 +152,19 @@ reply under the 500 KiB read payload budget without cutting data that has no oth
 - The daemon always sends `auto_init: true`, so the new repository has its default
   branch and one README commit, and a workspace can be created from it at once.
   `private` defaults to `true`; `description` is passed through when non-blank.
-- A name that already exists for the owner (GitHub `422` with a `name already exists`
-  error) is `-32602` with `data: { code: "repo-name-taken" }`. Other forge failures,
-  including a missing `repo` scope or an organization that does not let the user
-  create repositories, are `-32603` with GitHub's message.
+- A GitHub `422` is `repo-name-taken` only when a follow-up `GET /repos/{owner}/{name}`
+  then finds the repository: `-32602` with `data: { code: "repo-name-taken" }`. The
+  daemon does not parse GitHub's error text. Any other `422`, a missing `repo` scope,
+  or an organization that does not let the user create repositories is `-32603` with
+  GitHub's message.
 - The result is the created repository (`defaultBranch` set). The daemon does not
   clone it; the client creates the workspace from `owner/name` as for any GitHub pick.
+
+**Authority.** Both methods are **host Owner only**: they act with the owner's
+GitHub credential. A host Member is refused with `-32003`
+`data: { code: "forbidden", detail: "repo-create-owner-only" }`; a collaborator
+(guest) connection is refused by the allowlist like every other `github.*` method.
+Clients offer Create only to the host owner.
 
 These calls start no provider process, so an
 [orchestrator](./nodes.md#orchestrator-mode) serves them like a regular daemon.

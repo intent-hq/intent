@@ -279,12 +279,20 @@ desktop release.
 *(Additive, capability-gated.)* Require exactly integer
 `server.capabilities.repoCreate: 1` **and** `gitlabCheckout: 1` on the original
 destination connection. Both methods use a live capture of that connection, with
-the same authority, lifetime and retirement rules as the other checkout reads.
-Daemons without `repoCreate: 1` answer `-32601`.
+the same lifetime and retirement rules as the other checkout reads. They are **host
+Owner only** (capture alone admits a Member): a Member's capture gets `-32003`
+`data: { code: "forbidden", detail: "repo-create-owner-only" }`, because creation
+acts with the owner's GitLab credential. Daemons without `repoCreate: 1` answer
+`-32601`. A daemon that advertises `repoCreate: 1` without `gitlabCheckout: 1`
+refuses capture, so the pair is unreachable there, like the other checkout methods.
 
-`sourceControl.checkout.namespaces` lists the namespaces a project can be created
-in: the user's personal namespace first, then the groups `GET /namespaces` returns,
-in forge order. Paging and `query` follow the project-page rules above.
+`sourceControl.checkout.namespaces` lists candidate namespaces: the user's
+personal namespace, then the groups `GET /namespaces` returns, in forge order. The
+personal namespace leads the first page only (no `cursor`) and, with a `query`, only
+when it matches. The list can include groups where the user may only read; creating
+there is `invalid-target`. Paging, `query`, `limit` and cursor binding follow the
+project-page rules above (a cursor is bound to the lease, normalized query and
+limit).
 
 | Field | Type and meaning |
 | --- | --- |
@@ -296,19 +304,22 @@ in forge order. Paging and `query` follow the project-page rules above.
 `sourceControl.checkout.createProject` creates `namespacePath/name`:
 
 - `namespacePath` follows the `projectPath` segment rules without the
-  "must include a namespace" rule. `name` is one segment of letters, digits, `.`,
-  `_` or `-`, at most 255 bytes, not `.` / `..`, and not ending in `.git` or
-  `.atom`. `visibility` is `"private"` (default) or `"public"`. Invalid params are
-  `-32602`, before any forge request.
-- The daemon resolves the namespace id (`GET /namespaces/{namespacePath}`), then
+  "must include a namespace" rule. `name` is one ASCII segment of letters, digits,
+  `.`, `_` or `-`, at most 255 bytes, not `.` / `..`, not starting with `-`, and not
+  ending in `.git` or `.atom` (any case). `namespacePath + "/" + name` must fit the
+  1,024-byte `projectPath` limit. `visibility` is `"private"` (default) or
+  `"public"`. Invalid params are `-32602`, before any forge request.
+- The daemon resolves the namespace id (`GET /namespaces/{id}`, with the full path
+  URL-encoded as the id), then
   sends `POST /projects` with that `namespace_id`, `path` and `name` both `name`,
   the `visibility` and `initialize_with_readme: true`, so the project has its
   default branch and one commit.
 - The ready value is the created `Project` (`defaultBranch` set). The project is
   then observed on this capture: `checkout.branches`, `checkout.warm` and
   `workspace.create.repositoryCheckout` accept it as for a browsed project.
-- A path already taken in the namespace is
-  `{status: "unavailable", reason: "name-taken"}`. A namespace that is missing or
+- A path already taken in the namespace (GitLab `400` whose `path` or `name` errors
+  say it has already been taken) is `{status: "unavailable", reason: "name-taken"}`;
+  any other GitLab `400` validation error is `invalid-target`. A namespace that is missing or
   does not let the user create projects is `invalid-target`, never `access-denied`
   or `not-found`, so the capture stays usable for another namespace. Other failures
   use the existing unavailable reasons.
