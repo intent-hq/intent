@@ -201,10 +201,11 @@ was ejected by a script-list race that failed 28/100 on its queue base and
 turns on `PG=1` unless `PG` or `INTENT_STORE_TEST_PG_URL` is set, so each run
 stresses the Postgres tests against its own throwaway database instead of
 skipping them. A revision with the same tree
-as one already stressed is not run again. The worktrees stay under
-`$(GATE_CACHE_DIR)/flake-triage/worktrees/` so a repeat run builds
-incrementally; delete that directory and run `git -C packages/intentd worktree
-prune` to reclaim the space. The report (`report.md`, `report.json`) and each
+as one already stressed is not run again. Each worktree under
+`$(GATE_CACHE_DIR)/flake-triage/worktrees/` holds its own Cargo build (13-20
+GiB), so the run deletes them when it ends, even when it fails; `KEEP=1` keeps
+them so a repeat run builds incrementally. Each run also deletes other
+checkouts' worktrees idle for seven days unless a triage is using them. The report (`report.md`, `report.json`) and each
 run's output are kept under `$(GATE_CACHE_DIR)/flake-triage/runs/` for seven
 days.
 

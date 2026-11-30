@@ -1248,17 +1248,19 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 # "fails on main", "caused by this PR" or "inconclusive"
 # (`make flake-triage RUN=<merge_group run URL> COUNT=200 LOAD=1`). RUN reads
 # the failing tests and the PR from the run with gh; otherwise pass E and PR
-# (or BRANCH). The stress knobs pass on to test-stress. E, PR, BRANCH, RUN,
-# BASE and the knobs count only from the make command line. See the header of
-# scripts/flake_triage.py.
+# (or BRANCH). The stress knobs pass on to test-stress. The worktrees and their
+# builds are deleted when the run ends; KEEP=1 (any value but 0) keeps them
+# for a warm rerun.
+# E, PR, BRANCH, RUN, BASE, KEEP and the knobs count only from the make command
+# line. See the header of scripts/flake_triage.py.
 FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS PG HERMETIC TEST_THREADS BUILD_JOBS
 CLI_VALUE = $(if $(filter command line,$(origin $(1))),$(subst ','\'',$(value $(1))))
-unexport PR BRANCH RUN
-flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing tests of RUN=<merge_group run URL>) on main, main + PR=<n> (or BRANCH=<ref>) and the PR alone, then print whether it fails on main or is caused by the PR (BASE, COUNT, LOAD, STALL, FEATURES, PG as for test-stress; a postgres FEATURES defaults to PG=1)
+unexport PR BRANCH RUN KEEP
+flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing tests of RUN=<merge_group run URL>) on main, main + PR=<n> (or BRANCH=<ref>) and the PR alone, then print whether it fails on main or is caused by the PR (BASE, COUNT, LOAD, STALL, FEATURES, PG as for test-stress; a postgres FEATURES defaults to PG=1; KEEP=1 keeps the builds)
 	@python3 scripts/flake_triage.py --repo-root '$(subst ','\'',$(CURDIR))' \
 		--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --cache-dir '$(subst ','\'',$(GATE_CACHE_DIR))' \
 		--filterset '$(call CLI_VALUE,E)' --pr '$(call CLI_VALUE,PR)' --branch '$(call CLI_VALUE,BRANCH)' \
-		--run '$(call CLI_VALUE,RUN)' --base '$(call CLI_VALUE,BASE)'$(foreach v,$(FLAKE_TRIAGE_ARGS),$(if $(filter command line,$(origin $(v))), --stress-arg '$(v)=$(subst ','\'',$(strip $($(v))))')) \
+		--run '$(call CLI_VALUE,RUN)' --base '$(call CLI_VALUE,BASE)'$(if $(filter-out 0,$(call CLI_VALUE,KEEP)), --keep-worktrees)$(foreach v,$(FLAKE_TRIAGE_ARGS),$(if $(filter command line,$(origin $(v))), --stress-arg '$(v)=$(subst ','\'',$(strip $($(v))))')) \
 		$(if $(TEST_SELECT_FEATURES_LIST),--stress-arg 'FEATURES=$(subst ','\'',$(TEST_SELECT_FEATURES_LIST))')
 
 # Local equivalent of intentd's pull_request `coverage-changed` CI job: the
