@@ -124,6 +124,19 @@ Postgres store tests, which build as empty binaries without it. Both fail when
 error names `FEATURES`. Feature builds keep resume records of their own, so
 `RESUME=1` never credits a pass across feature sets.
 
+`PG=1` on `test-select`, `test-changed` or `test-stress` runs the Postgres tests
+against a throwaway server, with skipping off, and deletes it afterwards:
+`make test-select PG=1 FEATURES=intentd-orchestrator/postgres E='binary(tenant_settings)'`.
+`scripts/scratch_postgres.py` makes a cluster in a temp folder (fsync off, a
+free `127.0.0.1` port), sets `INTENT_STORE_TEST_PG_URL` and
+`INTENT_STORE_REQUIRE_PG=1` as CI's `store-postgres` job does, and stops and
+deletes it when the run ends, fails or is interrupted; the next run removes a
+folder left by a killed run. It uses the first of `PG_BIN`, `pg_config`,
+`initdb` on `PATH`, a distro or Homebrew install, and the `pgserver` wheel
+through `uv`. Without `PG=1`, a run with the postgres feature and no
+`INTENT_STORE_TEST_PG_URL` passes those tests by skipping them, and the
+target warns.
+
 Every Rust gate first prints the intentd tree it tests:
 `[<goal>] testing intentd: <path> <branch>@<sha> (<pin state>, <lag>)`. It stops,
 naming the fix, when the default `packages/intentd` is off the monorepo pin

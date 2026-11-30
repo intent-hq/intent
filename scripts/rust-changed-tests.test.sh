@@ -102,6 +102,14 @@ with open(os.environ["PLANNER_TEST_LOG"] + ".hint", "a") as log:
     log.write("\n".join(sys.argv[1:]) + "\n")
 sys.exit(int(os.environ.get("HINT_STUB_EXIT", "0")))
 PY
+# PG=1's scratch Postgres wrapper logs its own argv, then runs the rest.
+cat >"$mk/scripts/scratch_postgres.py" <<'PY'
+import os, sys
+split = sys.argv.index("--")
+with open(os.environ["PLANNER_TEST_LOG"] + ".scratch", "a") as log:
+    log.write("\n".join(sys.argv[1:split]) + "\n")
+os.execvp(sys.argv[split + 1], sys.argv[split + 1:])
+PY
 cat >"$mk/packages/intentd/scripts/changed-tests.sh" <<'SH'
 #!/usr/bin/env bash
 {
@@ -127,6 +135,7 @@ make_bin=$(command -v make 2>/dev/null) || make_bin=""
 run_make() {
   : >"$temp_dir/planner.log"
   : >"$temp_dir/planner.log.hint"
+  : >"$temp_dir/planner.log.scratch"
   : >"$temp_dir/cargo.log"
   set +e
   PATH="$bin_dir" PLANNER_TEST_LOG="$temp_dir/planner.log" CARGO_TEST_LOG="$temp_dir/cargo.log" \
@@ -139,6 +148,7 @@ run_make() {
   planner_log=$(<"$temp_dir/planner.log")
   cargo_log=$(<"$temp_dir/cargo.log")
   hint_log=$(<"$temp_dir/planner.log.hint")
+  scratch_log=$(<"$temp_dir/planner.log.scratch")
 }
 
 expect_make_ok() {
@@ -185,6 +195,22 @@ else
   expect_make_ok
   [[ "$hint_log" == *$'\n'"--base"$'\n'"origin/main" ]] || fail "$case_name: default base missing: $hint_log"
   expect_planner "" "" "" -2 -2 none never
+
+  # PG=1 runs the planned tests inside one throwaway Postgres; DRY_RUN=1
+  # only prints the plan, so it starts none.
+  case_name="test-changed PG=1 wraps the planner in the scratch Postgres"
+  run_make test-changed PG=1 FEATURES=intent-store/postgres
+  expect_make_ok
+  [[ "$scratch_log" == "--label"$'\n'"test-changed" ]] || fail "$case_name: scratch argv was '$scratch_log'"
+  expect_planner "--features"$'\n'"intent-store/postgres" "" "" -2 -2 none never
+  case_name="test-changed PG=1 under DRY_RUN=1 starts no Postgres"
+  run_make test-changed PG=1 FEATURES=intent-store/postgres DRY_RUN=1
+  expect_make_ok
+  [[ -z "$scratch_log" ]] || fail "$case_name: scratch ran: '$scratch_log'"
+  case_name="test-changed PG=1 without a postgres FEATURES is refused"
+  run_make test-changed PG=1
+  [[ "$status" -ne 0 && "$stderr" == *"FEATURES=intent-store/postgres"* ]] || fail "$case_name: status $status, stderr: $stderr"
+  [[ -z "$planner_log" ]] || fail "$case_name: planner ran: $planner_log"
 
   case_name="test-changed recipe passes NO_FAIL_FAST=1 through without announcing it outside DRY_RUN"
   run_make test-changed NO_FAIL_FAST=1

@@ -19,7 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER_STUB = """import json, os, sys
 with open(os.environ["TEST_SELECT_LOG"], "a") as log:
     log.write(json.dumps({"runner": sys.argv[1:], "policy": os.environ.get("POLICY_WRAPPED"),
-                          "e": os.environ.get("E")}) + "\\n")
+                          "e": os.environ.get("E"), "pg": os.environ.get("SCRATCH_PG")}) + "\\n")
+"""
+# Stands in for scripts/scratch_postgres.py: logs its own argv, runs the rest.
+SCRATCH_PG_STUB = """import json, os, sys
+split = sys.argv.index("--")
+with open(os.environ["SCRATCH_PG_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:split]) + "\\n")
+os.environ["SCRATCH_PG"] = "1"
+os.execvp(sys.argv[split + 1], sys.argv[split + 1:])
 """
 POLICY_STUB = """#!/usr/bin/env bash
 POLICY_WRAPPED=1 exec "$@"
@@ -50,6 +58,7 @@ class TestSelectTargetTests(unittest.TestCase):
         (scripts / "resumable_nextest.py").write_text(RUNNER_STUB)
         (scripts / "check_watch_capacity.py").write_text("")
         (scripts / "postgres_store_hint.py").write_text(HINT_STUB)
+        (scripts / "scratch_postgres.py").write_text(SCRATCH_PG_STUB)
         shutil.copy(ROOT / "scripts/intentd_tree_preflight.py", scripts)
         policy = intentd_scripts / "with-test-policy.sh"
         policy.write_text(POLICY_STUB)
@@ -61,15 +70,17 @@ class TestSelectTargetTests(unittest.TestCase):
         self.log = Path(temporary.name) / "runner.jsonl"
         self.cargo_log = Path(temporary.name) / "cargo.log"
         self.hint_log = Path(temporary.name) / "hint.jsonl"
+        self.scratch_log = Path(temporary.name) / "scratch.jsonl"
 
     def run_make(self, *arguments, env=None):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "RESUME", "GATE_FORCE",
                                     "NO_FAIL_FAST", "FEATURES", "HERMETIC", "COMPACT", "BUILD_JOBS",
-                                    "TEST_THREADS", "GATE_CACHE_DIR", "BASE", "HINT_STUB_EXIT"}}
+                                    "TEST_THREADS", "GATE_CACHE_DIR", "BASE", "HINT_STUB_EXIT", "PG"}}
         # HERMETIC defaults from the host (Linux + working bwrap); pin the
         # unwrapped mode so the runner argv is the same on every host.
         environment.update(HERMETIC="0", TEST_SELECT_LOG=str(self.log), HINT_LOG=str(self.hint_log), TEST_SELECT_CARGO_LOG=str(self.cargo_log),
+                           SCRATCH_PG_LOG=str(self.scratch_log),
                            **(env or {}))
         result = subprocess.run(
             ["make", "--no-print-directory", "test-select", *arguments,
@@ -158,6 +169,35 @@ class TestSelectTargetTests(unittest.TestCase):
         result, calls = self.run_make("E=test(/one/)", env={"HINT_STUB_EXIT": "1"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue([call for call in calls if "--filterset" in call["runner"]], calls)
+    def test_pg_runs_only_the_selection_inside_one_scratch_postgres(self):
+        result, calls = self.run_make("E=test(/one/)", "FEATURES=intentd-orchestrator/postgres", "PG=1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.selection_call(calls)["pg"], "1")
+        self.assertEqual([call["pg"] for call in calls if "--filterset" not in call["runner"]],
+                         [None] * (len(calls) - 1), "fixture preflights need no database")
+        self.assertEqual([json.loads(line) for line in self.scratch_log.read_text().splitlines()],
+                         [["--label", "test-select"]])
+
+    def test_pg_off_or_exported_never_starts_postgres(self):
+        for arguments, env in ((("FEATURES=postgres",), None), (("FEATURES=postgres", "PG=0"), None),
+                               (("FEATURES=postgres",), {"PG": "1"})):
+            with self.subTest(arguments=arguments, env=env):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_make("E=test(/one/)", *arguments, env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIsNone(self.selection_call(calls)["pg"])
+                self.assertFalse(self.scratch_log.exists())
+
+    def test_pg_needs_a_postgres_feature_and_a_0_or_1_value(self):
+        for arguments, reason in ((("PG=1",), "FEATURES"), (("PG=1", "FEATURES=a/b"), "FEATURES"),
+                                  (("PG=yes", "FEATURES=postgres"), "PG=0 or PG=1")):
+            with self.subTest(arguments=arguments):
+                result, calls = self.run_make("E=test(/one/)", *arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(calls, [])
+                self.assertFalse(self.cargo_log.exists(), "cargo ran before the usage error")
+
 
 if __name__ == "__main__":
     unittest.main()
