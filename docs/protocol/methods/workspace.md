@@ -3050,17 +3050,19 @@ orchestrator use a GitHub or GitLab repository`, before any side effect, when th
 request, with or without `githubUrl` or `repositoryCheckout`:
 
 - sets `plainFolder: true` or `isNewRepo: true`;
-- sets `clonePath` or `worktreePath` (a caller-chosen location on the orchestrator's
-  disk); or
+- sets a non-blank `clonePath`, `worktreePath` or legacy `path` (a caller-chosen
+  location on the orchestrator's disk); or
 - sets `repositoryPath` to a path that is neither exactly the `repositoryPath` of an
   existing git workspace row nor inside the daemon's repository cache. Archived rows
   count; deleted rows, rows pending deletion and plain-folder rows do not.
 
 Path rules: the check runs after the `~` expansion `workspace.create` applies. A path
-that exists is compared after canonicalization (symlinks resolved); a path that does
-not exist is compared after lexical normalization (`.` and `..` segments removed), so
-it can only match the cache, and otherwise is refused with `orchestrator-mode` (not a
-filesystem error). A folder inside an existing workspace's `repositoryPath` does not
+that exists is compared after canonicalization (symlinks resolved). A path that does
+not exist is resolved like the kernel would: its nearest existing ancestor is
+canonicalized and the remaining segments are applied, so a symlink inside the cache
+cannot lead outside it. Such a path can only match the cache. When the resolution is
+uncertain, or the path matches nothing, the request is refused with
+`orchestrator-mode` (not a filesystem error). A folder inside an existing workspace's `repositoryPath` does not
 match. The check runs no git command.
 
 A `githubUrl` create without a path (the daemon clones into its cache), a

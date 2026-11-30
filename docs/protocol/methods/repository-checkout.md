@@ -290,7 +290,8 @@ refuses capture, so the pair is unreachable there, like the other checkout metho
 personal namespace, then the groups `GET /namespaces` returns, in forge order. The
 personal namespace leads the first page only (no `cursor`) and, with a `query`, only
 when it matches. The list can include groups where the user may only read; creating
-there is `invalid-target`. Paging, `query`, `limit` and cursor binding follow the
+there is `invalid-target`. A page holds at most `limit` items, the personal
+namespace included. Paging, `query`, `limit` and cursor binding follow the
 project-page rules above (a cursor is bound to the lease, normalized query and
 limit).
 
@@ -314,7 +315,8 @@ limit).
   sends `POST /projects` with that `namespace_id`, `path` and `name` both `name`,
   the `visibility` and `initialize_with_readme: true`, so the project has its
   default branch and one commit.
-- The ready value is the created `Project` (`defaultBranch` set). The project is
+- The ready value is the created `Project` (`defaultBranch` set); its `projectPath`
+  equals `namespacePath + "/" + name`, else the result is `invalid-target`. The project is
   then observed on this capture: `checkout.branches`, `checkout.warm` and
   `workspace.create.repositoryCheckout` accept it as for a browsed project.
 - A path already taken in the namespace (GitLab `400` whose `path` or `name` errors
