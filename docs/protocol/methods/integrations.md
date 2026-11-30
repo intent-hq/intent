@@ -124,10 +124,52 @@ reply under the 500 KiB read payload budget without cutting data that has no oth
 | github.repos.list | limit?, nextToken?, workspaceId? | { repos: GithubRepo[], nextToken? } — the authenticated user's repositories (`GET /user/repos`) |
 | github.repos.search | query (req), limit?, nextToken?, workspaceId? | { repos: GithubRepo[], nextToken? } — `GET /search/repositories` (FE rewrites `owner/name` → `name user:owner`, sorted by stars) |
 | github.repos.get | owner (req), repo (req), workspaceId? | { repo: GithubRepo \| null } — `GET /repos/{owner}/{repo}` (repo metadata incl. `defaultBranch`) |
+| github.repos.owners | workspaceId? | { owners: GithubRepoOwner[] } — the accounts a new repository can be created under: the authenticated user first (`GET /user`), then the user's organizations (`GET /user/orgs`, every page) in forge order. Requires `repoCreate: 1` ([creating repositories](#creating-repositories)) |
+| github.repos.create | owner (req), name (req), private? (default `true`), description?, workspaceId? | { repo: GithubRepo } — creates a repository with an initial README commit; see [creating repositories](#creating-repositories). Requires `repoCreate: 1` |
 | github.branches.list | owner (req), repo (req), prefix?, limit?, nextToken?, workspaceId? | { branches: string[], nextToken? } — **remote** branch names. Absent or blank `prefix` → the unfiltered listing (`GET /repos/{owner}/{repo}/branches`), paged upstream exactly as before. A non-blank `prefix` → server-side prefix search via the git refs API (`GET /repos/{owner}/{repo}/git/matching-refs/heads/{prefix}`; slashes in the prefix preserved as path separators, other characters percent-encoded), mapping `refs/heads/<name>` onto branch names — GitHub ignores `per_page`/`page` on that endpoint and returns the entire match set, so the daemon applies the `(limit, nextToken)` window client-side (an exactly-full final page ends with no `nextToken`; pages past the end are empty). Response shape is unchanged either way (prefix intentd#1081) |
 | github.branches.listCached | owner (req), repo (req), workspaceId? | { cached: boolean, source?: "cache" \| "ls-remote", branches: string[], defaultBranch? } — **cached-first with a one-shot ls-remote fallback**: a warm cache serves branch names from the daemon's local repo cache (`.repo-cache/{owner}/{repo}`) with no network I/O — remote-tracking names (`refs/remotes/origin/*`, the `HEAD` symref excluded), sorted, as `{ cached: true, source: "cache", … }`; `defaultBranch` derives from the `origin/HEAD` symref — recorded at clone time and re-resolved on every cache refresh (`git remote set-head origin --auto`), so it tracks upstream default-branch changes — and is **omitted when unresolvable**. A cold cache or foreign-origin repo falls back to a single `git ls-remote --symref` against the GitHub remote (token offered via env like the clone pipeline, never argv; intentd#1072) → `{ cached: false, source: "ls-remote", branches, defaultBranch? }` — branch short names sorted, `defaultBranch` from the remote `HEAD` symref (omitted when not advertised). A failed fallback (offline, missing repo, no access) → `{ cached: false, branches: [] }` with `source` omitted — graceful, **never an error** (an explicit exception to the namespace's error conventions above, like `github.repoConfig.get`); invalid `owner`/`repo` path segments → `-32602`. FE consumption is cached-first: the branch picker renders a warm-cache result instantly, and the fallback means a cold cache still paints real branches; `github.branches.list` (and the repo's `defaultBranch`) remain the paged authoritative read (v6.2; fallback + additive `source` field intentd#1072) |
 | github.repoConfig.get | owner (req), repo (req), ref?, workspaceId? | { config: RepoConfig \| null, exists: boolean } — the repo's `.intent/config.json` fetched via the contents API (`GET /repos/{owner}/{repo}/contents/.intent/config.json`, no clone; `ref` defaults to the default branch). A missing file (or missing repo/ref) → `{ config: null, exists: false }` — an **explicit exception** to the namespace's 404→`-32602` convention above: all 404s are graceful "no config" outcomes, never errors (transport/auth failures still surface as `-32603` like the other `github.*` methods). A present but invalid/mis-shaped file folds **tolerantly** to `{ config: {}, exists: true }` (mirrors the `repoConfig.get` §5.33 parse semantics). Same camelCase `RepoConfig` shape as §5.33, unknown keys preserved (v2.4) |
 | github.relatedRepos.list | owner (req), repo (req), ref?, workspaceId? | { repos: { owner: string, repo: string, path: string }[] } — `owner` / `repo` must be GitHub slugs (owner `[A-Za-z0-9-]` ≤ 39 chars; repo `[A-Za-z0-9._-]` ≤ 100 chars, not `.` / `..`), else `-32602` naming the param — the same rule as the `github.*.search` methods. Returns the GitHub repositories the repo's `.gitmodules` references, fetched via the contents API (`GET /repos/{owner}/{repo}/contents/.gitmodules`, no clone; `ref` defaults to the default branch). One entry per `[submodule]` section carrying both a `path` and a GitHub `url` — accepted forms: `https://github.com/o/r(.git)`, `git@github.com:o/r(.git)`, `ssh://git@github.com/o/r(.git)`, bare `github.com/o/r`; non-GitHub hosts and relative `./` / `../` URLs are skipped — in `.gitmodules` order, deduplicated by case-insensitive repo identity (first occurrence wins), the parent `{ owner, repo }` itself excluded (case-insensitive), **capped at 5**; `owner` / `repo` keep the casing written in the URL and `path` is the submodule path verbatim. A missing `.gitmodules` (or missing repo/ref) or unparsable/mis-shaped content → `{ repos: [] }` — never an error, the same **explicit exception** to the namespace's 404→`-32602` convention as `github.repoConfig.get` (transport/auth failures still surface as `-32603`). Backs the FE's context-search widening without any client-side git/GitHub parsing (v10.1) |
+
+#### Creating repositories
+
+*(Additive, capability-gated: `server.capabilities.repoCreate: 1`.)* The app's
+"Add GitHub repo → Create" form uses three calls:
+
+1. `github.repos.owners` fills the owner picker.
+2. `github.repos.get { owner, repo: name }` checks the name while the user types.
+   `{ repo: null }` means "available" for the caller. It is a hint only: a private
+   repository the caller cannot see also reads as `null`.
+3. `github.repos.create` creates the repository.
+
+`github.repos.create` rules:
+
+- `owner` and `name` use the same slug rules as the `github.*.search` methods
+  (owner `[A-Za-z0-9-]` ≤ 39 chars; name `[A-Za-z0-9._-]` ≤ 100 chars, not `.` / `..`),
+  else `-32602` naming the param. Both are validated before any forge request.
+- An `owner` equal (case-insensitive) to the authenticated login creates with
+  `POST /user/repos`; any other owner uses `POST /orgs/{owner}/repos`.
+- The daemon always sends `auto_init: true`, so the new repository has its default
+  branch and one README commit, and a workspace can be created from it at once.
+  `private` defaults to `true`; `description` is passed through when non-blank.
+- A GitHub `422` is `repo-name-taken` only when a follow-up `GET /repos/{owner}/{name}`
+  then finds the repository: `-32602` with `data: { code: "repo-name-taken" }`. The
+  daemon does not parse GitHub's error text. Any other `422`, a missing `repo` scope,
+  or an organization that does not let the user create repositories is `-32603` with
+  GitHub's message.
+- The result is the created repository (`defaultBranch` set). The daemon does not
+  clone it; the client creates the workspace from `owner/name` as for any GitHub pick.
+
+**Authority.** Both methods are **host Owner only**: they act with the owner's
+GitHub credential. A host Member is refused with `-32003`
+`data: { code: "forbidden", detail: "repo-create-owner-only" }`; a collaborator
+(guest) connection is refused by the allowlist like every other `github.*` method.
+Clients offer Create only to the host owner.
+
+These calls start no provider process, so an
+[orchestrator](./nodes.md#orchestrator-mode) serves them like a regular daemon.
+Daemons without `repoCreate: 1` answer both methods with `-32601`. GitLab creation
+is [`sourceControl.checkout.createProject`](./repository-checkout.md#creating-a-project).
 
 #### Auth & identity
 
@@ -429,6 +471,12 @@ interface GithubRepo {
   createdAt?: string;     // ISO 8601
   updatedAt?: string;     // ISO 8601
   defaultBranch?: string;
+}
+
+interface GithubRepoOwner { // github.repos.owners
+  login: string;
+  kind: "user" | "organization";
+  avatarUrl?: string;
 }
 
 interface GithubUser {     // derived identity — never carries the PAT

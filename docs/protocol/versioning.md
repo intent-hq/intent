@@ -26,6 +26,23 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive methods and capability; capability-gated, so no version
+bump): **repository creation** ([§5.27](./methods/integrations.md#creating-repositories),
+[§5.53](./methods/repository-checkout.md#creating-a-project)).
+`server.capabilities.repoCreate: 1` gates the router methods `github.repos.owners`
+→ `{ owners }` and `github.repos.create { owner, name, private?, description? }` →
+`{ repo }` (initial README commit; a taken name is `-32602`
+`repo-name-taken`), plus, with `gitlabCheckout: 1`, `sourceControl.checkout.namespaces`
+and `sourceControl.checkout.createProject` (new unavailable reason `name-taken`). All
+four are host Owner only (a Member gets `-32003` `repo-create-owner-only`); guests are
+refused by the allowlist (the frozen refusal baseline becomes 205).
+Older daemons answer `-32601` and clients offer Clone only. Behavior change on
+orchestrators only: `workspace.create` with `plainFolder: true`, `isNewRepo: true`,
+`clonePath`, `worktreePath` or a new local `repositoryPath` is refused `-32003`
+`orchestrator-mode`
+([local folders on an orchestrator](./methods/workspace.md#local-folders-on-an-orchestrator)).
+No store migration; the router surface gains four methods.
+
 Also within 18.1 (additive method, send param, row field and capability;
 capability-gated, so no version bump): **conversation goal**
 ([§5.5](./methods/agents.md#conversation-goal), [intent-hq/intent#9646](https://github.com/intent-hq/intent/issues/9646)).

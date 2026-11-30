@@ -3040,6 +3040,35 @@ monitoring or automatic PR refresh for a plain-folder workspace, so it never emi
 `protocolVersion` is at least `15.3`; an older daemon ignores the unknown option and would
 fall back to its legacy non-git create path.
 
+#### Local folders on an orchestrator
+
+*(Behavior change on orchestrators only; no wire-shape change.)* An
+[orchestrator](./nodes.md#orchestrator-mode) is a server: users do not pick or make
+folders on its disk. On an orchestrator, `workspace.create` is refused with `-32003`,
+`data: { code: "orchestrator-mode" }` and the message `New workspaces on an
+orchestrator use a GitHub or GitLab repository`, before any side effect, when the
+request, with or without `githubUrl` or `repositoryCheckout`:
+
+- sets `plainFolder: true` or `isNewRepo: true`;
+- sets `clonePath` or `worktreePath` (a caller-chosen location on the orchestrator's
+  disk); or
+- sets `repositoryPath` to a path that is neither exactly the `repositoryPath` of an
+  existing git workspace row nor inside the daemon's repository cache. Archived rows
+  count; deleted rows, rows pending deletion and plain-folder rows do not.
+
+Path rules: the check runs after the `~` expansion `workspace.create` applies. A path
+that exists is compared after canonicalization (symlinks resolved); a path that does
+not exist is compared after lexical normalization (`.` and `..` segments removed), so
+it can only match the cache, and otherwise is refused with `orchestrator-mode` (not a
+filesystem error). A folder inside an existing workspace's `repositoryPath` does not
+match. The check runs no git command.
+
+A `githubUrl` create without a path (the daemon clones into its cache), a
+`repositoryCheckout` create, and a create from the `repositoryPath` of an existing
+workspace (a sibling or an applied proposal) work as before. Regular and
+node daemons do not change. Clients hide the folder sources on an orchestrator
+(`client.hello` `server.daemonMode: "orchestrator"`) and offer GitHub or GitLab only.
+
 #### GitLab project checkout
 
 **Additive contract, protocol 13.5.** `workspace.create` accepts optional

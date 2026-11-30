@@ -6,7 +6,8 @@
 [`server.capabilities.gitlabCheckout: 1`](client-hello.md#gitlab-checkout-capability)
 on the destination connection. A numeric protocol version or a method in the
 catalog does not establish support or authorize a repository read. These methods browse an already configured GitLab connection
-before a workspace exists; they do not create a hosted project.
+before a workspace exists. Only `checkout.createProject` (with `repoCreate: 1`,
+see [creating a project](#creating-a-project)) creates a hosted project.
 
 | Method | Params | Result |
 | --- | --- | --- |
@@ -17,6 +18,8 @@ before a workspace exists; they do not create a hosted project.
 | sourceControl.checkout.repoConfig | checkoutId, revision, projectPath, branch, commitSha | Checkout outcome containing {projectPath, branch, commitSha, config: object or null, exists: boolean}; requires gitlabCheckoutRepoConfig: 1 |
 | sourceControl.checkout.warm | checkoutId, revision, projectPath, branch, commitSha, mode | Checkout outcome containing {projectPath, branch, commitSha, cached: boolean} |
 | sourceControl.checkout.release | checkoutId, revision | {released: boolean} |
+| sourceControl.checkout.namespaces | checkoutId, revision, query?, cursor?, limit? | Checkout outcome containing {items: Namespace[], nextCursor?}; requires repoCreate: 1 |
+| sourceControl.checkout.createProject | checkoutId, revision, namespacePath, name, visibility? | Checkout outcome containing {project: Project}; requires repoCreate: 1 |
 
 ### Original destination and authority
 
@@ -240,7 +243,8 @@ Capture, project/branch reads and warming return either
 `{status: "ready", value: T}` or
 `{status: "unavailable", reason, retryAfterMs?}`. Unavailable reasons include
 `disabled`, `not-connected`, `access-denied`, `rate-limited`, `unreachable`,
-`retired`, `not-found`, `invalid-target`, `empty-repository` and `branch-changed`.
+`retired`, `not-found`, `invalid-target`, `empty-repository`, `branch-changed` and,
+for `checkout.createProject` only, `name-taken`.
 An unavailable result is not an empty successful page. Honor an observed
 `retryAfterMs`; do not invent one or treat a rate limit as an instruction to
 replace credentials. Invalid request DTOs are `-32602`. An unauthenticated
@@ -269,6 +273,68 @@ Follow the [checkout client lifecycle](../10-thin-client.md#gitlab-checkout-life
 for draft restoration, stale-response rejection and progress. These wire and
 client obligations do not claim live hosted/self-managed acceptance or a carrying
 desktop release.
+
+### Creating a project
+
+*(Additive, capability-gated.)* Require exactly integer
+`server.capabilities.repoCreate: 1` **and** `gitlabCheckout: 1` on the original
+destination connection. Both methods use a live capture of that connection, with
+the same lifetime and retirement rules as the other checkout reads. They are **host
+Owner only** (capture alone admits a Member): a Member's capture gets `-32003`
+`data: { code: "forbidden", detail: "repo-create-owner-only" }`, because creation
+acts with the owner's GitLab credential. Daemons without `repoCreate: 1` answer
+`-32601`. A daemon that advertises `repoCreate: 1` without `gitlabCheckout: 1`
+refuses capture, so the pair is unreachable there, like the other checkout methods.
+
+`sourceControl.checkout.namespaces` lists candidate namespaces: the user's
+personal namespace, then the groups `GET /namespaces` returns, in forge order. The
+personal namespace leads the first page only (no `cursor`) and, with a `query`, only
+when it matches. The list can include groups where the user may only read; creating
+there is `invalid-target`. Paging, `query`, `limit` and cursor binding follow the
+project-page rules above (a cursor is bound to the lease, normalized query and
+limit).
+
+| Field | Type and meaning |
+| --- | --- |
+| `Namespace.fullPath` | Full namespace path, including parent groups. Send it back as `namespacePath`. |
+| `Namespace.name` | Display name. |
+| `Namespace.kind` | `"user"` or `"group"`. |
+| `Namespace.avatarUrl` | Optional HTTPS image, under the owner-avatar image rules; only for a capture with `includeOwnerAvatar: true`. |
+
+`sourceControl.checkout.createProject` creates `namespacePath/name`:
+
+- `namespacePath` follows the `projectPath` segment rules without the
+  "must include a namespace" rule. `name` is one ASCII segment of letters, digits,
+  `.`, `_` or `-`, at most 255 bytes, not `.` / `..`, not starting with `-`, and not
+  ending in `.git` or `.atom` (any case). `namespacePath + "/" + name` must fit the
+  1,024-byte `projectPath` limit. `visibility` is `"private"` (default) or
+  `"public"`. Invalid params are `-32602`, before any forge request.
+- The daemon resolves the namespace id (`GET /namespaces/{id}`, with the full path
+  URL-encoded as the id), then
+  sends `POST /projects` with that `namespace_id`, `path` and `name` both `name`,
+  the `visibility` and `initialize_with_readme: true`, so the project has its
+  default branch and one commit.
+- The ready value is the created `Project` (`defaultBranch` set). The project is
+  then observed on this capture: `checkout.branches`, `checkout.warm` and
+  `workspace.create.repositoryCheckout` accept it as for a browsed project.
+- A path already taken in the namespace (GitLab `400` whose `path` or `name` errors
+  say it has already been taken) is `{status: "unavailable", reason: "name-taken"}`;
+  any other GitLab `400` validation error is `invalid-target`. A namespace that is missing or
+  does not let the user create projects is `invalid-target`, never `access-denied`
+  or `not-found`, so the capture stays usable for another namespace. Other failures
+  use the existing unavailable reasons.
+
+Clients check a name before creating with `sourceControl.checkout.project
+{ projectPath: namespacePath + "/" + name }`: `not-found` means "available" for
+the caller (a hint only; a project the caller cannot see also reads `not-found`).
+
+```json
+{"jsonrpc":"2.0","id":306,"method":"sourceControl.checkout.createProject","params":{"checkoutId":"checkout-example","revision":"revision-example","namespacePath":"team/subgroup","name":"new-app","visibility":"private"}}
+```
+
+```json
+{"jsonrpc":"2.0","id":306,"result":{"status":"ready","value":{"project":{"projectPath":"team/subgroup/new-app","name":"new-app","namespace":"team/subgroup","webUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app","cloneUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app.git","defaultBranch":"main"}}}}
+```
 
 ### Selected repository configuration (protocol 13.8)
 
