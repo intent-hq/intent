@@ -205,6 +205,12 @@ else:
 
 TEST = "intentd::bin/intentd executor::scripts::tests::list_race"
 
+# Postgres-gated tests failing in CI's store-postgres job.
+FAILED_POSTGRES_LOG = "\n".join([
+    ci_line(colored("  TRY 2 FAIL", "intent-store::postgres_backend", "parity", "lists_match")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::tenant_settings", "tests", "one_wins")),
+]) + "\n"
+
 
 def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
@@ -231,6 +237,10 @@ class EndToEndTests(unittest.TestCase):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.log = self.tmp / "stub.jsonl"
+        # PG=1's preflight finds Postgres here; the fake make never starts it.
+        self.pg_bin = self.tmp / "pg-bin"
+        self.pg_bin.mkdir()
+        (self.pg_bin / "initdb").write_text("")
 
     def commit(self, files, message, branch="main", parent=None):
         if parent:
@@ -254,7 +264,8 @@ class EndToEndTests(unittest.TestCase):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "INTENT_STORE_TEST_PG_URL"}}
         environment.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log),
-                           MAKEFLAGS=" -- E=stale", MAKELEVEL="1", **(env or {}))
+                           MAKEFLAGS=" -- E=stale", MAKELEVEL="1")
+        environment.update({"PG_BIN": str(self.pg_bin), **(env or {})})
         result = subprocess.run(
             [sys.executable, str(HERE / "flake_triage.py"), "--repo-root", str(self.root),
              "--intentd-dir", "packages/intentd", "--cache-dir", str(self.cache), *args],
@@ -482,8 +493,10 @@ class EndToEndTests(unittest.TestCase):
         self.push("main", "feature")
         postgres = ("--stress-arg", "FEATURES=intentd-orchestrator/postgres")
         cases = (((), None, "PG=1", True),
+                 (("--stress-arg", "PG=1"), None, "PG=1", False),
                  (("--stress-arg", "PG=0"), None, "PG=0", False),
-                 ((), {"INTENT_STORE_TEST_PG_URL": "postgres://mine"}, None, False))
+                 ((), {"INTENT_STORE_TEST_PG_URL": "postgres://mine"}, None, False),
+                 ((), {"INTENT_STORE_TEST_PG_URL": ""}, "PG=1", True))
         for extra, env, expected, announced in cases:
             with self.subTest(extra=extra, env=env):
                 result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)", *postgres, *extra,
@@ -499,6 +512,45 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for call in self.stress_calls(calls):
             self.assertFalse([a for a in call["argv"] if a.startswith("PG=")], "no postgres FEATURES, no PG")
+
+    def test_run_of_a_postgres_failure_gets_its_features_and_a_database(self):
+        # Without the features the gated binaries build empty and every
+        # revision reports the tests absent.
+        main = self.commit({"flaky": "intent-store::postgres_backend parity::lists_match 4\n"}, "base")
+        pr = self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/12/head")
+        log = self.tmp / "failed.log"
+        log.write_text(FAILED_POSTGRES_LOG)
+        result, calls = self.triage("--run", "https://github.com/intent-hq/intentd/actions/runs/1/job/2",
+                                    env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-12-{main}",
+                                         "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stress = self.stress_calls(calls)
+        self.assertTrue(stress)
+        for call in stress:
+            self.assertIn("FEATURES=intent-store/postgres intentd-orchestrator/postgres", call["argv"])
+            self.assertIn("PG=1", call["argv"])
+        self.assertIn("throwaway Postgres", result.stdout)
+        # An explicit FEATURES wins over the inferred one.
+        result, calls = self.triage("--run", "https://github.com/intent-hq/intentd/actions/runs/1/job/2",
+                                    "--stress-arg", "FEATURES=intent-store/postgres",
+                                    env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-12-{main}",
+                                         "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertEqual([a for a in call["argv"] if a.startswith("FEATURES=")], ["FEATURES=intent-store/postgres"])
+
+    def test_missing_postgres_fails_before_any_stress_run(self):
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        empty = self.tmp / "no-pg"
+        empty.mkdir()
+        result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)",
+                                    "--stress-arg", "FEATURES=intent-store/postgres", env={"PG_BIN": str(empty)})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("PG=0", result.stderr)
+        self.assertEqual(self.stress_calls(calls), [])
 
     def test_a_concurrent_triage_is_refused(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")

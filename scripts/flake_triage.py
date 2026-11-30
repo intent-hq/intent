@@ -58,8 +58,10 @@ import uuid
 
 if __package__:
     from .nextest_stress import ANSI_RE, PASS_STATUSES
+    from . import scratch_postgres
 else:
     from nextest_stress import ANSI_RE, PASS_STATUSES
+    import scratch_postgres
 
 LABEL = "[flake-triage]"
 FAILS_ON_MAIN = "fails on main"
@@ -146,6 +148,25 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
             continue
         last[(job, match["binary"], match["test"])] = failed
     return list(dict.fromkeys(key[1:] for key, failed in last.items() if failed))
+
+
+# Binaries (and intent-store lib tests) that build only with a postgres feature;
+# postgres_backend_lint and postgres_tenant_schema_lint build without it.
+POSTGRES_GATED = (
+    ("intent-store/postgres", re.compile(r"^intent-store::(postgres_backend|postgres_neki)$")),
+    ("intent-store/postgres", re.compile(r"^intent-store$"), re.compile(r"^postgres::")),
+    ("intentd-orchestrator/postgres", re.compile(r"^intentd-orchestrator(::|$)")),
+)
+
+
+def postgres_features(tests: list[tuple[str, str]]) -> list[str]:
+    """The postgres features the failing tests need to build at all."""
+    features: list[str] = []
+    for binary, test in tests:
+        for feature, binary_re, *test_re in POSTGRES_GATED:
+            if binary_re.search(binary) and all(r.search(test) for r in test_re) and feature not in features:
+                features.append(feature)
+    return features
 
 
 def filterset_for(tests: list[tuple[str, str]]) -> str:
@@ -481,6 +502,26 @@ def markdown(title: str, revisions: dict[str, Revision], tests: list[dict], note
     return "\n".join(lines) + "\n"
 
 
+def database(args) -> None:
+    """Give a postgres FEATURES a throwaway database per stress run (PG=1).
+
+    Without one every Postgres test skips and passes on all three revisions,
+    so the triage would report no failures anywhere.
+    """
+    knobs = dict(item.partition("=")[::2] for item in args.stress_arg)
+    postgres = "postgres" in knobs.get("FEATURES", "")
+    if knobs.get("PG") == "1" and not postgres:
+        raise TriageError("PG=1 needs a postgres FEATURES (intent-store/postgres or intentd-orchestrator/postgres)")
+    if postgres and "PG" not in knobs and not os.environ.get("INTENT_STORE_TEST_PG_URL"):
+        args.stress_arg.append("PG=1")
+        say("postgres FEATURES: each stress run gets a throwaway Postgres (PG=1; PG=0 opts out)")
+    if "PG=1" in args.stress_arg:
+        try:
+            scratch_postgres.find_bin_dir("flake-triage")
+        except scratch_postgres.Failure as failure:
+            raise TriageError(f"PG=1: {failure}; or pass PG=0 to triage without a database") from None
+
+
 def triage(args) -> int:
     for item in args.stress_arg:
         name, _, value = item.partition("=")
@@ -491,15 +532,6 @@ def triage(args) -> int:
             raise TriageError(f"COUNT must be a positive integer, got {value!r}")
         if name in ("LOAD", "STALL", "PG") and value not in ("0", "1"):
             raise TriageError(f"{name} must be 0 or 1, got {value!r}")
-    knobs = dict(item.partition("=")[::2] for item in args.stress_arg)
-    postgres = "postgres" in knobs.get("FEATURES", "")
-    if knobs.get("PG") == "1" and not postgres:
-        raise TriageError("PG=1 needs a postgres FEATURES (intent-store/postgres or intentd-orchestrator/postgres)")
-    # Without a database every Postgres test skips and passes on all three
-    # revisions, so a postgres FEATURES gets a throwaway one per stress run.
-    if postgres and "PG" not in knobs and not os.environ.get("INTENT_STORE_TEST_PG_URL"):
-        args.stress_arg.append("PG=1")
-        say("postgres FEATURES: each stress run gets a throwaway Postgres (PG=1; PG=0 opts out)")
     if args.pr and args.branch:
         raise TriageError("pass PR=<number> or BRANCH=<ref>, not both")
     if args.pr and not args.pr.isdigit():
@@ -531,10 +563,16 @@ def triage(args) -> int:
                                   "(a build or setup failure?); pass E='<nextest filterset>'")
             say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in tests))
             args.filterset = filterset_for(tests)
+            features = postgres_features(tests)
+            if features and not any(item.startswith("FEATURES=") for item in args.stress_arg):
+                args.stress_arg.append("FEATURES=" + " ".join(features))
+                say(f"the failing tests build only with FEATURES={' '.join(features)}; using it")
         # Replay the queue entry itself: its base and the merged commit it tested. An explicit BASE
         # asks for a different main, so the PR is merged onto that instead.
         if not args.base and meta.get("event") == "merge_group" and queue_base(head_branch) and meta.get("headSha"):
             args.base, queue_head = queue_base(head_branch), meta["headSha"]
+
+    database(args)
 
     repo_root = Path(args.repo_root)
     src = (repo_root / args.intentd_dir).resolve()
