@@ -942,7 +942,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.11+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1013,7 +1013,7 @@ test-intentd: ensure-intentd-submodule | check-transfer-fixture
 # expands, so apostrophes or spaces in CURDIR/GATE_CACHE_DIR never reach a
 # nested quote; the script execs the runner from this directory, so the
 # relative scripts/ path resolves against the monorepo root.
-test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd branch changed vs BASE, recording the run (FEATURES=<crate/feature> as for test-select, RESUME=1 resumes, NO_FAIL_FAST=1 continues past failures, HERMETIC as for test, DRY_RUN=1 prints the plan)
+test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd branch changed vs BASE, recording the run (FEATURES=<crate/feature> and PG=1 as for test-select, RESUME=1 resumes, NO_FAIL_FAST=1 continues past failures, HERMETIC as for test, DRY_RUN=1 prints the plan)
 	@if [ -z "$(DRY_RUN)" ] || [ "$(DRY_RUN)" = 0 ]; then \
 		python3 scripts/check_watch_capacity.py --quiet || exit $$?; \
 		cargo nextest --version >/dev/null 2>&1 || { \
@@ -1025,13 +1025,13 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 		echo "[test-changed] NO_FAIL_FAST=1: nextest runs with --no-fail-fast"; \
 	fi
 	@$(HERMETIC_PREFLIGHT)
-	@$(POSTGRES_STORE_HINT)$(TEST_SELECT_FEATURES) || true
+	@$(PG_HINT_ENV)$(POSTGRES_STORE_HINT)$(TEST_SELECT_FEATURES) || true
 	@INTENTD_DIR="$(INTENTD_DIR)" BASE="$(BASE)" DRY_RUN="$(DRY_RUN)" \
 		BUILD_JOBS="$(BUILD_JOBS)" TEST_THREADS="$(TEST_THREADS)" \
 		GATE_REPO_ROOT="$(CURDIR)" GATE_CACHE_DIR="$(GATE_CACHE_DIR)" \
 		RESUME="$(RESUME)" GATE_FORCE="$(GATE_FORCE)" NO_FAIL_FAST="$(NO_FAIL_FAST)" \
 		NEXTEST_RUNNER='$(HERMETIC_RUNNER_WRAP)python3 scripts/resumable_nextest.py --repo-root "$$GATE_REPO_ROOT" --intentd-dir "$$INTENTD_DIR" --cache-dir "$$GATE_CACHE_DIR" --resume "$$RESUME" --force "$$GATE_FORCE" --no-fail-fast "$$NO_FAIL_FAST"' \
-		"$(INTENTD_DIR)/scripts/changed-tests.sh"$(TEST_SELECT_FEATURES); status=$$?; \
+		$(if $(filter-out 0,$(DRY_RUN)),,$(PG_WRAP))"$(INTENTD_DIR)/scripts/changed-tests.sh"$(TEST_SELECT_FEATURES); status=$$?; \
 	if [ "$$status" -ne 3 ]; then exit "$$status"; fi; \
 	if [ -n '$(TEST_CHANGED_FEATURES)' ]; then \
 		if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
@@ -1120,6 +1120,35 @@ TEST_CHANGED_FEATURES_SHOWN = $(subst ','\\'',$(TEST_SELECT_FEATURES_LIST))
 POSTGRES_STORE_HINT = python3 scripts/postgres_store_hint.py --label '$@' \
 	--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --base '$(subst ','\'',$(or $(BASE),origin/main))'
 TEST_SELECT_HINT = $(POSTGRES_STORE_HINT) --features '$(subst ','\'',$(TEST_SELECT_FEATURES_LIST))' --filterset '$(TEST_SELECT_E)'
+# PG=1 (test-select, test-changed, test-stress) runs the tests inside one
+# throwaway Postgres from scripts/scratch_postgres.py: a temp-folder cluster
+# with fsync off on a free 127.0.0.1 port, INTENT_STORE_TEST_PG_URL pointed at
+# it and INTENT_STORE_REQUIRE_PG=1 as on CI's store-postgres job, so no
+# INTENT_STORE_TEST_PG_URL test skips (the Neki tests still need their own
+# INTENT_STORE_NEKI_* service); it is stopped and deleted after the run, also on failure
+# or Ctrl-C. Five agents set up their own database by hand, and a run without
+# one passed every Postgres test by skipping it. Like FEATURES, only a make-line
+# PG counts, and PG=1 needs a postgres FEATURES (the tests build without it as
+# empty binaries). DRY_RUN=1 starts nothing.
+ifneq ($(findstring environment,$(origin PG)),)
+PG :=
+endif
+unexport PG
+PG_ON = $(filter 1,$(strip $(PG)))
+PG_WRAP = $(if $(PG_ON),python3 scripts/scratch_postgres.py --label '$@' -- )
+PG_HINT_ENV = $(if $(PG_ON),INTENT_STORE_REQUIRE_PG=1 )
+ifneq ($(filter test-select test-stress test-changed,$(MAKECMDGOALS)),)
+ifneq ($(strip $(PG)),)
+ifneq ($(words $(PG))$(filter 0 1,$(PG)),1$(strip $(PG)))
+$(error make $(firstword $(filter test-select test-stress test-changed,$(MAKECMDGOALS))) needs PG=0 or PG=1, got '$(PG)')
+endif
+endif
+ifneq ($(PG_ON),)
+ifeq ($(findstring postgres,$(FEATURES)),)
+$(error PG=1 starts Postgres for the postgres-feature tests, which build only with FEATURES=intent-store/postgres or FEATURES=intentd-orchestrator/postgres; add one)
+endif
+endif
+endif
 ifneq ($(filter test-select test-stress,$(MAKECMDGOALS)),)
 ifneq ($(origin E),command line)
 $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) needs E='<nextest filterset>' on the make command line, e.g. make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) E='test(/repository_selection/)')
@@ -1129,15 +1158,15 @@ $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) need
 endif
 endif
 
-test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
+test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-select] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
 		exit 1; \
 	}
 	@$(HERMETIC_PREFLIGHT)
-	@$(TEST_SELECT_HINT) || true
-	@$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES)
+	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
+	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES)
 
 # Repeat the tests matching E COUNT times with retries off (nextest
 # --stress-count), optionally under a built-in load, to prove a flake or its fix
@@ -1201,15 +1230,15 @@ endif
 endif
 endif
 
-test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rust tests matching E='<filterset>' COUNT times (default 100) with retries off (FEATURES=<crate/feature> enables Cargo features; fails when E selects nothing), LOAD=1 adds CPU + disk load pinned to LOAD_CORES CPUs, STALL=1 freezes tests at random (STALL_MS, STALL_EVERY_MS); prints passes, failures and panic locations, and the kept temp folder and log tails of each test killed for running too long
+test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rust tests matching E='<filterset>' COUNT times (default 100) with retries off (FEATURES=<crate/feature> enables Cargo features, PG=1 a throwaway Postgres; fails when E selects nothing), LOAD=1 adds CPU + disk load pinned to LOAD_CORES CPUs, STALL=1 freezes tests at random (STALL_MS, STALL_EVERY_MS); prints passes, failures and panic locations, and the kept temp folder and log tails of each test killed for running too long
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-stress] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
 		exit 1; \
 	}
 	@$(HERMETIC_PREFLIGHT)
-	@$(TEST_SELECT_HINT) || true
-	@$(RUST_TEST_RUNNER) --label test-stress --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
+	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
+	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-stress --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		--stress-count '$(COUNT)' --load '$(strip $(LOAD))'$(if $(strip $(LOAD_CPUS)), --load-cpus '$(strip $(LOAD_CPUS))')$(if $(strip $(LOAD_CORES)), --load-cores '$(strip $(LOAD_CORES))') \
 		--stall '$(strip $(STALL))'$(if $(strip $(STALL_MS)), --stall-ms '$(strip $(STALL_MS))')$(if $(strip $(STALL_EVERY_MS)), --stall-every-ms '$(strip $(STALL_EVERY_MS))')
 

@@ -87,7 +87,7 @@ def hint(label, intentd_dir, base, features, filterset):
         lines += [
             f"WARNING: this intentd branch changes Postgres-gated code ({shown}).",
             "Its tests build only with the postgres feature, so this run leaves them out. Run them with:",
-            f"  INTENT_STORE_TEST_PG_URL=postgres://... make test-select FEATURES={feature} E={shlex.quote(expression)}",
+            f"  make test-select PG=1 FEATURES={feature} E={shlex.quote(expression)}",
         ]
     elif filterset:
         named = [package for package, pattern in FILTERSET_NAMES
@@ -99,7 +99,8 @@ def hint(label, intentd_dir, base, features, filterset):
     if (STORE in covered and not os.environ.get("INTENT_STORE_TEST_PG_URL")
             and os.environ.get("INTENT_STORE_REQUIRE_PG") != "1"):
         lines += ["WARNING: INTENT_STORE_TEST_PG_URL is unset, so the Postgres backend tests skip (and pass)."
-                  " Point it at a Postgres server, or set INTENT_STORE_REQUIRE_PG=1 to fail them instead."]
+                  " Add PG=1 to run them against a throwaway Postgres, point it at a server,"
+                  " or set INTENT_STORE_REQUIRE_PG=1 to fail them instead."]
     for line in lines:
         print(f"[{label}] {line}", file=sys.stderr)
 

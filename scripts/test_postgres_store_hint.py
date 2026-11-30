@@ -63,8 +63,7 @@ class PostgresStoreHintTests(unittest.TestCase):
         stderr = self.hint()
         self.assertIn("[test-select] WARNING", stderr)
         self.assertIn(PARITY, stderr)
-        self.assertIn("make test-select FEATURES=intent-store/postgres E='package(intent-store)'", stderr)
-        self.assertIn("INTENT_STORE_TEST_PG_URL", stderr)
+        self.assertIn("make test-select PG=1 FEATURES=intent-store/postgres E='package(intent-store)'", stderr)
 
     def test_uncommitted_and_untracked_gated_files_count(self):
         paths = ("crates/intent-store/src/postgres/mod.rs", "crates/intent-store/tests/postgres_backend/new.rs",
@@ -108,6 +107,7 @@ class PostgresStoreHintTests(unittest.TestCase):
         stderr = self.hint("intent-store/postgres")
         self.assertIn("INTENT_STORE_TEST_PG_URL is unset", stderr)
         self.assertIn("skip", stderr)
+        self.assertIn("PG=1", stderr, "the warning names the one-command scratch database")
         self.assertEqual(self.hint("intent-store/postgres", env={"INTENT_STORE_REQUIRE_PG": "1"}), "",
                          "INTENT_STORE_REQUIRE_PG=1 already fails a skipped test")
         self.assertEqual(self.hint("intent-store/postgres", env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}), "")
