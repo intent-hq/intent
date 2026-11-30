@@ -2,7 +2,7 @@
 """Warn when a filtered Rust test run leaves out the Postgres store tests.
 
     postgres_store_hint.py --label L --intentd-dir DIR --base REF
-                           [--features "F ..."] [--filterset E]
+                           [--features "F ..."] [--filterset E] [--lint-only]
 
 The intent-store backend tests (tests/postgres_backend*, tests/postgres_neki.rs,
 src/postgres/) and the intentd-orchestrator crate build only with a `postgres`
@@ -17,6 +17,10 @@ stderr when
      the feature; or
   3. FEATURES has the feature but INTENT_STORE_TEST_PG_URL is unset (the
      backend tests then skip) and INTENT_STORE_REQUIRE_PG is not 1.
+It also prints a note naming `make clippy-orchestrator-postgres` when the
+branch changes crates/intentd-orchestrator/: CI lints that crate with the
+feature on and make check does not (intentd#3780). `make check` passes
+--lint-only to print just that note.
 It always exits 0: a git failure (unknown REF, no checkout) prints nothing.
 """
 import argparse
@@ -67,7 +71,17 @@ def gated_changes(paths):
     return found
 
 
-def hint(label, intentd_dir, base, features, filterset):
+ORCHESTRATOR_LINT = ("NOTE: this intentd branch changes crates/intentd-orchestrator, which CI lints with"
+                     " the postgres feature. Run that lint with: make clippy-orchestrator-postgres")
+
+
+def hint(label, intentd_dir, base, features, filterset, lint_only=False):
+    changed = gated_changes(changed_paths(intentd_dir, base))
+    lint = [ORCHESTRATOR_LINT] if ORCHESTRATOR in changed else []
+    if lint_only:
+        for line in lint:
+            print(f"[{label}] {line}", file=sys.stderr)
+        return
     enabled = set(features.replace(",", " ").split())
     covered = set()
     # A bare `postgres` turns on every selected member's postgres feature
@@ -77,7 +91,7 @@ def hint(label, intentd_dir, base, features, filterset):
     if f"{STORE}/postgres" in enabled:
         covered.add(STORE)
     lines = []
-    missing = {package: paths for package, paths in gated_changes(changed_paths(intentd_dir, base)).items()
+    missing = {package: paths for package, paths in changed.items()
                if package not in covered}
     if missing:
         paths = [path for package in sorted(missing) for path in missing[package]]
@@ -100,7 +114,7 @@ def hint(label, intentd_dir, base, features, filterset):
             and os.environ.get("INTENT_STORE_REQUIRE_PG") != "1"):
         lines += ["WARNING: INTENT_STORE_TEST_PG_URL is unset, so the Postgres backend tests skip (and pass)."
                   " Point it at a Postgres server, or set INTENT_STORE_REQUIRE_PG=1 to fail them instead."]
-    for line in lines:
+    for line in lines + lint:
         print(f"[{label}] {line}", file=sys.stderr)
 
 
@@ -111,8 +125,9 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--features", default="")
     parser.add_argument("--filterset")
+    parser.add_argument("--lint-only", action="store_true")
     args = parser.parse_args()
-    hint(args.label, args.intentd_dir, args.base, args.features, args.filterset)
+    hint(args.label, args.intentd_dir, args.base, args.features, args.filterset, args.lint_only)
     return 0
 
 

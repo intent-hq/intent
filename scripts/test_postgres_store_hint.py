@@ -45,7 +45,7 @@ class PostgresStoreHintTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "change")
 
-    def hint(self, features="", filterset=None, base="main", env=None, label="test-select"):
+    def hint(self, features="", filterset=None, base="main", env=None, label="test-select", lint_only=False):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"INTENT_STORE_TEST_PG_URL", "INTENT_STORE_REQUIRE_PG"}}
         environment.update(env or {})
@@ -53,6 +53,8 @@ class PostgresStoreHintTests(unittest.TestCase):
                 "--intentd-dir", str(self.repo), "--base", base, "--features", features]
         if filterset is not None:
             argv += ["--filterset", filterset]
+        if lint_only:
+            argv.append("--lint-only")
         result = subprocess.run(argv, env=environment, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "", "the hint writes to stderr only")
@@ -95,6 +97,30 @@ class PostgresStoreHintTests(unittest.TestCase):
                                               env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
         self.assertIn("WARNING", self.hint("intent-store/postgres",
                                            env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
+
+    def test_orchestrator_changes_point_at_its_ci_lint(self):
+        """CI lints the orchestrator with --features postgres; no make check
+        step does, so intentd#3780 failed CI on serve.rs after local checks."""
+        self.assertNotIn("clippy-orchestrator-postgres", self.hint(label="test-changed"))
+        self.commit(PARITY)
+        self.assertNotIn("clippy-orchestrator-postgres", self.hint(label="test-changed"))
+        self.write("crates/intentd-orchestrator/src/main.rs")
+        for features in ("", "intentd-orchestrator/postgres"):
+            with self.subTest(features=features):
+                stderr = self.hint(features, label="test-changed",
+                                   env={"INTENT_STORE_TEST_PG_URL": "postgres://x"})
+                self.assertIn("[test-changed] NOTE", stderr)
+                self.assertIn("make clippy-orchestrator-postgres", stderr)
+
+    def test_lint_only_prints_just_the_orchestrator_lint_note(self):
+        self.commit(PARITY)
+        self.assertEqual(self.hint(label="check", lint_only=True), "")
+        self.commit("crates/intentd-orchestrator/src/main.rs")
+        stderr = self.hint(label="check", lint_only=True)
+        self.assertIn("[check] NOTE", stderr)
+        self.assertIn("make clippy-orchestrator-postgres", stderr)
+        self.assertNotIn("WARNING", stderr)
+        self.assertEqual(self.hint(base="no-such-ref", lint_only=True), "")
 
     def test_enabled_feature_with_a_database_is_silent(self):
         self.commit(PARITY)

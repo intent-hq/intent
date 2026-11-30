@@ -601,6 +601,26 @@ if is_test:
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
                          [['clippy', '-p', 'intent-store']])
 
+    def test_orchestrator_postgres_clippy_runs_the_ci_step_unchanged(self):
+        """intentd#3780 failed CI's orchestrator Clippy on serve.rs after local
+        checks passed; a hand-rebuilt command dropped --no-deps and tripped a
+        dependency warning CI never reports. The optional target runs CI's
+        step as written (plus --jobs), and make check does not rebuild for it."""
+        ci = (COMPONENT / ".github/workflows/ci.yml").read_text().splitlines()
+        step = ci.index("      - name: Clippy (orchestrator, postgres feature)")
+        expected = shlex.split(ci[step + 1].split("run:", 1)[1])
+        self.assertEqual(expected[:2], ["cargo", "clippy"], expected)
+        result, calls = self.make('clippy-orchestrator-postgres')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(calls), 1, calls)
+        args = calls[0]['args']
+        jobs = args.index('--jobs')
+        self.assertEqual(args[:jobs] + args[jobs + 2:], expected[1:])
+        self.assertEqual(Path(calls[0]['cwd']).resolve(), self.component.resolve())
+        result, calls = self.make('check')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('intentd-orchestrator', [a for c in calls for a in c['args']])
+
     def test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks(self):
         for forwarded in (False, True):
             for goals in (('gate', 'check'), ('check', 'gate')):

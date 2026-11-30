@@ -38,7 +38,7 @@ endif
 # Export only to the Rust compiler/gate recipes (see COMPACT_TARGETS below):
 # a global export of the default would leak COMPACT=1 into unrelated recipes
 # and into any make they start, where a coverage goal then rejects it.
-COMPACT_TARGETS := gate check clippy clippy-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress list-tests coverage-changed coverage-e2e coverage-all
+COMPACT_TARGETS := gate check clippy clippy-postgres clippy-orchestrator-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress list-tests coverage-changed coverage-e2e coverage-all
 $(COMPACT_TARGETS): export COMPACT := $(COMPACT)
 ifeq ($(COMPACT),1)
 ifneq ($(filter coverage-%,$(MAKECMDGOALS)),)
@@ -59,7 +59,7 @@ INTENTD_DIR = packages/intentd
 # any recipe runs, as does CI. A recursive make (gate -> test) inherits the
 # wrapper; INNER keeps a caller's own RUSTC_WRAPPER (e.g. sccache) chained.
 PARALLEL_THREADS ?= 8
-PARALLEL_GOALS := all build build-intentd check clippy clippy-postgres lint-sources gate test test-intentd test-changed test-select test-stress
+PARALLEL_GOALS := all build build-intentd check clippy clippy-postgres clippy-orchestrator-postgres lint-sources gate test test-intentd test-changed test-select test-stress
 PARALLEL_WRAPPER := $(CURDIR)/scripts/rustc-parallel.sh
 ifeq ($(PARALLEL),1)
 ifneq ($(CI)$(GITHUB_ACTIONS),)
@@ -439,7 +439,7 @@ SWEEP_DAYS ?= 3
 GATE_SWEEP_IDLE_HOURS ?= 24
 
 # Parallelism caps shared by the Rust build/test/coverage targets
-# (build-intentd, clippy, clippy-postgres, test-intentd, test-changed, test-select, test-stress, coverage-changed,
+# (build-intentd, clippy, clippy-postgres, clippy-orchestrator-postgres, test-intentd, test-changed, test-select, test-stress, coverage-changed,
 # coverage-e2e, coverage-all).
 # Negative values mean "logical CPUs minus N" (clamped to at least 1):
 # cargo-nextest accepts them for test threads (NEXTEST_TEST_THREADS /
@@ -461,13 +461,13 @@ BUILD_JOBS ?= -2
 # `make test NEXTEST_SHOW_PROGRESS=bar CARGO_TERM_PROGRESS_WHEN=auto`.
 # CI already sets CI=true, under which both tools are non-interactive anyway.
 gate test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export NEXTEST_SHOW_PROGRESS ?= none
-gate check clippy clippy-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export CARGO_TERM_PROGRESS_WHEN ?= never
+gate check clippy clippy-postgres clippy-orchestrator-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export CARGO_TERM_PROGRESS_WHEN ?= never
 # Pagers on the same targets. A saved-script PTY has no keyboard, so any
 # git/gh step that pages to `less` stalls forever waiting for a keypress.
 # nextest ignores PAGER (only --no-pager / user config disable its paging),
 # hence the explicit --no-pager on list-tests.
-gate check clippy clippy-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export PAGER ?= cat
-gate check clippy clippy-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export GIT_PAGER ?= cat
+gate check clippy clippy-postgres clippy-orchestrator-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export PAGER ?= cat
+gate check clippy clippy-postgres clippy-orchestrator-postgres check-windows check-macos lint-sources build-intentd test test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all list-tests: export GIT_PAGER ?= cat
 # The gate runner's low-disk sweep also reclaims idle sibling worktrees' trees.
 gate test test-intentd test-changed test-select test-stress: export WORKSPACES_DIR := $(WORKSPACES_DIR)
 
@@ -544,7 +544,7 @@ FE_BUILD_HEAP_MB ?= 16384
 	ensure-fe-toolchain fe-verify-changed \
 	update \
 	build build-intentd build-sidecar gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress flake-triage list-tests coverage-changed coverage-e2e coverage-all \
-	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
+	fmt clippy clippy-postgres clippy-orchestrator-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
 	sweep sweep-all sweep-gates seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
 	sandbox-status sandbox-stop sandbox-shot sandbox-seed \
@@ -560,7 +560,7 @@ help: ## List documented targets
 	@printf '  Default COMPACT=1: dev/test debug=0 and CARGO_INCREMENTAL=0; COMPACT=0 keeps line-table debug info.\n'
 	@printf '  Caller Rust flags retain precedence. Compact/default resume records are separate; coverage defaults to COMPACT=0.\n'
 	@printf '  See CONTRIBUTING.md for debugging tradeoffs and the component mixed-goal boundary.\n'
-	@printf 'Opt-in faster local compiles: PARALLEL=1 make build (also check, clippy, clippy-postgres, lint-sources, gate, test, test-changed, test-select, test-stress).\n'
+	@printf 'Opt-in faster local compiles: PARALLEL=1 make build (also check, clippy, clippy-postgres, clippy-orchestrator-postgres, lint-sources, gate, test, test-changed, test-select, test-stress).\n'
 	@printf '  rustc -Zthreads=N (PARALLEL_THREADS=N, default 8) for intentd crates only; ~1-2 GB more RAM per rustc; builds into target/parallel-tN; never CI or release (CONTRIBUTING.md).\n'
 
 doctor: ## Report missing intentd + cloudlands-fe development prerequisites
@@ -623,7 +623,7 @@ ensure-intentd-submodule:
 # (gate -> test, the test-changed fallback) gets INTENTD_TREE_CHECKED and skips
 # it; at MAKELEVEL 0 a stray exported value is ignored. See scripts/intentd_tree_preflight.py.
 INTENTD_BEHIND_LIMIT ?= 250
-INTENTD_TREE_GATES := fmt shear clippy clippy-postgres lint-sources check-windows check-macos test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all
+INTENTD_TREE_GATES := fmt shear clippy clippy-postgres clippy-orchestrator-postgres lint-sources check-windows check-macos test-intentd test-changed test-select test-stress coverage-changed coverage-e2e coverage-all
 .PHONY: intentd-tree-preflight
 intentd-tree-preflight: ensure-intentd-submodule ## Print the intentd tree the Rust gates test; refuse an off-pin or stale default packages/intentd (INTENTD_DIR=<path> chooses one, DRY_RUN=1 only warns)
 	@python3 scripts/intentd_tree_preflight.py --repo-root '$(subst ','\'',$(CURDIR))' \
@@ -749,10 +749,18 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # Postgres backend and its tests compile to nothing there: an unused doc
 # comment on a parity_test! call passed make check and failed that job
 # (intentd#3672). A separate pass keeps the feature out of the workspace lint.
-# The orchestrator's Clippy step stays CI-only: with the feature on it rebuilds
-# every crate the orchestrator links.
+# The orchestrator's Clippy step is the optional clippy-orchestrator-postgres:
+# with the feature on it rebuilds every crate the orchestrator links.
 clippy-postgres: ensure-intentd-submodule ## cargo clippy -p intent-store --features postgres --all-targets -- -D warnings (CI store-postgres's Clippy step)
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+
+# CI store-postgres's orchestrator Clippy step as written: intentd#3780 failed
+# it on serve.rs after make check passed. Keep --no-deps: without it a
+# dependency's warning CI never reports fails the run. Not part of check (a
+# full rebuild with the feature on); test-changed and check name it when the
+# branch changes crates/intentd-orchestrator.
+clippy-orchestrator-postgres: ensure-intentd-submodule ## Optional: CI's "Clippy (orchestrator, postgres feature)" step (full rebuild; run when crates/intentd-orchestrator changes)
+	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a
@@ -931,6 +939,7 @@ check: $(RUST_CHECK_TARGETS) ## Makefile target check + protocol field parity + 
 		echo "make check: FAILED: $${failed}(output above); every other check step passed" >&2; \
 		exit 1; \
 	fi; rm -f "$(CHECK_DEFERRED)"
+	@$(POSTGRES_STORE_HINT) --lint-only || true
 
 gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rust gates (fmt, cargo-shear, clippy, Postgres store clippy, source lints, then nextest)
 	@$(INTENTD_TREE_CHECKED_ENV) $(MAKE) --no-print-directory test
