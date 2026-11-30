@@ -309,8 +309,9 @@ in forge order. Paging and `query` follow the project-page rules above.
   `workspace.create.repositoryCheckout` accept it as for a browsed project.
 - A path already taken in the namespace is
   `{status: "unavailable", reason: "name-taken"}`. A namespace that is missing or
-  does not let the user create projects is `access-denied` or `not-found`. Other
-  failures use the existing unavailable reasons.
+  does not let the user create projects is `invalid-target`, never `access-denied`
+  or `not-found`, so the capture stays usable for another namespace. Other failures
+  use the existing unavailable reasons.
 
 Clients check a name before creating with `sourceControl.checkout.project
 { projectPath: namespacePath + "/" + name }`: `not-found` means "available" for
