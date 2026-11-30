@@ -165,8 +165,10 @@ reply under the 500 KiB read payload budget without cutting data that has no oth
 GitHub credential. A host Member is refused with `-32003`
 `data: { code: "forbidden", detail: "repo-create-owner-only" }`; a collaborator
 (guest) connection is refused by the allowlist like every other `github.*` method.
-Agents cannot call them either (`ws.rpc` and agent bindings get the same
-`repo-create-owner-only` refusal): creating a repository is a user action. Clients
+Agents cannot call them either: both are in `AGENT_FORBIDDEN_METHODS`, so `ws.rpc`
+gets `-32003` `data: { code: "forbidden-to-agent" }` like other credential
+administration, and a direct agent binding gets `repo-create-owner-only`. Creating a
+repository is a user action. Clients
 offer Create only to the host owner.
 
 These calls start no provider process, so an
