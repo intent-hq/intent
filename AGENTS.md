@@ -39,6 +39,12 @@ on demand with `make ensure-ios-submodule`.
 The durable engineering docs live in `docs/ARCHITECTURE.md` (backend architecture) and
 `docs/protocol/` (canonical wire contract); see `docs/README.md` for the docs index.
 
+### Where to look
+
+| Question | Run |
+|---|---|
+| prod stack traces: which source line is a minified desktop-app frame? | In `packages/cloudlands-fe`, `pnpm resolve-stack v<version> < stack.txt`, with the version from the copied report's first line, `Intent v<version> (<commit>)` ([intent#10380](https://github.com/intent-hq/intent/issues/10380) guessed the release without it) |
+
 ## Developing on a remote host
 
 Each Intent workspace is a git worktree on the daemon host. The desktop client runs the
