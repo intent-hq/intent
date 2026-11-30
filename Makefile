@@ -1249,7 +1249,8 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 # (`make flake-triage RUN=<merge_group run URL> COUNT=200 LOAD=1`). RUN reads
 # the failing tests and the PR from the run with gh; otherwise pass E and PR
 # (or BRANCH). The stress knobs pass on to test-stress. The worktrees and their
-# builds are deleted when the run ends; KEEP=1 keeps them for a warm rerun.
+# builds are deleted when the run ends; KEEP=1 (any value but 0) keeps them
+# for a warm rerun.
 # E, PR, BRANCH, RUN, BASE, KEEP and the knobs count only from the make command
 # line. See the header of scripts/flake_triage.py.
 FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS PG HERMETIC TEST_THREADS BUILD_JOBS
@@ -1259,7 +1260,7 @@ flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing
 	@python3 scripts/flake_triage.py --repo-root '$(subst ','\'',$(CURDIR))' \
 		--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --cache-dir '$(subst ','\'',$(GATE_CACHE_DIR))' \
 		--filterset '$(call CLI_VALUE,E)' --pr '$(call CLI_VALUE,PR)' --branch '$(call CLI_VALUE,BRANCH)' \
-		--run '$(call CLI_VALUE,RUN)' --base '$(call CLI_VALUE,BASE)'$(if $(filter 1,$(call CLI_VALUE,KEEP)), --keep-worktrees)$(foreach v,$(FLAKE_TRIAGE_ARGS),$(if $(filter command line,$(origin $(v))), --stress-arg '$(v)=$(subst ','\'',$(strip $($(v))))')) \
+		--run '$(call CLI_VALUE,RUN)' --base '$(call CLI_VALUE,BASE)'$(if $(filter-out 0,$(call CLI_VALUE,KEEP)), --keep-worktrees)$(foreach v,$(FLAKE_TRIAGE_ARGS),$(if $(filter command line,$(origin $(v))), --stress-arg '$(v)=$(subst ','\'',$(strip $($(v))))')) \
 		$(if $(TEST_SELECT_FEATURES_LIST),--stress-arg 'FEATURES=$(subst ','\'',$(TEST_SELECT_FEATURES_LIST))')
 
 # Local equivalent of intentd's pull_request `coverage-changed` CI job: the

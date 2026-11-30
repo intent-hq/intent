@@ -80,6 +80,8 @@ STRESS_ARGS = ("COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS", 
                "PG", "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
 MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_REPO = "intent-hq/intentd"
+# The stress run has its own session, so these reach only this script, which then stops it.
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 RUN_URL_RE = re.compile(
     r"^https://github\.com/(?P<repo>[\w.-]+/[\w.-]+)/actions/runs/(?P<run>\d+)"
@@ -418,9 +420,20 @@ def triage_lock(root: Path):
         yield
 
 
-def remove_worktrees(root: Path) -> None:
+@contextlib.contextmanager
+def shielded():
+    """Hold off a repeated Ctrl-C or kill until a stop or cleanup has finished."""
+    previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def remove_worktrees(root: Path, owner: str | None = None) -> None:
     """Delete a set's worktrees and their build outputs; the caller holds its lock."""
-    owners = {common_dir(root / role) for role in ROLES if (root / role / ".git").exists()}
+    owners = {common_dir(root / role) for role in ROLES if (root / role / ".git").exists()} | {owner}
     for entry in root.iterdir():
         if entry.name != "lock":
             if entry.is_dir() and not entry.is_symlink():
@@ -501,14 +514,15 @@ def child_env() -> dict[str, str]:
 
 
 def stop(process: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, None)):
+    """Stop the stress run's whole process group: TERM, a grace period, then KILL for any straggler."""
+    with shielded():
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, sig)
-        try:
-            process.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            os.killpg(process.pid, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=30)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
 
 
 def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir: Path) -> None:
@@ -673,7 +687,8 @@ def triage(args) -> int:
             if args.keep_worktrees:
                 say(f"kept the worktrees in {root} (KEEP=1)")
             else:
-                remove_worktrees(root)
+                with shielded():
+                    remove_worktrees(root, common_dir(src))
 
 
 def run_triage(args, src: Path, root: Path, cache_dir: Path, repo: str, queue_head: str) -> int:
@@ -769,6 +784,11 @@ def run_triage(args, src: Path, root: Path, cache_dir: Path, repo: str, queue_he
     return 1 if incomplete else 0
 
 
+def terminate(signum: int, _frame) -> None:
+    # Unwind like Ctrl-C, so the stress run is stopped and the worktrees are deleted.
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--repo-root", required=True)
@@ -785,6 +805,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stress-arg", action="append", default=[], metavar="NAME=VALUE",
                         help="make test-stress variable, e.g. COUNT=200")
     args = parser.parse_args(argv)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, terminate)
     try:
         return triage(args)
     except TriageError as error:

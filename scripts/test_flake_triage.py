@@ -261,6 +261,25 @@ def git(cwd, *args):
                                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
 
 
+def running(pid):
+    """Whether pid is alive; a killed process may linger briefly as a zombie until it is reaped."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            if Path("/proc/self").exists():
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            else:
+                os.kill(pid, 0)
+                state = "?"
+        except OSError:
+            return False
+        if state in ("Z", "X"):
+            return False
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.05)
+
+
 class EndToEndTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -447,14 +466,27 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("exit 101", result.stdout)
         self.assert_worktrees_deleted()
 
-    def test_a_stress_crash_still_deletes_the_worktrees(self):
+    def test_an_interrupted_or_killed_triage_stops_the_build_and_deletes_the_worktrees(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
         self.commit({"x": "1"}, "pr", branch="feature", parent=main)
         self.push("main", "feature")
-        (self.bin / "make").write_text("#!/bin/sh\nkill -INT $PPID\nsleep 5\n")
-        result, _ = self.triage("--branch", "feature", "--filterset", "test(=list_race)")
-        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
-        self.assert_worktrees_deleted()
+        pids = self.tmp / "pids"
+        # The build's children outlive their parent: TERM alone stops only the make leader.
+        (self.bin / "make").write_text(f"""#!/bin/sh
+(trap '' TERM; sleep 30) &
+echo $! >> '{pids}'
+kill -$STUB_SIGNAL $PPID
+wait
+""")
+        for name, code in (("INT", 130), ("TERM", 143), ("HUP", 129)):
+            with self.subTest(signal=name):
+                pids.unlink(missing_ok=True)
+                result, _ = self.triage("--branch", "feature", "--filterset", "test(=list_race)",
+                                        env={"STUB_SIGNAL": name})
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assert_worktrees_deleted()
+                for pid in pids.read_text().split():
+                    self.assertFalse(running(int(pid)), "the stress run's process group is stopped")
 
     def test_idle_worktrees_of_other_checkouts_are_swept(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
@@ -732,6 +764,12 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(self.value(argv, "--filterset"), "")
         self.assertNotIn("--stress-arg", argv, "defaults are left to make test-stress")
         self.assertNotIn("--keep-worktrees", argv, "the worktrees are deleted unless KEEP=1")
+
+    def test_any_keep_value_but_0_keeps_the_worktrees(self):
+        for value, kept in (("yes", True), ("true", True), ("0", False), ("", False)):
+            with self.subTest(KEEP=value):
+                argv = self.run_make("E=test(=x)", "PR=1", f"KEEP={value}")["argv"]
+                self.assertEqual("--keep-worktrees" in argv, kept)
 
     def test_exported_values_are_ignored(self):
         argv = self.run_make(env={"E": "test(/x/)", "PR": "1", "BRANCH": "main", "RUN": "1", "BASE": "x",
