@@ -32,6 +32,8 @@ import tempfile
 PREFIX = "intent-scratch-pg-"
 OWNER = "owner.pid"
 START_ATTEMPTS = 5
+# pgserver 0.1.4 ships wheels for CPython 3.9-3.12 only.
+PGSERVER_PYTHON = "3.12"
 PGSERVER_BIN = ("import importlib.util, os; "
                 "print(os.path.join(os.path.dirname(importlib.util.find_spec('pgserver').origin), 'pginstall', 'bin'))")
 INSTALL_HINT = ("install Postgres (Debian/Ubuntu: sudo apt-get install postgresql; macOS: brew install postgresql),"
@@ -80,7 +82,7 @@ def find_bin_dir(label):
             return Path(candidate)
     if shutil.which("uv"):
         say(label, "no local Postgres; using the pgserver wheel through uv (downloaded once)")
-        found = subprocess.run(["uv", "run", "--no-project", "--quiet", "--with", "pgserver",
+        found = subprocess.run(["uv", "run", "--no-project", "--quiet", "--python", PGSERVER_PYTHON, "--with", "pgserver",
                                 "python", "-I", "-c", PGSERVER_BIN], capture_output=True, text=True)
         path = Path(found.stdout.strip())
         if found.returncode == 0 and (path / "initdb").is_file():
