@@ -416,6 +416,13 @@ of a generic ready-marker timeout. `SANDBOX_GOMAXPROCS=<n>` exports `GOMAXPROCS`
 esbuild service for that run; it is a diagnostic knob for the dependency-scan crashes in
 intent-hq/intent#4617, not a fix, so leave it unset normally.
 
+A crashing preview also fails fast with its cause. The runner stops when the scene sets
+`data-preview-stability="error"` and prints the scene's error text. While the preview loads,
+it also stops on an uncaught page error, unless `--allow-console-errors` is set, because a
+render throw can freeze the scene before it shows an error. Every readiness, timeout and scene-error message
+ends with the page and console errors collected so far. You do not need a separate
+Playwright probe to find the thrown error.
+
 ## Project Structure
 
 The codebase is split across renderer features, Electron process code, shared types/utilities, and operational scripts.
