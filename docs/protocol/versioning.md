@@ -2699,6 +2699,14 @@ that has idle local agents, or whose budget is over while its host still has hea
 machine also pushes its report when that answer changes. Older machines omit both fields
 and are read as before. No frame, method, event or error code changes.
 
+Also within 13.0 (additive optional param, presence-detected; no method-catalog change, so no
+version bump): **host-wide browser tab listing** (§5.45). `browser.listTabs { hosted: true }`
+(no `workspaceId`) lists every open tab hosted by the caller's `client.hello` identity across
+the workspaces the caller is a member of, so a host reads its rows with one call before its
+connect-time `browser.syncTabs` instead of one call per workspace. An older daemon answers
+-32602 because `workspaceId` is missing; hosts then list each workspace as before. The
+per-workspace form is unchanged.
+
 ### Compatibility Policy
 
 - **Additive changes** (new methods, new optional fields, new event types) bump the **minor** version (e.g., 2.0 → 2.1).
