@@ -3040,6 +3040,26 @@ monitoring or automatic PR refresh for a plain-folder workspace, so it never emi
 `protocolVersion` is at least `15.3`; an older daemon ignores the unknown option and would
 fall back to its legacy non-git create path.
 
+#### Local folders on an orchestrator
+
+*(Behavior change on orchestrators only; no wire-shape change.)* An
+[orchestrator](./nodes.md#orchestrator-mode) is a server: users do not pick or make
+folders on its disk. On an orchestrator, `workspace.create` is refused with `-32003`,
+`data: { code: "orchestrator-mode" }` and the message `New workspaces on an
+orchestrator use a GitHub or GitLab repository`, before any side effect, when the
+request:
+
+- sets `plainFolder: true`;
+- sets `isNewRepo: true`; or
+- sets `repositoryPath` without `githubUrl` or `repositoryCheckout`, and that path is
+  neither the repository of an existing workspace (by its git top level) nor inside
+  the daemon's repository cache.
+
+A `githubUrl` or `repositoryCheckout` create, and a create from the repository of an
+existing workspace (a sibling or an applied proposal), work as before. Regular and
+node daemons do not change. Clients hide the folder sources on an orchestrator
+(`client.hello` `server.daemonMode: "orchestrator"`) and offer GitHub or GitLab only.
+
 #### GitLab project checkout
 
 **Additive contract, protocol 13.5.** `workspace.create` accepts optional

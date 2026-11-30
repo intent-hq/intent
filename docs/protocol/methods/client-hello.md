@@ -474,6 +474,15 @@ Require exactly integer `1` for both capabilities. A numeric protocol version,
 method catalog entry or successful unrelated call is insufficient. See the
 [configuration contract](repository-checkout.md#selected-repository-configuration-protocol-138).
 
+#### Repository creation capability
+
+*(Additive.)* `server.capabilities.repoCreate: 1` announces
+[`github.repos.owners` / `github.repos.create`](integrations.md#creating-repositories)
+and, together with `gitlabCheckout: 1`,
+[`sourceControl.checkout.namespaces` / `checkout.createProject`](repository-checkout.md#creating-a-project).
+Accept exactly integer `1`. It grants no forge access: a create can still fail for
+scope or organization policy. Without it, clients offer Clone only.
+
 #### Repository context capability
 
 **Additive contract.** `server.capabilities.repositoryContext: 1`
