@@ -150,22 +150,54 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
     return list(dict.fromkeys(key[1:] for key, failed in last.items() if failed))
 
 
-# Binaries (and intent-store lib tests) that build only with a postgres feature;
-# postgres_backend_lint and postgres_tenant_schema_lint build without it.
-POSTGRES_GATED = (
-    ("intent-store/postgres", re.compile(r"^intent-store::(postgres_backend|postgres_neki)$")),
-    ("intent-store/postgres", re.compile(r"^intent-store$"), re.compile(r"^postgres::")),
-    ("intentd-orchestrator/postgres", re.compile(r"^intentd-orchestrator(::|$)")),
-)
+# A test needs its crate's postgres feature to build when its file, its
+# module or its function sits behind #[cfg(... feature = "postgres" ...)];
+# mixed binaries such as intentd-orchestrator::status_extras hold both kinds.
+POSTGRES_CFG = re.compile(r'feature\s*=\s*"postgres"')
+FILE_GATE = re.compile(r'^#!\[cfg\([^\n]*feature\s*=\s*"postgres"', re.MULTILINE)
 
 
-def postgres_features(tests: list[tuple[str, str]]) -> list[str]:
+def gated_item(lines: list[str], name: str) -> bool:
+    decl = re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:mod|(?:async\s+)?fn)\s+{re.escape(name)}\b")
+    for index, line in enumerate(lines):
+        if not decl.match(line):
+            continue
+        above = index - 1
+        while above >= 0 and lines[above].strip().startswith(("#[", "///", "//")):
+            if lines[above].strip().startswith("#[") and POSTGRES_CFG.search(lines[above]):
+                return True
+            above -= 1
+    return False
+
+
+def postgres_gated(intentd: Path, binary: str, test: str) -> bool:
+    crate, _, target = binary.partition("::")
+    if target.startswith("bin/"):
+        return False
+    if target:
+        candidates = (intentd / "crates" / crate / "tests" / f"{target}.rs",
+                      intentd / "crates" / crate / "tests" / target / "main.rs")
+    else:
+        candidates = (intentd / "crates" / crate / "src" / "lib.rs",)
+    source = next((path for path in candidates if path.is_file()), None)
+    if source is None:
+        return False
+    text = source.read_text(encoding="utf-8", errors="replace")
+    if target and FILE_GATE.search(text):
+        return True
+    lines = text.splitlines()
+    segments = test.split("::")
+    # A lib's deeper modules live in other files; its root names only the first.
+    return any(gated_item(lines, name) for name in (segments if target else segments[:1]))
+
+
+def postgres_features(intentd: Path, tests: list[tuple[str, str]]) -> list[str]:
     """The postgres features the failing tests need to build at all."""
     features: list[str] = []
     for binary, test in tests:
-        for feature, binary_re, *test_re in POSTGRES_GATED:
-            if binary_re.search(binary) and all(r.search(test) for r in test_re) and feature not in features:
-                features.append(feature)
+        feature = binary.partition("::")[0] + "/postgres"
+        if feature not in features and postgres_gated(intentd, binary, test):
+            features.append(feature)
     return features
 
 
@@ -563,7 +595,7 @@ def triage(args) -> int:
                                   "(a build or setup failure?); pass E='<nextest filterset>'")
             say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in tests))
             args.filterset = filterset_for(tests)
-            features = postgres_features(tests)
+            features = postgres_features(Path(args.repo_root) / args.intentd_dir, tests)
             if features and not any(item.startswith("FEATURES=") for item in args.stress_arg):
                 args.stress_arg.append("FEATURES=" + " ".join(features))
                 say(f"the failing tests build only with FEATURES={' '.join(features)}; using it")

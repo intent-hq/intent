@@ -205,11 +205,53 @@ else:
 
 TEST = "intentd::bin/intentd executor::scripts::tests::list_race"
 
-# Postgres-gated tests failing in CI's store-postgres job.
+# Failing tests from CI's store-postgres job: two gated, one SQLite-only test
+# in a binary that also holds a gated `mod postgres`.
 FAILED_POSTGRES_LOG = "\n".join([
     ci_line(colored("  TRY 2 FAIL", "intent-store::postgres_backend", "parity", "lists_match")),
-    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::tenant_settings", "tests", "one_wins")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "postgres", "one_wins")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "status", "reports_disk")),
 ]) + "\n"
+# Sources the RUN= feature inference reads in the intentd checkout.
+POSTGRES_SOURCES = {
+    "crates/intent-store/tests/postgres_backend.rs": '#![cfg(feature = "postgres")]\nmod parity;\n',
+    "crates/intentd-orchestrator/tests/status_extras.rs":
+        '#[tokio::test]\nasync fn reports_disk() {}\n\n#[cfg(feature = "postgres")]\nmod postgres {\n'
+        '    #[tokio::test]\n    async fn one_wins() {}\n}\n',
+}
+
+
+class PostgresFeatureTests(unittest.TestCase):
+    """RUN= adds a postgres feature only for failing tests that need it to build."""
+
+    def features(self, files, *tests):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            return triage.postgres_features(root, [tuple(test.split(" ", 1)) for test in tests])
+
+    def test_a_gated_test_file_needs_its_crates_feature(self):
+        files = {"crates/a/tests/whole.rs": '#![cfg(all(unix, feature = "postgres"))]\n',
+                 "crates/b/tests/dir/main.rs": '#![cfg(feature = "postgres")]\n'}
+        self.assertEqual(self.features(files, "a::whole x::y", "b::dir z"), ["a/postgres", "b/postgres"])
+
+    def test_only_the_gated_part_of_a_mixed_file_counts(self):
+        files = {"crates/a/tests/mixed.rs": (
+            '#[test]\nfn plain() {}\n#[cfg(feature = "postgres")]\n#[test]\nfn only_pg() {}\n'
+            '#[cfg(feature = "postgres")]\nmod postgres {\n    #[test]\n    fn inner() {}\n}\n')}
+        self.assertEqual(self.features(files, "a::mixed plain"), [], "a SQLite-only test needs no database")
+        self.assertEqual(self.features(files, "a::mixed only_pg"), ["a/postgres"])
+        self.assertEqual(self.features(files, "a::mixed postgres::inner"), ["a/postgres"])
+
+    def test_lib_tests_under_a_gated_module(self):
+        files = {"crates/a/src/lib.rs": 'pub mod plain;\n#[cfg(feature = "postgres")]\npub mod postgres;\n'}
+        self.assertEqual(self.features(files, "a postgres::backend::tests::x"), ["a/postgres"])
+        self.assertEqual(self.features(files, "a plain::tests::x"), [])
+
+    def test_unknown_sources_and_binaries_add_nothing(self):
+        self.assertEqual(self.features({}, "a::gone x", "intentd::bin/intentd y"), [])
 
 
 def git(cwd, *args):
@@ -252,6 +294,7 @@ class EndToEndTests(unittest.TestCase):
             if text is None:
                 path.unlink()
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
         git(self.src, "add", "-A")
         git(self.src, "commit", "-q", "-m", message)
@@ -516,7 +559,8 @@ class EndToEndTests(unittest.TestCase):
     def test_run_of_a_postgres_failure_gets_its_features_and_a_database(self):
         # Without the features the gated binaries build empty and every
         # revision reports the tests absent.
-        main = self.commit({"flaky": "intent-store::postgres_backend parity::lists_match 4\n"}, "base")
+        main = self.commit({"flaky": "intent-store::postgres_backend parity::lists_match 4\n",
+                            **POSTGRES_SOURCES}, "base")
         pr = self.commit({"x": "1"}, "pr", branch="feature", parent=main)
         self.push("main", f"{pr}:refs/pull/12/head")
         log = self.tmp / "failed.log"
