@@ -67,7 +67,8 @@ class TestStressTargetTests(unittest.TestCase):
                                     "NO_FAIL_FAST", "FEATURES", "HERMETIC", "COMPACT", "BUILD_JOBS", "TEST_THREADS",
                                     "GATE_CACHE_DIR", "COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS",
                                     "STALL_EVERY_MS",
-                                    "INTENTD_TEST_TIMEOUT_MULTIPLIER", "BASE", "HINT_STUB_EXIT"}}
+                                    "INTENTD_TEST_TIMEOUT_MULTIPLIER", "BASE", "HINT_STUB_EXIT", "INTENTD_DIR",
+                                    "INTENTD_TREE_CHECKED"}}
         # HERMETIC defaults from the host (Linux + working bwrap); pin the
         # unwrapped mode so the runner argv is the same on every host.
         environment.update(HERMETIC="0", TEST_STRESS_LOG=str(self.log), HINT_LOG=str(self.hint_log), TEST_STRESS_CARGO_LOG=str(self.cargo_log),
@@ -105,6 +106,23 @@ class TestStressTargetTests(unittest.TestCase):
         self.assertEqual(call["leaked"], {"E": None, "COUNT": None, "LOAD": None, "LOAD_CPUS": None,
                                           "LOAD_CORES": None, "STALL": None, "STALL_MS": None,
                                           "STALL_EVERY_MS": None})
+
+    def test_environment_and_command_line_intentd_dir_both_choose_the_tested_tree(self):
+        # Regression: the environment form ran packages/intentd instead of the PR worktree.
+        worktree = Path(self.root.parent) / "pr worktree"
+        (worktree / "scripts").mkdir(parents=True)
+        (worktree / ".git").mkdir()
+        (worktree / "scripts/with-test-policy.sh").write_text(POLICY_STUB)
+        for args, env in ((("E=test(/one/)", f"INTENTD_DIR={worktree}"), None),
+                          (("E=test(/one/)",), {"INTENTD_DIR": str(worktree)})):
+            with self.subTest(form="environment" if env else "command line"):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_make(*args, env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"[test-stress] testing intentd: {worktree}", result.stdout)
+                argv = self.stress_call(calls)["runner"]
+                self.assertEqual(argv[argv.index("--intentd-dir") + 1], str(worktree))
+                self.assertEqual(self.stress_call(calls)["policy"], "1")
 
     def test_load_cores_all_opts_out_of_pinning(self):
         result, calls = self.run_make("E=test(/one/)", "LOAD=1", "LOAD_CORES=all")

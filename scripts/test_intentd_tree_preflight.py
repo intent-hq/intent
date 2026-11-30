@@ -99,6 +99,7 @@ class PreflightTests(Fixture):
         self.move_off_pin()
         for args, origin, note in (
             ((), "command line", "INTENTD_DIR from the command line"),
+            ((), "environment", "INTENTD_DIR from the environment"),
             (("--caller-cwd", str(self.intentd / "crates")), "file", "make started inside it"),
         ):
             with self.subTest(note=note):
@@ -225,6 +226,32 @@ class MakeGateTests(Fixture):
         self.assertEqual(nested.returncode, 0, nested.stderr)
         self.assertNotIn("testing intentd", nested.stdout)
         self.assertIn("fmt --check", self.cargo_calls())
+
+    def test_environment_intentd_dir_is_tested_like_the_command_line_form(self):
+        # Regression: `INTENTD_DIR=<worktree> make ...` silently tested packages/intentd.
+        worktree = self.root.parent / "pr worktree"
+        self.git(self.intentd, "worktree", "add", "-q", "-b", "pr", str(worktree))
+        head = self.git(worktree, "rev-parse", "HEAD")
+        for args, env in ((("INTENTD_DIR=" + str(worktree),), None), ((), {"INTENTD_DIR": str(worktree)})):
+            with self.subTest(form="environment" if env else "command line"):
+                self.cargo_log.unlink(missing_ok=True)
+                result = self.run_make("fmt", *args, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"[fmt] testing intentd: {worktree} pr@{head[:12]}", result.stdout)
+                self.assertIn("from the environment" if env else "from the command line", result.stdout)
+                self.assertEqual(self.cargo_calls(), f"{worktree} fmt --check\n")
+
+    def test_command_line_beats_environment_and_empty_environment_is_the_default(self):
+        self.move_off_pin()
+        stray = {"INTENTD_DIR": str(self.root.parent / "missing")}
+        chosen = self.run_make("fmt", "INTENTD_DIR=packages/intentd", env=stray)
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        self.assertIn(f"[fmt] testing intentd: {self.intentd} someone-else@", chosen.stdout)
+        self.cargo_log.unlink(missing_ok=True)
+        empty = self.run_make("fmt", env={"INTENTD_DIR": ""})
+        self.assertNotEqual(empty.returncode, 0, "an empty value is the unchosen default, still refused off the pin")
+        self.assertIn(f"[fmt] testing intentd: {self.intentd} someone-else@", empty.stdout)
+        self.assertEqual(self.cargo_calls(), "")
 
     def test_apostrophe_in_a_chosen_intentd_dir_reaches_the_script(self):
         worktree = self.root.parent / "it's tree"

@@ -48,7 +48,16 @@ endif
 # Expand only for compact compiler recipes; ordinary invocations stay identical.
 COMPACT_CARGO = $(if $(filter 1,$(COMPACT)),python3 "$(CURDIR)/scripts/resumable_nextest.py" --compact-cargo)
 
+# The intentd tree every Rust target uses. The environment form
+# (`INTENTD_DIR=<worktree> make test-stress`) chooses it like the make-argument
+# form; a plain `=` here once overrode it, so gates silently tested
+# packages/intentd instead of the agent's worktree. An empty value is the default.
+INTENTD_DIR ?= packages/intentd
+ifeq ($(strip $(INTENTD_DIR)),)
 INTENTD_DIR = packages/intentd
+endif
+# INTENTD_DIR as an absolute path; an absolute INTENTD_DIR stays as it is.
+INTENTD_ABS = $(if $(filter /%,$(firstword $(INTENTD_DIR))),$(INTENTD_DIR),$(CURDIR)/$(INTENTD_DIR))
 
 # PARALLEL=1: opt-in rustc parallel front end (-Zthreads=PARALLEL_THREADS,
 # default 8) for intentd's own crates in local debug builds, through the
@@ -71,7 +80,7 @@ endif
 ifneq ($(RUSTC_WRAPPER),$(PARALLEL_WRAPPER))
 export INTENT_PARALLEL_INNER_WRAPPER := $(RUSTC_WRAPPER)
 endif
-export INTENT_PARALLEL_ROOT := $(CURDIR)/$(INTENTD_DIR)
+export INTENT_PARALLEL_ROOT := $(INTENTD_ABS)
 export INTENT_PARALLEL_THREADS := $(PARALLEL_THREADS)
 export RUSTC_WRAPPER := $(PARALLEL_WRAPPER)
 # Cargo does not fingerprint flags a RUSTC_WRAPPER adds, so artifacts built with
@@ -80,7 +89,7 @@ export RUSTC_WRAPPER := $(PARALLEL_WRAPPER)
 # dir (and build-dir, when one is set); a recursive make reuses the recorded
 # bases instead of nesting another level. `override` also beats command-line
 # CARGO_TARGET_DIR=/CARGO_BUILD_BUILD_DIR= assignments, which are kept as bases.
-PARALLEL_TARGET_BASE := $(or $(INTENT_PARALLEL_TARGET_BASE),$(CARGO_TARGET_DIR),$(CARGO_BUILD_TARGET_DIR),$(CURDIR)/$(INTENTD_DIR)/target)
+PARALLEL_TARGET_BASE := $(or $(INTENT_PARALLEL_TARGET_BASE),$(CARGO_TARGET_DIR),$(CARGO_BUILD_TARGET_DIR),$(INTENTD_ABS)/target)
 PARALLEL_BUILD_BASE := $(if $(INTENT_PARALLEL_BUILD_BASE),$(filter-out -,$(INTENT_PARALLEL_BUILD_BASE)),$(CARGO_BUILD_BUILD_DIR))
 override export INTENT_PARALLEL_TARGET_BASE := $(PARALLEL_TARGET_BASE)
 override export INTENT_PARALLEL_BUILD_BASE := $(or $(PARALLEL_BUILD_BASE),-)
@@ -617,8 +626,8 @@ ensure-intentd-submodule:
 # Every Rust gate first prints the intentd tree it tests (path, branch, commit,
 # pin and origin/main lag), and refuses the default packages/intentd when it is
 # off the monorepo pin (neither the pin nor a branch on top of it) or more than INTENTD_BEHIND_LIMIT commits behind its
-# origin/main, unless INTENTD_DIR is on the make command line or make started
-# inside that tree (the packages/intentd forwarder). Gates had tested a shared
+# origin/main, unless INTENTD_DIR is on the make command line or in the
+# environment, or make started inside that tree (the packages/intentd forwarder). Gates had tested a shared
 # checkout left on another branch. DRY_RUN=1 only warns. A recursive make
 # (gate -> test, the test-changed fallback) gets INTENTD_TREE_CHECKED and skips
 # it; at MAKELEVEL 0 a stray exported value is ignored. See scripts/intentd_tree_preflight.py.
@@ -799,7 +808,7 @@ check-windows: ensure-intentd-submodule ## cargo check + clippy for Windows (x86
 # macOS SDK needed). On macOS the native compiler is used as is. The rustup
 # target is added on demand (no privilege needed).
 MACOS_LINT_TARGET := aarch64-apple-darwin
-MACOS_LINT_CC := $(CURDIR)/$(INTENTD_DIR)/scripts/macos-lint-cc.sh
+MACOS_LINT_CC := $(INTENTD_ABS)/scripts/macos-lint-cc.sh
 check-macos: ensure-intentd-submodule ## cargo check + clippy for macOS (aarch64-apple-darwin) like CI's macos-cross-lint; works from Linux
 	@cd "$(INTENTD_DIR)" && RUSTUP_AUTO_INSTALL=0 rustup which cargo >/dev/null 2>&1 || { echo "make check-macos: the rustup toolchain pinned in $(INTENTD_DIR)/rust-toolchain.toml is not installed (run make bootstrap-dev-host)" >&2; exit 2; }
 	@cd "$(INTENTD_DIR)" && { RUSTUP_AUTO_INSTALL=0 rustup target list --installed | grep -qx '$(MACOS_LINT_TARGET)' || RUSTUP_AUTO_INSTALL=0 rustup target add $(MACOS_LINT_TARGET); } || { echo "make check-macos: could not add the $(MACOS_LINT_TARGET) rustup target to the pinned toolchain (offline?); run: cd $(INTENTD_DIR) && rustup target add $(MACOS_LINT_TARGET)" >&2; exit 2; }
@@ -1382,7 +1391,7 @@ sweep-all: ## Sweep intentd build artifacts in every worktree under $(WORKSPACES
 
 sweep-gates: ## Delete Rust gate build trees (intent-gates/<checkout-id>) idle $(GATE_SWEEP_IDLE_HOURS)h+ here and under $(WORKSPACES_DIR) (FREE_GB=N stops at N GiB free, DRY_RUN=1 lists)
 	@python3 scripts/gate_storage.py --workspaces-dir "$(WORKSPACES_DIR)" \
-		--parent "$(or $(CARGO_TARGET_DIR),$(CURDIR)/$(INTENTD_DIR)/target)/intent-gates" \
+		--parent "$(or $(CARGO_TARGET_DIR),$(INTENTD_ABS)/target)/intent-gates" \
 		--idle-hours "$(GATE_SWEEP_IDLE_HOURS)" $(if $(FREE_GB),--free-gb "$(FREE_GB)") \
 		$(if $(filter 1,$(DRY_RUN)),--dry-run)
 
@@ -1483,7 +1492,7 @@ dev-sandbox-stack: ensure-intentd-submodule ensure-fe-submodule ensure-fe-toolch
 		SANDBOX_TCP="$(SANDBOX_TCP)" SANDBOX_READY_TIMEOUT="$(SANDBOX_READY_TIMEOUT)" \
 		SANDBOX_WARM_TIMEOUT="$(SANDBOX_WARM_TIMEOUT)" BUILD_JOBS="$(BUILD_JOBS)" \
 		INTENTD_PROFILE="$(INTENTD_PROFILE)" INTENTD_BIN="$(INTENTD_BIN)" MOCK_AGENT="$(MOCK_AGENT)" \
-		INTENTD_DIR="$(CURDIR)/$(INTENTD_DIR)" FE_DIR="$(CURDIR)/$(FE_DIR)" \
+		INTENTD_DIR="$(INTENTD_ABS)" FE_DIR="$(CURDIR)/$(FE_DIR)" \
 		exec scripts/dev-sandbox.sh stack
 
 sandbox-status: ## Show live sandbox state (SANDBOX_JSON=1 for JSON)
@@ -1770,7 +1779,7 @@ dev: ensure-intentd-submodule ensure-fe-submodule ## One-command dev: launch the
 	# Long-running; does not exit until you stop it (Ctrl-C).
 	#
 	# Pins the sidecar to two absolute paths so it does not depend on Electron's cwd:
-	#   INTENTD_BIN=$(CURDIR)/$(INTENTD_DIR)/target/release/intentd — the release binary
+	#   INTENTD_BIN=$(INTENTD_ABS)/target/release/intentd — the release binary
 	#     just built above; consumed by resolveIntentdBinaryPath in
 	#     packages/cloudlands-fe/src/features/backend/main/intentd-sidecar.ts
 	#     (env override wins over the packaged/dev cwd walk).
@@ -1785,11 +1794,11 @@ dev: ensure-intentd-submodule ensure-fe-submodule ## One-command dev: launch the
 	cd $(INTENTD_DIR) && bash "$(CURDIR)/scripts/with-sccache.sh" cargo build --release --workspace
 	@mkdir -p "$(DEV_DATA_DIR)"
 	@echo "[dev] Launching FE with sidecar mode enabled (INTENTD_SIDECAR=1)"
-	@echo "[dev]   INTENTD_BIN=$(CURDIR)/$(INTENTD_DIR)/target/release/intentd"
+	@echo "[dev]   INTENTD_BIN=$(INTENTD_ABS)/target/release/intentd"
 	@echo "[dev]   INTENTD_DATA_DIR=$(DEV_DATA_DIR) (UDS: $(DEV_DATA_DIR)/intentd.sock)"
 	@echo "[dev]   INTENTD_LEGACY_IMPORT_ROOTS=\"\" (legacy import disabled for the dev seat)"
 	cd "$(FE_DIR)" && DEV_PORT="$(DEV_PORT)" INTENTD_SIDECAR=1 \
-		INTENTD_BIN="$(CURDIR)/$(INTENTD_DIR)/target/release/intentd" \
+		INTENTD_BIN="$(INTENTD_ABS)/target/release/intentd" \
 		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" \
 		INTENTD_LEGACY_IMPORT_ROOTS="" \
 		pnpm run dev

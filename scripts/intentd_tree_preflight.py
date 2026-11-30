@@ -14,8 +14,8 @@ commits. Gates used to test a shared
 packages/intentd left on another branch or weeks behind, so implementors
 chased failures that were not theirs.
 
-The caller chose the tree when INTENTD_DIR came from the make command line
-(--origin is not "file") or make was started from inside that tree (the
+The caller chose the tree when INTENTD_DIR came from the make command line or
+the environment (--origin is not "file") or make was started from inside that tree (the
 packages/intentd forwarder Makefile, --caller-cwd). Under DRY_RUN the refusal
 is a warning. Missing git or a non-git directory leave the state unknown, and
 a missing origin/main ref leaves the lag unknown; neither unknown refuses.
@@ -98,9 +98,9 @@ def main(argv=None):
         return 0
 
     default_tree = os.path.realpath(os.path.join(root, DEFAULT_RELATIVE))
-    from_command_line = args.origin not in ("file", "default", "undefined")
+    from_caller = args.origin not in ("file", "default", "undefined")
     caller = os.path.realpath(args.caller_cwd) if args.caller_cwd else ""
-    chosen = from_command_line or (caller and inside(caller, tree))
+    chosen = from_caller or (caller and inside(caller, tree))
     tag = f"[{args.label}]"
 
     state = tree_state(tree)
@@ -124,8 +124,9 @@ def main(argv=None):
         notes.append(f"{state['behind']} behind origin/main")
     if state["dirty"]:
         notes.append("uncommitted changes")
-    if from_command_line:
-        notes.append("INTENTD_DIR from the command line")
+    if from_caller:
+        where = "the environment" if args.origin.startswith("environment") else "the command line"
+        notes.append(f"INTENTD_DIR from {where}")
     elif chosen:
         notes.append("make started inside it")
     print(f"{tag} testing intentd: {tree} {state['branch']}@{state['head'][:12]}"
