@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-unset DRY_RUN MAKEFLAGS MFLAGS MAKELEVEL DRY_RUN_CHECK_TIMEOUT
+unset DRY_RUN MAKEFLAGS MFLAGS MAKELEVEL DRY_RUN_CHECK_TIMEOUT INTENTD_DIR INTENTD_TREE_CHECKED
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 checker="$repo_root/scripts/check-dry-run-targets.sh"

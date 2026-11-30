@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -737,10 +738,23 @@ class RunStressTests(unittest.TestCase):
         _, stdout, _ = self.run_stress(OUTPUT, exit_code=100)
         record = next((self.cache / "stress").iterdir())
         summary = json.loads((record / "summary.json").read_text())
-        self.assertEqual(summary["intentd"], {"path": str(tree.resolve()), "head": head, "branch": "pr-head"})
+        self.assertEqual(summary["intentd"], {"path": str(tree.resolve()), "head": head, "branch": "pr-head",
+                                              "dirty": False})
         lines = stdout.splitlines()
         self.assertEqual(lines[-1], f"[test-stress] record: {record}", "flake_triage parses the last line")
         self.assertIn(f"[test-stress] tested intentd: {tree.resolve()} pr-head@{head[:12]}", lines)
+
+        # Uncommitted edits mean HEAD alone is not what ran.
+        (tree / "lib.rs").write_text("one\n")
+        for command in (["add", "lib.rs"], ["commit", "-q", "-m", "file"]):
+            subprocess.run(["git", "-C", str(tree), *command], env=git_env, check=True, capture_output=True)
+        (tree / "lib.rs").write_text("edited\n")
+        shutil.rmtree(self.cache)
+        _, stdout, _ = self.run_stress(OUTPUT, exit_code=100)
+        summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
+        self.assertIs(summary["intentd"]["dirty"], True)
+        self.assertIn(" (uncommitted changes)", next(line for line in stdout.splitlines()
+                                                    if line.startswith("[test-stress] tested intentd:")))
 
     def test_a_filter_selecting_no_runnable_test_fails_before_the_run(self):
         # Regression: the Postgres store tests are behind intent-store/postgres,

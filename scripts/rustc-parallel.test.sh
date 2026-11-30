@@ -100,7 +100,7 @@ for ci_var in CI=true GITHUB_ACTIONS=true; do
 done
 
 # Makefile knob: inspect the parsed database in dry-run mode (no recipe runs).
-make_db() { env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER make -C "$ROOT" -pn "$@" 2>&1; }
+make_db() { env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER -u INTENTD_DIR make -C "$ROOT" -pn "$@" 2>&1; }
 wrapper_line="RUSTC_WRAPPER := $WRAPPER"
 
 out=$(make_db build) || fail "make -pn build failed: $out"

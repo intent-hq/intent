@@ -225,6 +225,17 @@ class IntentdIdentityTests(unittest.TestCase):
         self.git(self.repo, "pack-refs", "--all", "--prune")
         self.assertEqual(gate.intentd_identity(worktree)["head"], head)
 
+    def test_submodule_style_relative_gitdir(self):
+        # packages/intentd is a submodule: its .git file says gitdir: ../../.git/modules/...
+        checkout = self.root / "mono" / "packages" / "intentd"
+        checkout.parent.mkdir(parents=True)
+        modules = self.root / "mono" / ".git" / "modules" / "packages" / "intentd"
+        self.git(self.root, "clone", "-q", "--separate-git-dir", str(modules), str(self.repo), str(checkout))
+        (checkout / ".git").write_text("gitdir: ../../.git/modules/packages/intentd\n")
+        self.git(checkout, "checkout", "-q", "--detach")
+        self.assertEqual(gate.intentd_identity(checkout),
+                         {"path": str(checkout), "head": self.head, "branch": "(detached)"})
+
     def test_detached_head_and_unknown_trees(self):
         self.git(self.repo, "checkout", "-q", "--detach")
         self.assertEqual(gate.intentd_identity(self.repo)["branch"], "(detached)")
