@@ -3053,14 +3053,15 @@ request, with or without `githubUrl` or `repositoryCheckout`:
 - sets `clonePath` or `worktreePath` (a caller-chosen location on the orchestrator's
   disk); or
 - sets `repositoryPath` to a path that is neither exactly the `repositoryPath` of an
-  existing workspace row (archived rows count; deleted rows do not) nor inside the
-  daemon's repository cache.
+  existing git workspace row nor inside the daemon's repository cache. Archived rows
+  count; deleted rows, rows pending deletion and plain-folder rows do not.
 
-Path rules: `~` is expanded first. A path that exists is compared after
-canonicalization (symlinks resolved); a path that does not exist is compared after
-lexical normalization (`.` and `..` segments removed) and can only match the cache.
-A folder inside an existing workspace's `repositoryPath` does not match. The check
-runs no git command.
+Path rules: the check runs after the `~` expansion `workspace.create` applies. A path
+that exists is compared after canonicalization (symlinks resolved); a path that does
+not exist is compared after lexical normalization (`.` and `..` segments removed), so
+it can only match the cache, and otherwise is refused with `orchestrator-mode` (not a
+filesystem error). A folder inside an existing workspace's `repositoryPath` does not
+match. The check runs no git command.
 
 A `githubUrl` create without a path (the daemon clones into its cache), a
 `repositoryCheckout` create, and a create from the `repositoryPath` of an existing
