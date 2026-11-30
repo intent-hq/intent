@@ -2549,7 +2549,7 @@ machines here. They are raised before any write.
 | `executor.mint`, `executor.invite.create` (being exposed to another backend as a machine) | Refused. A credential minted before the switch is refused at bind with `node-link-orchestrator-mode` ([leaving its backends](#an-orchestrator-leaves-its-backends)) |
 | `host.providerTestPrompt` | Refused ([provider profiles](./provider-profiles.md#profiles-on-an-orchestrator)) |
 | `agent.importableSessions.list`, `agent.importSession`, and starting a local model server (Unsloth) | Refused |
-| `workspace.create` with `plainFolder: true`, `isNewRepo: true`, `clonePath`, `worktreePath`, or a new local `repositoryPath` | Refused ([local folders on an orchestrator](./workspace.md#local-folders-on-an-orchestrator)); GitHub and GitLab sources work |
+| `workspace.create` with `plainFolder: true`, `isNewRepo: true`, `clonePath`, `worktreePath`, legacy `path`, or a new local `repositoryPath` | Refused ([local folders on an orchestrator](./workspace.md#local-folders-on-an-orchestrator)); GitHub and GitLab sources work |
 | `agent.completeOnce`, `agent.enhancePrompt` | Run on a machine ([quick actions on a machine](./agent-aux.md#quick-actions-on-an-orchestrator)) |
 | `models.list` | No local catalog: returns no models; pickers use the machines' reports |
 | `providers.catalog`, `host.providerAuthStatus` | Enabled/disabled and profiles only; no install, sign-in or quota probe ([provider profiles](./provider-profiles.md#profiles-on-an-orchestrator)) |

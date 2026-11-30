@@ -157,6 +157,7 @@ reply under the 500 KiB read payload budget without cutting data that has no oth
   daemon does not parse GitHub's error text. Any other `422`, a missing `repo` scope,
   or an organization that does not let the user create repositories is `-32603` with
   GitHub's message.
+- Only a `422` is checked this way; other statuses are never read as a taken name.
 - The result is the created repository (`defaultBranch` set). The daemon does not
   clone it; the client creates the workspace from `owner/name` as for any GitHub pick.
 
@@ -164,7 +165,9 @@ reply under the 500 KiB read payload budget without cutting data that has no oth
 GitHub credential. A host Member is refused with `-32003`
 `data: { code: "forbidden", detail: "repo-create-owner-only" }`; a collaborator
 (guest) connection is refused by the allowlist like every other `github.*` method.
-Clients offer Create only to the host owner.
+Agents cannot call them either (`ws.rpc` and agent bindings get the same
+`repo-create-owner-only` refusal): creating a repository is a user action. Clients
+offer Create only to the host owner.
 
 These calls start no provider process, so an
 [orchestrator](./nodes.md#orchestrator-mode) serves them like a regular daemon.
