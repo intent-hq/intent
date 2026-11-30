@@ -1120,7 +1120,8 @@ TEST_SELECT_HINT = $(POSTGRES_STORE_HINT) --features '$(subst ','\'',$(TEST_SELE
 # throwaway Postgres from scripts/scratch_postgres.py: a temp-folder cluster
 # with fsync off on a free 127.0.0.1 port, INTENT_STORE_TEST_PG_URL pointed at
 # it and INTENT_STORE_REQUIRE_PG=1 as on CI's store-postgres job, so no
-# Postgres test skips; it is stopped and deleted after the run, also on failure
+# INTENT_STORE_TEST_PG_URL test skips (the Neki tests still need their own
+# INTENT_STORE_NEKI_* service); it is stopped and deleted after the run, also on failure
 # or Ctrl-C. Five agents set up their own database by hand, and a run without
 # one passed every Postgres test by skipping it. Like FEATURES, only a make-line
 # PG counts, and PG=1 needs a postgres FEATURES (the tests build without it as
@@ -1153,7 +1154,7 @@ $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) need
 endif
 endif
 
-test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres, so none skip; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
+test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-select] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \

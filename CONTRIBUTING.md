@@ -125,7 +125,8 @@ error names `FEATURES`. Feature builds keep resume records of their own, so
 `RESUME=1` never credits a pass across feature sets.
 
 `PG=1` on `test-select`, `test-changed` or `test-stress` runs the Postgres tests
-against a throwaway server, with skipping off, and deletes it afterwards:
+that read `INTENT_STORE_TEST_PG_URL` against a throwaway server, with skipping
+off, and deletes it afterwards (the Neki tests still need `INTENT_STORE_NEKI_URL`):
 `make test-select PG=1 FEATURES=intentd-orchestrator/postgres E='binary(tenant_settings)'`.
 `scripts/scratch_postgres.py` makes a cluster in a temp folder (fsync off, a
 free `127.0.0.1` port), sets `INTENT_STORE_TEST_PG_URL` and

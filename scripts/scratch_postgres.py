@@ -7,7 +7,8 @@
 creates a cluster in a new `intent-scratch-pg-*` folder under TMPDIR (fsync
 off, TCP on 127.0.0.1 only, a free port), runs COMMAND with
 INTENT_STORE_TEST_PG_URL pointing at it and INTENT_STORE_REQUIRE_PG=1 (as CI's
-store-postgres job sets), so a Postgres test fails instead of skipping. The
+store-postgres job sets), so a test that reads INTENT_STORE_TEST_PG_URL fails
+instead of skipping (the Neki tests still need INTENT_STORE_NEKI_URL). The
 server is stopped and the folder deleted when COMMAND ends, fails, or the
 wrapper gets SIGINT/SIGTERM/SIGHUP; a folder left by a wrapper killed outright
 is swept by the next run. Exits with COMMAND's status (128 + N for signal N),
