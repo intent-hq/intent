@@ -322,7 +322,7 @@ the caller (a hint only; a project the caller cannot see also reads `not-found`)
 ```
 
 ```json
-{"jsonrpc":"2.0","id":306,"result":{"status":"ready","value":{"project":{"projectPath":"team/subgroup/new-app","name":"new-app","namespace":"team / subgroup","webUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app","cloneUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app.git","defaultBranch":"main"}}}}
+{"jsonrpc":"2.0","id":306,"result":{"status":"ready","value":{"project":{"projectPath":"team/subgroup/new-app","name":"new-app","namespace":"team/subgroup","webUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app","cloneUrl":"https://gitlab.example:8443/forge/team/subgroup/new-app.git","defaultBranch":"main"}}}}
 ```
 
 ### Selected repository configuration (protocol 13.8)

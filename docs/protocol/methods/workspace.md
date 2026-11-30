@@ -3052,8 +3052,9 @@ request:
 - sets `plainFolder: true`;
 - sets `isNewRepo: true`; or
 - sets `repositoryPath` without `githubUrl` or `repositoryCheckout`, and that path is
-  neither the repository of an existing workspace (by its git top level) nor inside
-  the daemon's repository cache.
+  neither the `repositoryPath` of an existing workspace (or a folder inside it) nor
+  inside the daemon's repository cache. The check compares canonical paths and runs
+  no git command.
 
 A `githubUrl` or `repositoryCheckout` create, and a create from the repository of an
 existing workspace (a sibling or an applied proposal), work as before. Regular and
