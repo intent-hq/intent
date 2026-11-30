@@ -197,7 +197,10 @@ than main (one-sided Fisher exact test, p < 0.05), so 1/200 against 0/200
 stays inconclusive. Tests that never failed anywhere take no part. intentd#3560
 was ejected by a script-list race that failed 28/100 on its queue base and
 30/100 merged (fixed in intentd#3565): `fails on main`. The stress knobs (`COUNT`, `LOAD`,
-`STALL`, `FEATURES`, ...) apply to all three runs. A revision with the same tree
+`STALL`, `FEATURES`, `PG`, ...) apply to all three runs. A postgres `FEATURES`
+turns on `PG=1` unless `PG` or `INTENT_STORE_TEST_PG_URL` is set, so each run
+stresses the Postgres tests against its own throwaway database instead of
+skipping them. A revision with the same tree
 as one already stressed is not run again. The worktrees stay under
 `$(GATE_CACHE_DIR)/flake-triage/worktrees/` so a repeat run builds
 incrementally; delete that directory and run `git -C packages/intentd worktree

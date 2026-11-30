@@ -251,7 +251,8 @@ class EndToEndTests(unittest.TestCase):
         git(self.src, "push", "-q", "--force", "origin", *refspecs)
 
     def triage(self, *args, env=None):
-        environment = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}}
+        environment = {k: v for k, v in os.environ.items()
+                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "INTENT_STORE_TEST_PG_URL"}}
         environment.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log),
                            MAKEFLAGS=" -- E=stale", MAKELEVEL="1", **(env or {}))
         result = subprocess.run(
@@ -463,6 +464,8 @@ class EndToEndTests(unittest.TestCase):
                  (("--filterset", "test(=x)", "--pr", "x7"), "PR must be a number"),
                  (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "COUNT=0"), "COUNT"),
                  (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "INTENTD_DIR=/x"), "INTENTD_DIR"),
+                 (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "PG=yes"), "PG must be 0 or 1"),
+                 (("--filterset", "test(=x)", "--pr", "7", "--stress-arg", "PG=1"), "postgres FEATURES"),
                  (("--run", "https://github.com/intent-hq/intentd/pull/3"), "run URL"))
         for args, message in cases:
             with self.subTest(args=args):
@@ -470,6 +473,32 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.stress_calls(calls), [])
+
+    def test_postgres_tests_are_stressed_against_a_database(self):
+        # Without a database every Postgres test skips and passes, so a
+        # Postgres flake would read as "no failures" on all three revisions.
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", "feature")
+        postgres = ("--stress-arg", "FEATURES=intentd-orchestrator/postgres")
+        cases = (((), None, "PG=1", True),
+                 (("--stress-arg", "PG=0"), None, "PG=0", False),
+                 ((), {"INTENT_STORE_TEST_PG_URL": "postgres://mine"}, None, False))
+        for extra, env, expected, announced in cases:
+            with self.subTest(extra=extra, env=env):
+                result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)", *postgres, *extra,
+                                            env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                stress = self.stress_calls(calls)
+                self.assertTrue(stress)
+                for call in stress:
+                    pg = [a for a in call["argv"] if a.startswith("PG=")]
+                    self.assertEqual(pg, [expected] if expected else [], call["argv"])
+                self.assertEqual("throwaway Postgres" in result.stdout, announced, result.stdout)
+        result, calls = self.triage("--branch", "feature", "--filterset", "test(=x)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertFalse([a for a in call["argv"] if a.startswith("PG=")], "no postgres FEATURES, no PG")
 
     def test_a_concurrent_triage_is_refused(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
@@ -505,7 +534,7 @@ class MakeTargetTests(unittest.TestCase):
     def run_make(self, *arguments, env=None):
         environment = {k: v for k, v in os.environ.items()
                        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "PR", "BRANCH", "RUN", "BASE", "COUNT",
-                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR"}}
+                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR", "PG"}}
         environment.update(env or {})
         result = subprocess.run(["make", "--no-print-directory", "flake-triage", *arguments],
                                 cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
@@ -518,7 +547,7 @@ class MakeTargetTests(unittest.TestCase):
     def test_variables_reach_the_script(self):
         expression = "test(/it's a $/) | test(=a  b)"
         call = self.run_make(f"E={expression}", "PR=3560", "BASE=abc123", "COUNT=200", "LOAD=1", "STALL=1",
-                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d")
+                             "FEATURES=intent-store/postgres,x", "GATE_CACHE_DIR=/tmp/c d", "PG=1")
         argv = call["argv"]
         self.assertEqual(self.value(argv, "--filterset"), expression)
         self.assertEqual(self.value(argv, "--pr"), "3560")
@@ -527,7 +556,7 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(self.value(argv, "--repo-root"), str(self.root))
         self.assertEqual(self.value(argv, "--intentd-dir"), "packages/intentd")
         stress = [argv[i + 1] for i, a in enumerate(argv) if a == "--stress-arg"]
-        self.assertEqual(stress, ["COUNT=200", "LOAD=1", "STALL=1", "FEATURES=intent-store/postgres x"])
+        self.assertEqual(stress, ["COUNT=200", "LOAD=1", "STALL=1", "PG=1", "FEATURES=intent-store/postgres x"])
         self.assertIsNone(call["E"])
         self.assertIsNone(call["PR"])
 
@@ -541,7 +570,7 @@ class MakeTargetTests(unittest.TestCase):
 
     def test_exported_values_are_ignored(self):
         argv = self.run_make(env={"E": "test(/x/)", "PR": "1", "BRANCH": "main", "RUN": "1", "BASE": "x",
-                                  "COUNT": "5"})["argv"]
+                                  "COUNT": "5", "PG": "1"})["argv"]
         for flag in ("--filterset", "--pr", "--branch", "--run", "--base"):
             self.assertEqual(self.value(argv, flag), "", flag)
         self.assertNotIn("--stress-arg", argv)

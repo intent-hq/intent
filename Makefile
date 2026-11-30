@@ -1251,10 +1251,10 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 # (or BRANCH). The stress knobs pass on to test-stress. E, PR, BRANCH, RUN,
 # BASE and the knobs count only from the make command line. See the header of
 # scripts/flake_triage.py.
-FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS HERMETIC TEST_THREADS BUILD_JOBS
+FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS PG HERMETIC TEST_THREADS BUILD_JOBS
 CLI_VALUE = $(if $(filter command line,$(origin $(1))),$(subst ','\'',$(value $(1))))
 unexport PR BRANCH RUN
-flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing tests of RUN=<merge_group run URL>) on main, main + PR=<n> (or BRANCH=<ref>) and the PR alone, then print whether it fails on main or is caused by the PR (BASE, COUNT, LOAD, STALL, FEATURES as for test-stress)
+flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing tests of RUN=<merge_group run URL>) on main, main + PR=<n> (or BRANCH=<ref>) and the PR alone, then print whether it fails on main or is caused by the PR (BASE, COUNT, LOAD, STALL, FEATURES, PG as for test-stress; a postgres FEATURES defaults to PG=1)
 	@python3 scripts/flake_triage.py --repo-root '$(subst ','\'',$(CURDIR))' \
 		--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --cache-dir '$(subst ','\'',$(GATE_CACHE_DIR))' \
 		--filterset '$(call CLI_VALUE,E)' --pr '$(call CLI_VALUE,PR)' --branch '$(call CLI_VALUE,BRANCH)' \

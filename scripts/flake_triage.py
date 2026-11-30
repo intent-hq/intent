@@ -29,6 +29,10 @@ already stressed is not run again. Each run's output and a report (report.md,
 report.json) are kept under GATE_CACHE_DIR/flake-triage/runs/<id>/ for seven
 days.
 
+With a postgres FEATURES, each stress run gets its own throwaway Postgres
+(PG=1) unless PG or INTENT_STORE_TEST_PG_URL is set: without a database the
+Postgres tests skip, and every revision would report no failures.
+
 Exit status: 0 with a verdict, 1 when the main or merged stress run did not
 complete or its load or stalls did not hold (the verdict is then
 inconclusive), 2 on a usage or setup error.
@@ -67,7 +71,7 @@ ALPHA = 0.05
 ROLES = ("main", "merged", "pr")
 # make test-stress knobs passed through unchanged; make test-stress validates the rest.
 STRESS_ARGS = ("COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS", "STALL_EVERY_MS",
-               "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
+               "PG", "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
 MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_REPO = "intent-hq/intentd"
 
@@ -485,8 +489,17 @@ def triage(args) -> int:
                               f"({', '.join(STRESS_ARGS)})")
         if name == "COUNT" and not (value.isdigit() and int(value) > 0):
             raise TriageError(f"COUNT must be a positive integer, got {value!r}")
-        if name in ("LOAD", "STALL") and value not in ("0", "1"):
+        if name in ("LOAD", "STALL", "PG") and value not in ("0", "1"):
             raise TriageError(f"{name} must be 0 or 1, got {value!r}")
+    knobs = dict(item.partition("=")[::2] for item in args.stress_arg)
+    postgres = "postgres" in knobs.get("FEATURES", "")
+    if knobs.get("PG") == "1" and not postgres:
+        raise TriageError("PG=1 needs a postgres FEATURES (intent-store/postgres or intentd-orchestrator/postgres)")
+    # Without a database every Postgres test skips and passes on all three
+    # revisions, so a postgres FEATURES gets a throwaway one per stress run.
+    if postgres and "PG" not in knobs and not os.environ.get("INTENT_STORE_TEST_PG_URL"):
+        args.stress_arg.append("PG=1")
+        say("postgres FEATURES: each stress run gets a throwaway Postgres (PG=1; PG=0 opts out)")
     if args.pr and args.branch:
         raise TriageError("pass PR=<number> or BRANCH=<ref>, not both")
     if args.pr and not args.pr.isdigit():
