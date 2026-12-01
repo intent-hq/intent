@@ -366,7 +366,7 @@ ws.workspace.info() → { id, path }
 ws.workspace.proposeSibling({ title, initialPrompt, specialist?, baseRef? }) → { ok, proposalId, proposal, ... }
 ws.workspace.setAgentName(name) → { ok, name }
 ws.workspace.setStatusImage({ data, mimeType, originalName? } | null) → { ok, statusImageAssetId, url? }
-ws.workspace.setStatusMessage(message) → { ok, statusMessage }
+ws.workspace.setStatusMessage(message, { done? }?) → { ok, statusMessage, workDone }
 ws.workspace.setTitle(title, { userRequested? }?) → { ok, title, branch, skipped? }
 ws.workspace.unarchive() → { ok, status }
 ```
