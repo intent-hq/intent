@@ -135,7 +135,7 @@ Deleted definitions/instances cannot remain available through leases or stale pa
 | `view.records.list` | `{ instanceId, recordType?, ...Page }` | `{ records: RecordRow[], revision, nextToken }` |
 | `view.records.get` | `{ instanceId, recordId }` | `{ record: RecordRow, revision }` |
 | `view.records.apply` | `{ instanceId, baseRevision, operations: RecordEdit[], undoGroupId?, requestId }` | `{ instanceId, revision, operationId, changedIds: Id[], requestId }` |
-| `view.operations.list` | `{ instanceId, sinceRevision, resource?: "records" | "access" | "params", ...Page }` | `{ operations, undoableOperationId?: Id | null, revision, nextToken }` |
+| `view.operations.list` | `{ instanceId, sinceRevision, resource?: "records" \| "access" \| "params", ...Page }` | `{ operations, undoableOperationId?: Id \| null, revision, nextToken }` |
 | `view.operations.undo` | `{ instanceId, operationId, requestId, expectedRevision? }` | `{ operationId, revision, instance?, appliedPaths: string[], skippedPaths: string[], requestId }` |
 
 A record batch has 1..100 edits. `put` supplies `record: { id, recordType, value }`;
@@ -191,6 +191,22 @@ identity, bypass acceptance or client grants, or depend on an open renderer to
 mutate stored records. Catalog inspection and validation use the same bounded
 definition schema. Pixel capture, code compilation and live presence are later
 extensions, not promised by viewRegistry: 1.
+
+The prepared MCP namespace is shown as a fenced candidate below, deliberately not
+added to the generated binding index until the daemon provides its help and
+implementation. Each nested method retains the corresponding router parameters
+and result, with workspace context supplied by the bound agent host where needed:
+
+```text
+ws.view.definition.{list,get,create,apply,undo,fork,delete,revisions}
+ws.view.instance.{list,get,create,updateParams,upgrade,acceptAccess,delete}
+ws.view.records.{list,get,apply}
+ws.view.operations.{list,undo}
+```
+
+Person-only methods such as access acceptance remain forbidden through an agent
+binding; namespace availability does not change caller authority. Subscription
+ownership follows the invoking agent session's lifetime, not an arbitrary client ID.
 
 Use the existing structured error codes: `-32602` for invalid/not-found parameters,
 `-32003` for forbidden authority, `-32005` with `{ code: "conflict", current,

@@ -62,7 +62,7 @@ not-applied merely because a journal entry is not found after a restart.
 | `git.reviewWrites` | workspaceId, gitRootId?, paths: string[] | `{ review }` |
 | `git.discardReviewed` | workspaceId, gitRootId?, review, requestId | `{ outcome: "applied", requestId, paths }` |
 | `git.commitReviewed` | workspaceId, gitRootId?, review, message, requestId | `{ outcome: "applied", requestId, hash, paths }` |
-| `git.reviewedWriteStatus` | workspaceId, gitRootId?, requestId | `{ outcome: "applied" | "not-applied" | "uncertain", requestId, hash?, paths? }` |
+| `git.reviewedWriteStatus` | workspaceId, gitRootId?, requestId | `{ outcome: "applied" \| "not-applied" \| "uncertain", requestId, hash?, paths? }` |
 
 A review is a versioned, daemon-authenticated descriptor containing canonical root
 identity, HEAD identity (including unborn HEAD), index fingerprint, and selected paths'

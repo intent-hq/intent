@@ -1369,3 +1369,23 @@ must not revoke an independent sibling subscription or document. Ordinary event
 subscriptions retain their existing behavior.
 
 This declaration does not activate producers, subscription filters or capabilities.
+
+### Prepared view and personal subscriptions
+
+The new [personal](./methods/personal-state.md#live-updates) and
+[view](./methods/views.md#subscriptions-and-invalidations) registrations use the
+existing `subscription.push` snapshot/delta envelope, with connection-owned IDs,
+sequence numbers, bounded snapshots and exact resource binding. Personal streams
+are private to the authenticated person and produce no shared value events.
+Workspace view commits additionally emit these prepared invalidations only to
+currently authorized workspace subscribers:
+
+- `view:definition-created`, `view:definition-updated`, `view:definition-deleted`
+- `view:instance-created`, `view:instance-updated`, `view:instance-deleted`
+- `view:records-changed`, `view:operation-committed`
+
+Their data has `definitionId?`, `instanceId?`, the relevant `revision`, and
+`operationId?` / `changedIds?`; values are read through bounded authorized methods.
+Events follow durable commit. Exact receipt replay emits no second event.
+Device-private resources emit no workspace event. A gap, reconnect, deletion or
+loss of authority requires discarding old admitted state and reauthorizing.

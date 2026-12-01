@@ -120,6 +120,10 @@ Use the standard [error envelope and codes](../09-error-codes.md): malformed JSO
 oversized/deep values, unexpected selectors and invalid addresses are parameter
 errors; authenticated authority failures are permission errors; unavailable
 capabilities are unsupported methods; CAS failures carry structured conflict data.
+Use `-32602` with `{ code: "invalid-params", path, reason }` for invalid input,
+`-32602` with `{ code: "not-found" }` for inaccessible/missing resources,
+`-32003` with `{ code: "forbidden", detail }` for a forbidden actor, and `-32005`
+with `{ code: "conflict", current, reason, conflicts }` for CAS failure.
 No new behavior is added to an existing method. Do not reinterpret a failed write
 as success or fall back to mutating the legacy settings database.
 

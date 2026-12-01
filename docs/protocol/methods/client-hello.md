@@ -809,3 +809,17 @@ See [person mentions](./multiplayer.md#explicit-person-mentions) for
 selected UTF-16 spans, membership checks, retry identity, and import behavior.
 Clients must preserve selected drafts on absent or unknown capability values.
 This remains an unreleased Multiplayer Labs feature and grants no access.
+
+### Prepared isolated personal state, views and guarded writes
+
+Exactly integer `server.capabilities.personalState: 1` gates
+[personal documents](./personal-state.md). Independent `viewRegistry: 1` gates
+[view registry and records](./views.md). Both use isolated new storage, not a
+migration of the existing application database. These flags grant no access.
+`conditionalFileWrites: 1` and `reviewedGitWrites: 1` gate only the new
+[guarded write methods](./guarded-workspace-writes.md), while `assistantResolver: 1`
+gates the read-only [Assistant resolver](./assistant-resolver.md).
+Each flag is also returned by `system.capabilities`. Missing, malformed and unknown
+values mean unsupported. Clients cannot infer any flag from another or from the
+protocol version. These are prepared contracts: the generated hello capability
+fixture remains unchanged until an implementing daemon actually advertises them.
