@@ -157,6 +157,46 @@ def submodule_heads(repo_root: Path) -> list[dict[str, str]]:
     return sorted(heads, key=lambda item: item["path"])
 
 
+COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def intentd_identity(intentd_dir: Path) -> dict[str, str | None]:
+    """Path, HEAD commit and branch of the tested intentd tree, for gate records.
+
+    Read from the git files without a git process, so recording starts nothing;
+    an unreadable tree records a null head and branch.
+    """
+    path = Path(intentd_dir).resolve()
+    head = branch = None
+    try:
+        git_dir = path / ".git"
+        if git_dir.is_file():
+            pointer = git_dir.read_text().strip()
+            if not pointer.startswith("gitdir:"):
+                raise ValueError(pointer)
+            git_dir = (path / pointer.removeprefix("gitdir:").strip()).resolve()
+        common = git_dir
+        if (git_dir / "commondir").is_file():
+            common = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        value = (git_dir / "HEAD").read_text().strip()
+        if value.startswith("ref: "):
+            ref = value.removeprefix("ref: ")
+            loose = next((p for p in (git_dir / ref, common / ref) if p.is_file()), None)
+            if loose is not None:
+                head = loose.read_text().strip()
+            elif (common / "packed-refs").is_file():
+                head = next((line.split(" ", 1)[0] for line in (common / "packed-refs").read_text().splitlines()
+                             if line.endswith(f" {ref}")), None)
+            branch = ref.removeprefix("refs/heads/")
+        else:
+            head, branch = value, "(detached)"
+    except (OSError, ValueError):
+        pass
+    if head is None or not COMMIT_RE.fullmatch(head):
+        head = branch = None
+    return {"path": str(path), "head": head, "branch": branch}
+
+
 def rust_flags() -> dict[str, str]:
     return {
         name: value
@@ -2007,7 +2047,8 @@ def run_nextest(args: argparse.Namespace) -> int:
     run_record = {
         "cargo_features": features,
         "receipt_schema": 3, "attempt_id": profile, "kind": "execution",
-        "label": label, "base": args.base, "plans": [" ".join(plan) for plan in plans],
+        "label": label, "intentd": intentd_identity(intentd_dir),
+        "base": args.base, "plans": [" ".join(plan) for plan in plans],
         "tree_key": key, "plan_key": plan_identity,
         "started_at": utc_now(), "finished_at": None, "exit_code": None,
         "cargo_output_args": output_args, "cargo_config_args": cargo_config,

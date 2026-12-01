@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -674,7 +675,8 @@ class RunStressTests(unittest.TestCase):
             acquire_gate_lock=lambda _o: None, release_gate_lock=gate.release_gate_lock,
             apply_storage_policy=lambda *_: None, timeout_description=gate.timeout_description,
             run=gate.run, terminate_on_signal=gate.terminate_on_signal,
-            failure_exit_code=gate.failure_exit_code, Terminated=gate.Terminated)
+            failure_exit_code=gate.failure_exit_code, Terminated=gate.Terminated,
+            intentd_identity=gate.intentd_identity)
 
     def run_stress(self, output, exit_code=0, help_text=None, sleep=0, test_code="", listed=ONE_TEST,
                    **overrides):
@@ -722,6 +724,37 @@ class RunStressTests(unittest.TestCase):
         self.assertIn("panicked at src/lib.rs", (records[0] / "output.log").read_text())
         self.assertEqual(sorted(p.name for p in self.cache.iterdir()), ["stress"],
                          "stress runs never write resume journals or completion markers")
+
+    def test_record_names_the_tested_intentd_commit(self):
+        # Stress evidence had to be matched to intentd commits by timestamp.
+        tree = self.root / "packages/intentd"
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for command in (["init", "-q", "-b", "pr-head"], ["commit", "-q", "--allow-empty", "-m", "pr"]):
+            subprocess.run(["git", "-C", str(tree), *command], env=git_env, check=True, capture_output=True)
+        head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], env=git_env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        _, stdout, _ = self.run_stress(OUTPUT, exit_code=100)
+        record = next((self.cache / "stress").iterdir())
+        summary = json.loads((record / "summary.json").read_text())
+        self.assertEqual(summary["intentd"], {"path": str(tree.resolve()), "head": head, "branch": "pr-head",
+                                              "dirty": False})
+        lines = stdout.splitlines()
+        self.assertEqual(lines[-1], f"[test-stress] record: {record}", "flake_triage parses the last line")
+        self.assertIn(f"[test-stress] tested intentd: {tree.resolve()} pr-head@{head[:12]}", lines)
+
+        # Uncommitted edits mean HEAD alone is not what ran.
+        (tree / "lib.rs").write_text("one\n")
+        for command in (["add", "lib.rs"], ["commit", "-q", "-m", "file"]):
+            subprocess.run(["git", "-C", str(tree), *command], env=git_env, check=True, capture_output=True)
+        (tree / "lib.rs").write_text("edited\n")
+        shutil.rmtree(self.cache)
+        _, stdout, _ = self.run_stress(OUTPUT, exit_code=100)
+        summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
+        self.assertIs(summary["intentd"]["dirty"], True)
+        self.assertIn(" (uncommitted changes)", next(line for line in stdout.splitlines()
+                                                    if line.startswith("[test-stress] tested intentd:")))
 
     def test_a_filter_selecting_no_runnable_test_fails_before_the_run(self):
         # Regression: the Postgres store tests are behind intent-store/postgres,

@@ -186,6 +186,70 @@ class PlannedRunHarness:
         return self.stdout.getvalue().splitlines()
 
 
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+class IntentdIdentityTests(unittest.TestCase):
+    """Records name the tested intentd checkout by path, HEAD and branch, read without git."""
+
+    def git(self, path, *args):
+        return subprocess.run(["git", "-C", str(path), *args], env={**os.environ, **GIT_ENV}, text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(os.path.realpath(temporary.name))
+        self.repo = self.root / "intentd"
+        self.repo.mkdir()
+        self.git(self.repo, "init", "-q", "-b", "main")
+        self.git(self.repo, "commit", "-q", "--allow-empty", "-m", "one")
+        self.head = self.git(self.repo, "rev-parse", "HEAD")
+
+    def test_loose_and_packed_branch_heads(self):
+        self.assertEqual(gate.intentd_identity(self.repo),
+                         {"path": str(self.repo), "head": self.head, "branch": "main"})
+        self.git(self.repo, "pack-refs", "--all", "--prune")
+        self.assertFalse((self.repo / ".git/refs/heads/main").exists())
+        self.assertEqual(gate.intentd_identity(self.repo)["head"], self.head)
+
+    def test_linked_worktree_on_its_own_branch(self):
+        worktree = self.root / "pr head"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "pr", str(worktree))
+        self.git(worktree, "commit", "-q", "--allow-empty", "-m", "pr work")
+        head = self.git(worktree, "rev-parse", "HEAD")
+        self.assertNotEqual(head, self.head)
+        self.assertEqual(gate.intentd_identity(worktree), {"path": str(worktree), "head": head, "branch": "pr"})
+        self.git(self.repo, "pack-refs", "--all", "--prune")
+        self.assertEqual(gate.intentd_identity(worktree)["head"], head)
+
+    def test_submodule_style_relative_gitdir(self):
+        # packages/intentd is a submodule: its .git file says gitdir: ../../.git/modules/...
+        checkout = self.root / "mono" / "packages" / "intentd"
+        checkout.parent.mkdir(parents=True)
+        modules = self.root / "mono" / ".git" / "modules" / "packages" / "intentd"
+        modules.parent.mkdir(parents=True)
+        self.git(self.root, "clone", "-q", "--separate-git-dir", str(modules), str(self.repo), str(checkout))
+        (checkout / ".git").write_text("gitdir: ../../.git/modules/packages/intentd\n")
+        self.git(checkout, "checkout", "-q", "--detach")
+        self.assertEqual(gate.intentd_identity(checkout),
+                         {"path": str(checkout), "head": self.head, "branch": "(detached)"})
+
+    def test_detached_head_and_unknown_trees(self):
+        self.git(self.repo, "checkout", "-q", "--detach")
+        self.assertEqual(gate.intentd_identity(self.repo)["branch"], "(detached)")
+        self.assertEqual(gate.intentd_identity(self.repo)["head"], self.head)
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.assertEqual(gate.intentd_identity(plain), {"path": str(plain), "head": None, "branch": None})
+        (plain / ".git").write_text("not a pointer\n")
+        self.assertEqual(gate.intentd_identity(plain)["head"], None)
+        (self.repo / ".git/HEAD").write_text("garbage\n")
+        self.assertEqual(gate.intentd_identity(self.repo)["head"], None)
+
+
 class AttemptReceiptTests(unittest.TestCase):
     def setUp(self):
         for name in ("callback_fixture_identity", "transfer_fixture_identity"):
@@ -1575,6 +1639,9 @@ class ResumableNextestTests(unittest.TestCase):
 
             run_record = json.loads((latest_attempt(record_dir) / "run.json").read_text())
             self.assertEqual(run_record["label"], "test-changed")
+            self.assertEqual(run_record["intentd"], {"path": str((root / "intentd").resolve()),
+                                                     "head": None, "branch": None},
+                             "a non-git tree is named with an unknown head, never a guess")
             self.assertEqual(run_record["base"], "origin/main")
             self.assertEqual(run_record["plans"], plans)
             self.assertEqual(run_record["tree_key"], KEY)

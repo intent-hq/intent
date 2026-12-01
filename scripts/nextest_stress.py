@@ -36,6 +36,9 @@ killed.txt), and listed under "killed" in summary.json.
 Output and a summary are kept under CACHE_DIR/stress/<id>/ (output.log,
 summary.txt, summary.json, tempdirs.tsv, killed.txt); the id directory is
 removed after seven days. The kept test folders are not: delete them when done.
+summary.json names the tested intentd tree ("intentd": path, head, branch, and
+dirty when tracked files differ from head), and
+the run prints it next to the summary, so a record ties to a commit.
 """
 
 from __future__ import annotations
@@ -782,6 +785,17 @@ def stream(command: list[str], cwd: Path, env: dict[str, str], log, tally: Stres
         raise
 
 
+def tree_dirty(tree: Path) -> bool | None:
+    """Whether tracked files differ from HEAD, so the record's head is not all that ran; None if unknown."""
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tree.parent)}
+    try:
+        result = subprocess.run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=no"],
+                                env=env, text=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(result.stdout.strip()) if result.returncode == 0 else None
+
+
 def run_stress(args, gate) -> int:
     """Run args.filterset args.stress_count times; `gate` is resumable_nextest."""
     label = args.label
@@ -793,6 +807,7 @@ def run_stress(args, gate) -> int:
     if host:
         print(host_load.warning(host, label), flush=True)
     env, _, _, cargo_config = gate.prepare_test_env(repo_root, intentd_dir, [selection], label)
+    tested = {**gate.intentd_identity(intentd_dir), "dirty": tree_dirty(intentd_dir)}
     loaded = args.load == "1"
     load_cores = getattr(args, "load_cores", None)
     allowed = allowed_cpus()
@@ -911,7 +926,7 @@ def run_stress(args, gate) -> int:
                 status = INVALID_EXIT
             (record_dir / "summary.txt").write_text(line + "\n", encoding="utf-8")
             (record_dir / "summary.json").write_text(json.dumps({
-                **counts, "filterset": args.filterset, "stress_count": args.stress_count,
+                **counts, "intentd": tested, "filterset": args.filterset, "stress_count": args.stress_count,
                 "load": loaded, "load_cpus": cpus if loaded else 0,
                 "load_cores": cores if loaded else None, "host_load": host,
                 "load_failures": load_failures, "stall": stall is not None,
@@ -920,6 +935,9 @@ def run_stress(args, gate) -> int:
                 "killed": killed,
                 "exit_code": status, "test_timeout_multiplier": env.get(gate.TIMEOUT_MULTIPLIER_ENV),
             }, indent=2) + "\n", encoding="utf-8")
+            print(f"[{label}] tested intentd: {tested['path']} "
+                  + (f"{tested['branch']}@{tested['head'][:12]}" if tested["head"] else "(HEAD unknown)")
+                  + (" (uncommitted changes)" if tested["dirty"] else ""), flush=True)
             print(line, flush=True)
             print(f"[{label}] record: {record_dir}", flush=True)
     return status if status is not None else 1

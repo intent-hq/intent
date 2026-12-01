@@ -144,9 +144,13 @@ Every Rust gate first prints the intentd tree it tests:
 naming the fix, when the default `packages/intentd` is off the monorepo pin
 (a branch with your commits on top of the pin is fine) or more than `INTENTD_BEHIND_LIMIT` (default 250) commits behind its `origin/main`:
 gates once tested a shared checkout left on another branch. To test your own
-worktree, pass `INTENTD_DIR=/path/to/intentd` on the make command line. Passing
+worktree, set `INTENTD_DIR=/path/to/intentd` on the make command line or in the
+environment (the command line wins). Passing
 `INTENTD_DIR=packages/intentd`, or running make from inside that checkout,
-accepts it as it is. `DRY_RUN=1` only warns.
+accepts it as it is. `DRY_RUN=1` only warns. Attempt `run.json` and stress
+`summary.json` records store the tested tree as `"intentd"` (path, HEAD, branch).
+The stress record also stores `dirty`; in `run.json`, `head` excludes uncommitted
+changes (the opening `testing intentd:` line names them).
 
 `make test-stress E='<nextest filterset>' COUNT=200 LOAD=1` repeats the
 matching tests `COUNT` times (default 100) with retries off, through the same
