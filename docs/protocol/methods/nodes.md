@@ -1172,9 +1172,10 @@ agents. Otherwise its load is **unknown**.
 **Rank.** Rows go in four groups, each kept in the user's order on ties:
 
 1. known load, not busy, by pressure in steps of 10 points (0-9, 10-19, …),
-   so small swings do not reorder close rows;
+   so small swings do not reorder close rows, then by slots in use (so rows
+   with the same host figures spread agents);
 2. unknown load;
-3. busy, by pressure;
+3. busy, by pressure, then by slots in use;
 4. cloud entries: each agent there gets a new sandbox, so they stay the
    overflow and the user's cost control.
 
