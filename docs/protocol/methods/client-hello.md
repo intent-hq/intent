@@ -275,6 +275,14 @@ without a machine, and lists machines to agents in that order. It is advertised 
 together with `remoteMachines: 1`. Clients show the combined, reorderable list only
 when it is exactly `1`; it grants no caller authority.
 
+**Machine strategy (additive, docs first).** Exact integer
+`server.capabilities.machineStrategy: 1` means the backend implements
+`remoteMachines.setStrategy`, returns `strategy` from `remoteMachines.order` and
+the `{ order }` event, and ranks the list by load under `leastBusy`
+([machine strategy](./nodes.md#machine-strategy)). It is advertised only together
+with `machineOrder: 1`. Clients show the strategy picker only when it is exactly
+`1`; it grants no caller authority.
+
 **Workspace discussions (additive extension).**
 Exactly integer `server.capabilities.discussionConversations: 1` advertises the
 [§5.55 contract](./multiplayer.md#555-workspace-discussions): conversation and

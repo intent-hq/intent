@@ -4901,6 +4901,7 @@ interface MachineCapabilities {
     cpuPercent?: number;         // integer 0-100: CPU use across all cores, smoothed over the last few seconds; absent until a second sample
     memoryUsedBytes: number;     // physical memory in use
     memoryTotalBytes: number;    // physical memory installed
+    loadAveragePercent?: number; // integer >= 0: 1-minute load average per logical CPU x 100 (100 = one runnable task per CPU); absent where the platform has none
   };
   providers: {
     id: string;
@@ -4971,8 +4972,8 @@ interface MachineCapabilities {
   sends an unsolicited `capabilitiesReply` on every live backend link. A burst of starts and stops therefore costs at
   most one push per 2 seconds, and every backend sees the machine-wide count
   within about 2 seconds. A change of `resources` alone pushes only when
-  `cpuPercent` or the memory in use (as a percentage of the total) moved by 5
-  points or more from the last report, and at most once every 10 seconds. The
+  `cpuPercent`, `loadAveragePercent` or the memory in use (as a percentage of
+  the total) moved by 5 points or more from the last report, and at most once every 10 seconds. The
   `welcome` of a new bind carries the current count, so a change while no link
   is live is not pushed later. Like the provider push, this adds no frame type
   and no nodeProtocol version; an older machine does not push, and the backend
@@ -4980,7 +4981,10 @@ interface MachineCapabilities {
 - **Resources.** `resources` describes the whole host (every process, not only
   agents), so a backend can tell a busy machine from an idle one. CPU is
   sampled across all cores and smoothed over the last few seconds; the first
-  report after a start or an idle gap may omit `cpuPercent`. A machine that
+  report after a start or an idle gap may omit `cpuPercent`.
+  `loadAveragePercent` is the operating system's 1-minute load average divided
+  by the logical CPU count, so it shows a queue of work that `cpuPercent`
+  (capped at 100) hides; Windows has none and omits it. A machine that
   sends `resources` also pushes its load on change, so a backend treats its
   `capacity.runningAgents` as live. It is optional and additive (no nodeProtocol version): an
   older machine omits it, and clients show nothing for it.

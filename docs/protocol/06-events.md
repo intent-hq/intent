@@ -805,7 +805,9 @@ that [became an orchestrator](./methods/nodes.md#an-orchestrator-leaves-its-back
 It is delivered to owner connections only, never to members or guests, and
 never carries the executor token. With `machineOrder: 1` it also
 carries `{ order: MachineOrderRow[] }` after each change of the
-[ordered machine list](./methods/nodes.md#ordered-machine-list); this variant is
+[ordered machine list](./methods/nodes.md#ordered-machine-list), and with
+`machineStrategy: 1` that variant adds `strategy` (`"order"` or `"leastBusy"`,
+the [machine strategy](./methods/nodes.md#machine-strategy)); this variant is
 delivered to owner and member connections, never to guests.
 
 [Cloud machines](./methods/nodes.md#cloud-machines-e2b) define
