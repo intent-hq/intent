@@ -42,13 +42,17 @@ Request:
 
 `content` is UTF-8, capped at 1 MiB encoded bytes. The reply is
 `{ ok: true, path, size, sha256, requestId }`; size counts encoded bytes. No implicit
-parent-directory creation. The hash check, lock/authority recheck and replacement
-belong to the writer's serialized operation, not to an earlier client read.
-Stale bytes or an existing exclusive-create target change nothing. A successful
-replacement is whole-file, never a partially visible truncation. The implementation
-must state its OS/filesystem synchronization boundary and prove competing daemon
-writers and external replacement races; an advisory preflight alone is insufficient.
-If a platform cannot uphold a precondition, refuse it without advertising support.
+parent-directory creation. Under a per-root mutation lock shared by daemon writers,
+the writer rechecks authority and file locks, hashes the current raw bytes immediately
+before publication, and replaces the target with a whole-file atomic rename. A hash
+mismatch at that check changes nothing; readers never see a partially truncated write.
+An uncooperative external writer racing between the final hash check and rename is
+not detected and its change can be overwritten. Checked replacement is not
+compare-and-swap against external writers.
+
+Exclusive creation uses atomic no-replace publication: an existing target, including
+one published by a competing external creator, is never replaced. If a platform cannot
+provide that publication primitive, refuse exclusive creation without advertising support.
 
 `file.checkedWriteStatus` accepts `{ workspaceId, gitRootId?, requestId }` and
 returns `{ outcome: "applied" | "not-applied" | "uncertain", requestId, path?, sha256? }`.
@@ -83,13 +87,18 @@ reviewed worktree state (including reviewed deletions), with the reviewed HEAD a
 Unselected staged entries remain staged and are never swept into the commit. No push,
 branch switch, hook-driven mutation or automatic retry is part of these operations.
 
-Before any mutation, the writer validates the entire batch under its mutation guard:
-root/authority, HEAD, index, file fingerprints and active agent locks. Any mismatch
-refuses the entire batch with no write. Checks in the UI or a separate read do not count.
-Implementation must prove the publication/CAS boundary and race handling with external
-Git/filesystem actors. A batch whose application may already have begun cannot be called
-cancelled or not-applied: record and return `uncertain`, keep its reconciliation record,
-and disable automatic replay. A platform unable to enforce this contract omits the gate.
+Before any mutation, the writer validates the entire batch under the daemon's per-root
+mutation lock: root/authority, HEAD, index, selected files' current byte hashes and active
+agent locks. Any mismatch at this check refuses the entire batch with no write. Checks
+in the UI or a separate read do not count. The lock serializes cooperating daemon writers;
+uncooperative external Git/filesystem writers racing after the final check are not
+detected and their changes can be overwritten. These operations do not provide
+compare-and-swap against external writers or an atomic filesystem batch.
+
+A batch whose application may already have begun cannot be called cancelled or
+not-applied: record and return `uncertain`, keep its reconciliation record, and disable
+automatic replay. A platform unable to enforce the stated daemon-writer boundary omits
+the gate. Stronger external-writer detection is separate future hardening.
 
 ## Outcomes, retries and errors
 
@@ -118,7 +127,9 @@ only for confirmed writes and retain root identity. Failure never claims a commi
 
 Real WSS envelopes, current-authority denial and unsupported negotiation; byte-hash
 mismatch; exclusive-create collision/race; literal spaces/commas/glob-like path names;
-symlink and root replacement; primary/secondary/foreign roots; HEAD/index/content drift;
+symlink and root replacement; primary/secondary/foreign roots; HEAD/index/content drift
+before the final writer check; serialized competing daemon writers; whole-file replacement
+and atomic no-replace creation publication;
 a lock acquired between review and writer; unselected staged content; exact replay and
 changed-body rejection; disconnect/restart before and after publication; uncertain
 reconciliation; zero mutation after every precondition refusal. Tests use temporary
