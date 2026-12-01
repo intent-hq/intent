@@ -120,6 +120,7 @@ recipe:
 
 # A suite runs make on the monorepo Makefile when a Python test starts a `make`
 # argv, or a shell suite copies, changes into or `make -C`s the repo root.
+# Node suites (*.test.mjs) are not scanned yet; see make_fixture_env.py.
 PYTHON_MAKE = re.compile(r"""\[\s*['"](?:/usr/bin/)?make['"]""")
 SHELL_MAKE = re.compile(r'\$\{?(?:repo_root|ROOT)\}?/Makefile\b|-C "\$\{?(?:repo_root|ROOT)\}?"'
                         r'|cd "\$\{?(?:repo_root|ROOT)\}?" && "?\$?\{?make')

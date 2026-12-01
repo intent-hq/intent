@@ -9,8 +9,10 @@ purpose. scripts/make-fixture-env.sh is the shell form, with the same list.
 
 `python3 scripts/make_fixture_env.py --junk-run` runs every suite that uses
 either form with a junk value for each setting the Makefile reads from the
-environment; scripts/test_make_fixture_env.py checks that every suite which
-runs make on the Makefile uses one.
+environment; scripts/test_make_fixture_env.py checks that every Python and
+shell suite which runs make on the Makefile uses one. The Node suites that run
+make (check-makefile-targets.test.mjs, check-protocol-field-parity.test.mjs)
+still build their environment from scripts/test-env.mjs and are not covered.
 """
 import os
 from pathlib import Path
