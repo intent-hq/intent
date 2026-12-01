@@ -11,6 +11,14 @@ capability; documentation alone does not identify a carrying desktop release.
 **Documented version:** `18.1` — composer autocomplete, on top of 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
 Every extension retains its independent support gate.
 
+**Prepared extension — Assistant identity lookup.**
+`assistantResolver: 1` on `client.hello.server.capabilities` and `system.capabilities`
+gates the read-only [`assistant.resolve`](./methods/assistant-resolver.md) method.
+It resolves an explicitly chosen eligible Assistant or the unique eligible thread;
+multiple, absent and unavailable choices have distinct results. It never creates a
+thread, starts a provider or migrates the existing database. This draft contract is
+unshipped: clients without the capability retain their existing selection behavior.
+
 **Version 18.1 — composer autocomplete (additive).**
 Adds the router method `input.autocomplete` ([§5.59](./methods/input.md)): given the
 composer draft `text` (1–2,000 chars) and recent conversation `context` (0–4,000

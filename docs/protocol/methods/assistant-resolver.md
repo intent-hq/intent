@@ -12,6 +12,8 @@ conversation read, seen-marker write or other mutation occurs during resolution.
 Request: `{ agentId?: string }`. Identity comes from the authenticated person and
 connected daemon; callers cannot supply a person/backend identity to inspect another
 person's Assistant. This is a person-facing method, not available to agent callers.
+Omit `agentId` for absence/uniqueness detection. Explicit `null`, an empty string or
+a value of another type is invalid and returns `-32602`.
 
 Result is one of:
 
@@ -44,6 +46,11 @@ changed. A successful resolution is a lookup, not permission for future messages
 Every subsequent `agent.*` call rechecks its normal current authority.
 
 ## Required proof
+
+These are acceptance requirements before advertising support, not a claim that this
+draft or its companion implementation has passed every check. Test reports must list
+their actual WSS coverage separately; agent-caller and provider-process assertions
+remain required even when the person-facing lookup cases pass.
 
 WSS capability and response-envelope tests; no-thread, one-thread and multiple-thread
 results; explicit selection; rename does not change identity; child/non-Assistant and
