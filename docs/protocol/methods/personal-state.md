@@ -83,7 +83,9 @@ event. Reusing that request ID with different input is rejected. Receipts surviv
 restart. Do not acknowledge a mutation before both value and receipt are durable.
 
 `personal.initializeLayout` accepts only a `layout/` key. It is atomic put-if-absent:
-an existing live destination is returned unchanged. Otherwise it copies an eligible
+an existing live destination is returned unchanged. A deleted destination conflicts
+with reason `layout-deleted`; initialization cannot resurrect a retained tombstone.
+A never-written destination copies an eligible
 layout of the same person, scope and key from another client, or uses `defaultValue`
 if none exists. `copiedFrom` identifies the source client or is null. Concurrent
 initializers cannot replace the chosen destination. It never imports the legacy
