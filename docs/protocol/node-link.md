@@ -4938,6 +4938,15 @@ interface MachineCapabilities {
   (`placementError.code` `node-provider-unavailable`). An agent already running
   on a provider that is then disabled keeps its current process; its next start
   is refused.
+- **Stale model lists.** `modelsStale: true` means `models` is not the
+  provider's final list: the primed report before model listing lands, a
+  cached list the machine could not refresh, or a listing that timed out
+  ([`warningKind: "timeout"`](./methods/models-providers.md), sent as
+  `models: []`). Any other failed listing (an empty catalog, a missing CLI or
+  runtime, a sign-in error) sends `models: []` with `modelsStale: false`, as
+  does a provider without model discovery. Clients show a stale empty list as
+  not listed yet rather than leaving the provider out; the machine's
+  background refresh replaces it.
 - **Pushed on change.** When the machine's `providers.enabled` changes, it
   updates its cached report at once (moving newly disabled providers from
   `providers` to `disabledProviders` and newly enabled ones back, with their
