@@ -242,6 +242,7 @@
         "statusMessage",
         "tags",
         "title",
+        "workDone",
         "worktreePath"
       ]
     }
