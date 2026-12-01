@@ -15,7 +15,10 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "intentd_tree_preflight.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
+
+SCRIPT =ROOT / "scripts" / "intentd_tree_preflight.py"
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -29,10 +32,7 @@ class Fixture(unittest.TestCase):
         self.root = Path(os.path.realpath(temporary.name)) / "mono's root"
         self.intentd = self.root / "packages" / "intentd"
         self.intentd.mkdir(parents=True)
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "INTENTD_DIR", "DRY_RUN",
-                                 "INTENTD_TREE_CHECKED", "INTENTD_BEHIND_LIMIT"}}
-        self.env.update(GIT_ENV)
+        self.env = fixture_env(**GIT_ENV)
         self.git(self.intentd, "init", "-q", "-b", "main")
         self.commit(self.intentd, "older")
         self.commit(self.intentd, "base")

@@ -4,6 +4,10 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WRAPPER="$ROOT/scripts/rustc-parallel.sh"
+# Every make call runs with only the shared allow-list; the tiny-crate build
+# below keeps the caller's environment for the real cargo toolchain.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$ROOT/scripts/make-fixture-env.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failures=0
@@ -100,7 +104,7 @@ for ci_var in CI=true GITHUB_ACTIONS=true; do
 done
 
 # Makefile knob: inspect the parsed database in dry-run mode (no recipe runs).
-make_db() { env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER -u INTENTD_DIR make -C "$ROOT" -pn "$@" 2>&1; }
+make_db() { make_fixture_env make -C "$ROOT" -pn "$@" 2>&1; }
 wrapper_line="RUSTC_WRAPPER := $WRAPPER"
 
 out=$(make_db build) || fail "make -pn build failed: $out"
@@ -132,7 +136,7 @@ if [ -z "$default_target" ] && [ "$t8" = "$ROOT/packages/intentd/target/parallel
 else
   fail "target dirs not isolated per mode: default='$default_target' t8='$t8' t4='$t4'"
 fi
-out=$(env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER CARGO_TARGET_DIR=/tmp/own-target make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
+out=$(make_fixture_env CARGO_TARGET_DIR=/tmp/own-target make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
 if [ "$(target_of "$out")" = /tmp/own-target/parallel-t8 ]; then
   pass "a caller CARGO_TARGET_DIR is the base for the parallel tree"
 else
@@ -152,7 +156,7 @@ if [ "$(build_of "$out")" = /tmp/cli-build/parallel-t4 ] \
 else
   fail "caller build-dir not isolated: build='$(build_of "$out")' target='$(target_of "$out")'"
 fi
-out=$(env -u CI -u GITHUB_ACTIONS RUSTC_WRAPPER="$WRAPPER" INTENT_PARALLEL_TARGET_BASE=/tmp/base \
+out=$(make_fixture_env RUSTC_WRAPPER="$WRAPPER" INTENT_PARALLEL_TARGET_BASE=/tmp/base \
   INTENT_PARALLEL_BUILD_BASE=/tmp/bbase CARGO_BUILD_BUILD_DIR=/tmp/bbase/parallel-t8 \
   make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
 if [ "$(build_of "$out")" = /tmp/bbase/parallel-t8 ]; then
@@ -160,7 +164,7 @@ if [ "$(build_of "$out")" = /tmp/bbase/parallel-t8 ]; then
 else
   fail "recursive make nested the build-dir: '$(build_of "$out")'"
 fi
-out=$(env -u CI -u GITHUB_ACTIONS RUSTC_WRAPPER="$WRAPPER" INTENT_PARALLEL_TARGET_BASE=/tmp/base \
+out=$(make_fixture_env RUSTC_WRAPPER="$WRAPPER" INTENT_PARALLEL_TARGET_BASE=/tmp/base \
   CARGO_TARGET_DIR=/tmp/base/parallel-t8 make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
 if [ "$(target_of "$out")" = /tmp/base/parallel-t8 ]; then
   pass "recursive make does not nest the parallel target dir"
@@ -197,21 +201,21 @@ else
   echo "skip: cargo not installed; tiny-crate mode-switch regression not run"
 fi
 
-out=$(env -u CI -u GITHUB_ACTIONS RUSTC_WRAPPER=/usr/bin/sccache make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
+out=$(make_fixture_env RUSTC_WRAPPER=/usr/bin/sccache make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
 if grep -qxF "INTENT_PARALLEL_INNER_WRAPPER := /usr/bin/sccache" <<<"$out"; then
   pass "caller RUSTC_WRAPPER is kept as the inner wrapper"
 else
   fail "caller RUSTC_WRAPPER not chained"
 fi
 
-out=$(env -u CI -u GITHUB_ACTIONS RUSTC_WRAPPER="$WRAPPER" make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
+out=$(make_fixture_env RUSTC_WRAPPER="$WRAPPER" make -C "$ROOT" -pn build PARALLEL=1 2>&1) || true
 if grep -q '^INTENT_PARALLEL_INNER_WRAPPER := .*rustc-parallel' <<<"$out"; then
   fail "recursive make must not chain the wrapper to itself"
 else
   pass "recursive make does not chain the wrapper to itself"
 fi
 
-out=$(env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER PARALLEL='--jobs 4' make -C "$ROOT" -pn build 2>&1) \
+out=$(make_fixture_env PARALLEL='--jobs 4' make -C "$ROOT" -pn build 2>&1) \
   || fail "an unrelated PARALLEL in the environment must not fail make: $out"
 if grep -qxF "$wrapper_line" <<<"$out"; then
   fail "PARALLEL='--jobs 4' must not enable the wrapper"
@@ -230,7 +234,7 @@ for goal in build-sidecar coverage-all coverage-changed release-daemon dist-mac;
 done
 
 for ci_var in CI=true GITHUB_ACTIONS=true; do
-  if out=$(env "$ci_var" make -C "$ROOT" -pn build PARALLEL=1 2>&1); then
+  if out=$(make_fixture_env "$ci_var" make -C "$ROOT" -pn build PARALLEL=1 2>&1); then
     fail "PARALLEL=1 must be rejected under $ci_var"
   elif grep -q 'rejected under CI' <<<"$out"; then
     pass "PARALLEL=1 is rejected under $ci_var"

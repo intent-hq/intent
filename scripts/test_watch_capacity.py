@@ -15,6 +15,8 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 PROBE = ROOT / "scripts/check_watch_capacity.py"
 
 
@@ -154,14 +156,10 @@ else:
     Path(os.environ["WATCH_TEST_STARTED"]).write_text("python work started")
     sys.exit(19)
 ''')
-        self.env = {k: v for k, v in os.environ.items()
-                    if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTHONPATH",
-                                 "LD_PRELOAD", "INTENTD_DIR", "FE_DIR"}}
-        self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}",
-                        WATCH_TEST_STARTED=str(self.started),
-                        CARGO_HOME=str(self.root / "cargo"),
-                        DEV_STATUS_SKIP_GITHUB="1")
-        self.env.pop("WATCH_TEST_ERRNO", None)
+        self.env = fixture_env(PATH=f"{self.bin}:{os.environ['PATH']}",
+                               WATCH_TEST_STARTED=str(self.started),
+                               CARGO_HOME=str(self.root / "cargo"),
+                               DEV_STATUS_SKIP_GITHUB="1")
 
     def launcher(self, name, content):
         path = self.bin / name

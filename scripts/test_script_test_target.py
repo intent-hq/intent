@@ -1,12 +1,14 @@
 """Exercise the CI Make target with isolated passing/failing suite fixtures."""
-import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 
 
 class ScriptTestTargetTests(unittest.TestCase):
@@ -24,11 +26,9 @@ class ScriptTestTargetTests(unittest.TestCase):
                     f"    def test_{source.stem}(self):\n"
                     f"        self.assertTrue({succeeds!r})\n"
                 )
-            env = {k: v for k, v in os.environ.items()
-                   if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTHONPATH"}}
             return subprocess.run(
                 ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "test-scripts"],
-                cwd=root, env=env, text=True, capture_output=True, timeout=30,
+                cwd=root, env=fixture_env(), text=True, capture_output=True, timeout=30,
             )
 
     def test_cleanup_suite_runs_without_submodules(self):

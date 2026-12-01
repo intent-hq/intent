@@ -19,6 +19,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from make_fixture_env import fixture_env  # noqa: E402
 spec = importlib.util.spec_from_file_location("flake_triage", HERE / "flake_triage.py")
 triage = importlib.util.module_from_spec(spec)
 sys.modules["flake_triage"] = triage
@@ -727,12 +728,8 @@ class MakeTargetTests(unittest.TestCase):
             """))
 
     def run_make(self, *arguments, env=None):
-        environment = {k: v for k, v in os.environ.items()
-                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "PR", "BRANCH", "RUN", "BASE", "COUNT",
-                                    "LOAD", "STALL", "FEATURES", "GATE_CACHE_DIR", "PG", "KEEP"}}
-        environment.update(env or {})
         result = subprocess.run(["make", "--no-print-directory", "flake-triage", *arguments],
-                                cwd=self.root, env=environment, text=True, capture_output=True, timeout=60)
+                                cwd=self.root, env=fixture_env(**(env or {})), text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(self.log.read_text())
 

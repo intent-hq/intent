@@ -2,6 +2,13 @@
 
 set -euo pipefail
 
+# The real-make cases below must not see the caller's settings.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/make-fixture-env.sh"
+make_fixture_env_reexec --forward REQUIRE_BASH3 --forward BASH3_BIN --forward BASH3_CACHE_DIR \
+  --forward XDG_CACHE_HOME --forward CONSUMER_CHECKS_TEST_BASH --forward CONSUMER_CHECKS_TEST_TRANSCRIPT \
+  -- "${BASH_SOURCE[0]}" "$@"
+
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 script=$repo_root/scripts/consumer-checks.sh
 temp_dir=$(mktemp -d)

@@ -5,15 +5,17 @@ wrapper and knobs as `make test-select`, hand E over byte-for-byte with the
 stress options, and refuse a bad E, COUNT, LOAD, LOAD_CPUS or STALL* before anything runs.
 """
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 
 RUNNER_STUB = """import json, os, sys
 with open(os.environ["TEST_STRESS_LOG"], "a") as log:
@@ -62,17 +64,10 @@ class TestStressTargetTests(unittest.TestCase):
         self.hint_log = Path(temporary.name) / "hint.jsonl"
 
     def run_make(self, *arguments, env=None):
-        environment = {k: v for k, v in os.environ.items()
-                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "RESUME", "GATE_FORCE",
-                                    "NO_FAIL_FAST", "FEATURES", "HERMETIC", "COMPACT", "BUILD_JOBS", "TEST_THREADS",
-                                    "GATE_CACHE_DIR", "COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS",
-                                    "STALL_EVERY_MS",
-                                    "INTENTD_TEST_TIMEOUT_MULTIPLIER", "BASE", "HINT_STUB_EXIT", "INTENTD_DIR",
-                                    "INTENTD_TREE_CHECKED"}}
         # HERMETIC defaults from the host (Linux + working bwrap); pin the
         # unwrapped mode so the runner argv is the same on every host.
-        environment.update(HERMETIC="0", TEST_STRESS_LOG=str(self.log), HINT_LOG=str(self.hint_log), TEST_STRESS_CARGO_LOG=str(self.cargo_log),
-                           **(env or {}))
+        environment = fixture_env(HERMETIC="0", TEST_STRESS_LOG=str(self.log), HINT_LOG=str(self.hint_log),
+                                  TEST_STRESS_CARGO_LOG=str(self.cargo_log), **(env or {}))
         result = subprocess.run(
             ["make", "--no-print-directory", "test-stress", *arguments,
              f"CARGO_BIN_DIR={self.bin}", "RUSTUP_CARGO="],

@@ -9,17 +9,12 @@ set -euo pipefail
 # scripts/test-changed-tests.sh.
 
 # The caller's environment must not steer the recipes under test (a shell with
-# BASE=HEAD or DRY_RUN=1 exported would change every expected argv).
-unset BASE DRY_RUN INTENTD_DIR BUILD_JOBS TEST_THREADS NEXTEST_SHOW_PROGRESS CARGO_TERM_PROGRESS_WHEN
-unset NEXTEST_RUNNER RESUME GATE_FORCE NO_FAIL_FAST GATE_CACHE_DIR NEXTEST_HIDE_PROGRESS_BAR MAKEFLAGS MFLAGS
-unset TRANSFER_SELECTION_FIXTURE_ROOT
-unset INTENT_ACP_CALLBACK_ADAPTER_FIXTURE NODE_OPTIONS
-unset COMPACT CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG
-# HERMETIC defaults from the host (Linux + a working bwrap); the cases below
-# stub uname and bwrap to choose it.
-unset HERMETIC HIDE_NODE
-# make test-changed defaults it to 3 and names it in the summary line.
-unset INTENTD_TEST_TIMEOUT_MULTIPLIER
+# BASE=HEAD or DRY_RUN=1 exported would change every expected argv), so the
+# suite reruns itself with only the shared allow-list and its Bash 3 knobs.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/make-fixture-env.sh"
+make_fixture_env_reexec --forward REQUIRE_BASH3 --forward BASH3_BIN --forward BASH3_CACHE_DIR \
+  --forward XDG_CACHE_HOME --forward RUST_CHANGED_TESTS_TEST_BASH -- "${BASH_SOURCE[0]}" "$@"
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 intentd_script="$repo_root/packages/intentd/scripts/changed-tests.sh"
