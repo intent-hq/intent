@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WRAPPER="$ROOT/scripts/rustc-parallel.sh"
-# Every make call runs with only the shared allow-list; the tiny-crate build
-# below keeps the caller's environment for the real cargo toolchain.
+# Every make call and the tiny-crate cargo build run with only the shared
+# allow-list (the build also forwards the caller's toolchain location).
 # shellcheck source=scripts/make-fixture-env.sh
 . "$ROOT/scripts/make-fixture-env.sh"
 tmp=$(mktemp -d)
@@ -182,9 +182,10 @@ if command -v cargo >/dev/null 2>&1; then
   log="$crate/wrapped.log"
   printf '#!/usr/bin/env bash\necho "$*" >>%q\nexec "$@"\n' "$log" >"$crate/logwrap.sh"
   chmod +x "$crate/logwrap.sh"
-  plain() { (cd "$crate" && env -u CI -u GITHUB_ACTIONS -u RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER= \
+  toolchain=(--forward CARGO_HOME --forward RUSTUP_HOME --forward RUSTUP_TOOLCHAIN)
+  plain() { (cd "$crate" && make_fixture_env "${toolchain[@]}" CARGO_BUILD_RUSTC_WRAPPER= \
     CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$crate/target" cargo build --offline -q); }
-  wrapped() { (cd "$crate" && env -u CI -u GITHUB_ACTIONS RUSTC_WRAPPER="$WRAPPER" \
+  wrapped() { (cd "$crate" && make_fixture_env "${toolchain[@]}" RUSTC_WRAPPER="$WRAPPER" \
     INTENT_PARALLEL_INNER_WRAPPER="$crate/logwrap.sh" INTENT_PARALLEL_ROOT="$crate" INTENT_PARALLEL_THREADS="$1" \
     CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$crate/target/parallel-t$1" cargo build --offline -q); }
   if plain && wrapped 8 && wrapped 4 && plain; then
