@@ -38,6 +38,9 @@ done
 # and every open PR (raw pulls JSON) from $GH_STUB_DIR/intentd-fix-prs.json;
 # $GH_STUB_DIR/old-gh makes it reject
 # --allow-escape-sequences like gh releases before that flag.
+# The intentd Release (cargo-dist) probe reads tag push runs of v-release.yml
+# from $GH_STUB_DIR/intentd-release-runs.json, their jobs and logs from the
+# same jobs/ and logs/ directories.
 # A stub file holding "@404" answers like gh does for a missing ref.
 # The rate-limit probe (`api repos/intent-hq/cloudlands-releases`) succeeds
 # unless $GH_STUB_DIR/probe.fail exists; its content names the failure mode
@@ -102,6 +105,9 @@ case "$1 $2" in
     elif [[ "$bare" == intent-hq/intentd/contents/crates/intentd/Cargo.toml ]]; then
       [[ "$path" == *"?ref=$(<"$GH_STUB_DIR/intentd-head")" && "$*" == *"-H Accept: application/vnd.github.raw+json"* ]] || { echo "stub: unexpected Cargo.toml call $*" >&2; exit 1; }
       file="$GH_STUB_DIR/intentd-cargo.toml"
+    elif [[ "$bare" == intent-hq/intentd/actions/workflows/v-release.yml/runs ]]; then
+      [[ "$path" == *"?event=push&per_page=30" ]] || { echo "stub: unexpected Release runs query $path" >&2; exit 1; }
+      file="$GH_STUB_DIR/intentd-release-runs.json"
     elif [[ "$bare" == intent-hq/intentd/actions/workflows/release-plz.yml/runs && "$path" == *"?branch=main&event=push&per_page=30" ]]; then
       file="$GH_STUB_DIR/intentd-history.json"
     elif [[ "$bare" == intent-hq/intentd/actions/workflows/release-plz.yml/runs ]]; then
@@ -165,6 +171,7 @@ reset_stub() {
   : >"$stub_dir/intentd-prs"
   echo '[]' >"$stub_dir/intentd-fix-prs.json"
   echo '{"total_count":0,"workflow_runs":[]}' >"$stub_dir/intentd-runs.json"
+  echo '{"total_count":0,"workflow_runs":[]}' >"$stub_dir/intentd-release-runs.json"
   set_intentd_version 0.9.0
   : >"$temp_dir/gh.log"
 }
@@ -1029,6 +1036,164 @@ printf '[package]\nname = "intentd"\nversion.workspace = true\n' >"$stub_dir/int
 run_script intentd "$sha2"
 [[ "$status" -eq 3 ]] || fail "unreadable intentd version exited $status (expected 3): $stderr"
 [[ "$stderr" == "$intentd_not_carried_line"$'\n'"${probe_skip}could not read the intentd version on intent-hq/intentd main $intentd_head" ]] || fail "unreadable intentd version message: $stderr"
+
+# Release (cargo-dist, v-release.yml) verdict: an uncarried intentd commit
+# that a vX.Y.Z tag carries waits on that tag's Release run to publish it.
+# 2026-11-30: Release run 46518618831 for v0.11.328 failed in its plan job on
+# a download error and every poll answered "not yet" for ~6 h (36 polls)
+# until a re-run published it.
+rel_run_id=46518618831
+rel_run_url="https://github.com/intent-hq/intentd/actions/runs/$rel_run_id"
+rel_job_id=70000000328
+rel_prev_run_id=46500000000
+# Each spec is "<run id>|<run number>|<head branch>[|<status>[|<conclusion>]]"
+# (default completed, success); newest first as the API lists them.
+set_intentd_release_runs() {
+  local spec id number branch run_status conclusion runs=""
+  for spec in "$@"; do
+    IFS='|' read -r id number branch run_status conclusion <<<"$spec"
+    run_status=${run_status:-completed}
+    if [[ "$run_status" != completed ]]; then
+      conclusion=null
+    else
+      conclusion="\"${conclusion:-success}\""
+    fi
+    runs+="${runs:+,}{\"id\":$id,\"run_number\":$number,\"head_branch\":\"$branch\",\"head_sha\":\"$baseline_sha\",\"event\":\"push\",\"status\":\"$run_status\",\"conclusion\":$conclusion,\"created_at\":\"$(run_created "$((number % 24))")\",\"html_url\":\"https://github.com/intent-hq/intentd/actions/runs/$id\"}"
+  done
+  printf '{"total_count":%d,"workflow_runs":[%s]}\n' "$#" "$runs" >"$stub_dir/intentd-release-runs.json"
+}
+# Run $1's job "${3:-plan}" (id $2) ended with ${4:-failure}; the rest skipped.
+set_release_build_jobs() {
+  mkdir -p "$stub_dir/jobs"
+  printf '{"total_count":3,"jobs":[{"id":1%s,"name":"runner-route / probe","status":"completed","conclusion":"success"},{"id":%s,"name":"%s","status":"completed","conclusion":"%s"},{"id":2%s,"name":"host","status":"completed","conclusion":"skipped"}]}\n' \
+    "$2" "$2" "${3:-plan}" "${4:-failure}" "$2" >"$stub_dir/jobs/$1.json"
+}
+set_build_log() {
+  mkdir -p "$stub_dir/logs"
+  printf '2026-11-30T03:00:01.0000000Z Installing dist\n2026-11-30T03:00:02.0000000Z %s\n2026-11-30T03:00:02.0000000Z ##[error]Process completed with exit code 1.\n' "$2" >"$stub_dir/logs/$1"
+}
+download_error='curl: (56) Recv failure: Connection reset by peer'
+manifest_error='error: failed to parse dist-workspace.toml: unknown field `targetz`'
+# $sha2 is newer than the v0.9.0 the fe pins and carried by the v0.9.1 tag,
+# whose Release run failed in plan; v0.9.0's run published it.
+set_failed_release_build() {
+  echo behind >"$intentd_compare/$sha2...v0.9.0"
+  echo ahead >"$intentd_compare/$sha2...v0.9.1"
+  set_intentd_release_runs "$rel_run_id|328|v0.9.1|completed|${1:-failure}" "$rel_prev_run_id|327|v0.9.0"
+  set_release_build_jobs "$rel_run_id" "$rel_job_id" plan "${1:-failure}"
+  set_build_log "$rel_job_id" "$download_error"
+}
+release_build_line() {
+  printf 'shipped-in: the intentd Release run for %s failed: %s (%s); %s wait on %s, which is not published until %s\n' \
+    "${4:-v0.9.1}" "$1" "${3:-$rel_run_url}" "$sha2" "${4:-v0.9.1}" "${2:-someone re-runs that run}"
+}
+
+# The incident: the newest tag's Release run failed in plan. Runs for other
+# refs (not a vX.Y.Z tag) are ignored.
+reset_stub
+set_failed_release_build
+python3 -c '
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["workflow_runs"].insert(0, dict(data["workflow_runs"][0], id=46519999999, run_number=329,
+                                     head_branch="sitter-v1.4.0", status="in_progress", conclusion=None))
+json.dump(data, open(path, "w"))
+' "$stub_dir/intentd-release-runs.json"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "failed Release run exited $status (expected 5): $stderr"
+[[ -z "$stdout" ]] || fail "failed Release run printed '$stdout'"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(release_build_line 'job "plan" concluded failure')" ]] || fail "failed Release run message: $stderr"
+grep -q "^api repos/intent-hq/intentd/actions/runs/$rel_run_id/jobs?per_page=100 --paginate\$" "$temp_dir/gh.log" || fail "failed Release run did not fetch its jobs"
+! grep -q '^run list' "$temp_dir/gh.log" || fail "failed Release run still probed the Release Alpha run"
+
+# A timed-out job is exit 5 too, without reading logs; so is a run that
+# failed before any job started.
+reset_stub
+set_failed_release_build timed_out
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "timed-out Release job exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(release_build_line 'job "plan" concluded timed_out')" ]] || fail "timed-out Release job message: $stderr"
+! grep -q '/logs' "$temp_dir/gh.log" || fail "timed-out Release job read job logs"
+reset_stub
+set_failed_release_build startup_failure
+echo '{"total_count":0,"jobs":[]}' >"$stub_dir/jobs/$rel_run_id.json"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "startup_failure Release run exited $status (expected 5): $stderr"
+[[ "$stderr" == *$'\n'"$(release_build_line 'the run concluded startup_failure')" ]] || fail "startup_failure Release run message: $stderr"
+
+# No verdict: a re-run in flight or passed, a cancelled run, a newer tag's run
+# superseding the failed one, or a failed tag that does not carry the commit.
+for shape in rerunning rerun-passed cancelled newer-tag not-carried; do
+  reset_stub
+  set_failed_release_build
+  case "$shape" in
+    rerunning) set_intentd_release_runs "$rel_run_id|328|v0.9.1|in_progress" "$rel_prev_run_id|327|v0.9.0" ;;
+    rerun-passed) set_intentd_release_runs "$rel_run_id|328|v0.9.1" "$rel_prev_run_id|327|v0.9.0" ;;
+    cancelled) set_intentd_release_runs "$rel_run_id|328|v0.9.1|completed|cancelled" "$rel_prev_run_id|327|v0.9.0" ;;
+    newer-tag) set_intentd_release_runs "46520000000|329|v0.9.2|queued" "$rel_run_id|328|v0.9.1|completed|failure" ;;
+    not-carried) echo behind >"$intentd_compare/$sha2...v0.9.1" ;;
+  esac
+  run_script intentd "$sha2"
+  [[ "$status" -eq 3 ]] || fail "$shape Release run exited $status (expected 3): $stderr"
+  [[ "$stderr" == "$intentd_not_carried_line" ]] || fail "$shape Release run changed stderr: $stderr"
+  [[ "$shape" == not-carried ]] || ! grep -q "actions/runs/$rel_run_id/jobs" "$temp_dir/gh.log" || fail "$shape Release run fetched the failed run's jobs"
+done
+
+# The same error in the same job on two tags: a re-run will not help, and
+# open fixes that name a failing run or mention cargo-dist are listed.
+reset_stub
+echo behind >"$intentd_compare/$sha2...v0.9.0"
+echo ahead >"$intentd_compare/$sha2...v0.9.2"
+rel_older_run_id=46519000000
+set_intentd_release_runs "$rel_run_id|329|v0.9.2|completed|failure" "46518900000|328|v0.9.1|completed|cancelled" \
+  "$rel_older_run_id|327|v0.9.1|completed|failure" "$rel_prev_run_id|326|v0.9.0"
+set_release_build_jobs "$rel_run_id" "$rel_job_id"
+set_build_log "$rel_job_id" "$manifest_error"
+set_release_build_jobs "$rel_older_run_id" 70000000327
+set_build_log 70000000327 "$manifest_error"
+set_open_prs "3990|fix-dist|2026-11-30T09:00:00Z|fix(release): repair dist-workspace.toml|Breaks cargo-dist plan." \
+  "3991|feat/other|2026-11-30T09:00:00Z|feat: unrelated|Mentions release-plz only." \
+  "3992|release-plz-2026-11-30|2026-11-30T09:00:00Z|chore: release|Fixes run $rel_run_id."
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "repeated Release failure exited $status (expected 5): $stderr"
+expected_release_repeat="$intentd_not_carried_line
+$(release_build_line 'job "plan" concluded failure' 'the failure is fixed' "$rel_run_url" v0.9.2)
+shipped-in: repeated failure: the same error ended the plan job on 2 intentd tags since v0.9.1 (first failing run https://github.com/intent-hq/intentd/actions/runs/$rel_older_run_id): $manifest_error
+shipped-in: a re-run will not help -- the intentd Release workflow (v-release.yml) is broken and needs a fix
+shipped-in: open intentd PRs that may fix it -- wait on or help with them instead of asking for a re-run:
+shipped-in:   #3990 fix(release): repair dist-workspace.toml (https://github.com/intent-hq/intentd/pull/3990)"
+[[ "$stderr" == "$expected_release_repeat" ]] || fail "repeated Release failure message: $stderr"
+! grep -q 'runs/46518900000/jobs\|runs/46500000000/jobs' "$temp_dir/gh.log" || fail "Release repeat probe read a cancelled or successful run's jobs"
+
+# A download error that repeats is still worth a re-run.
+reset_stub
+set_failed_release_build
+set_intentd_release_runs "$rel_run_id|328|v0.9.1|completed|failure" "$rel_older_run_id|327|v0.9.0|completed|failure"
+set_release_build_jobs "$rel_older_run_id" 70000000327
+set_build_log 70000000327 "$download_error"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "repeated Release download error exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(release_build_line 'job "plan" concluded failure')" ]] || fail "repeated Release download error message: $stderr"
+
+# The probe is best-effort: any failure keeps exit 3 and says why.
+release_probe_skip="shipped-in: intentd Release probe skipped: "
+for case in "api repos/intent-hq/intentd/actions/workflows/v-release.yml/runs?event=push&per_page=30|5xx|gh api Release runs on intent-hq/intentd failed: gh: Server Error (HTTP 502)" \
+  "api repos/intent-hq/intentd/actions/runs/$rel_run_id/jobs?per_page=100|1|gh api jobs for Release run $rel_run_id on intent-hq/intentd failed: stub: gh unavailable" \
+  "api repos/intent-hq/intentd/compare/$sha2...v0.9.1|network|gh api compare $sha2...v0.9.1 on intent-hq/intentd failed: error connecting"; do
+  IFS='|' read -r fail_on mode expected <<<"$case"
+  reset_stub
+  set_failed_release_build
+  GH_STUB_FAIL=$mode GH_STUB_FAIL_ON=$fail_on run_script intentd "$sha2"
+  [[ "$status" -eq 3 ]] || fail "Release probe failure on '$fail_on' exited $status (expected 3): $stderr"
+  [[ "$stderr" == "$intentd_not_carried_line"$'\n'"$release_probe_skip$expected"* ]] || fail "Release probe failure on '$fail_on' message: $stderr"
+done
+reset_stub
+set_failed_release_build
+echo 'not json' >"$stub_dir/intentd-release-runs.json"
+run_script intentd "$sha2"
+[[ "$status" -eq 3 ]] || fail "malformed Release runs exited $status (expected 3): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"${release_probe_skip}could not read the Release runs on intent-hq/intentd: "* ]] || fail "malformed Release runs message: $stderr"
 
 # Stall detection: on the exit-3 path the active cloudlands-fe Release Alpha
 # run is probed and a job queued past SHIPPED_IN_STALL_MINUTES turns exit 3

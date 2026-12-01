@@ -1075,14 +1075,18 @@ promotions of deleted prereleases are not preserved by this retention policy.
   `<component> <sha>` pairs (`make shipped-in PAIRS="intentd:<sha> cloudlands-fe:<sha>"`)
   it prints the first tag carrying all of them. It exits 3 while a commit is uncarried,
   4 on a transient GitHub failure, and 5 when a human must act on the workflow run
-  named on stderr: intentd's Release-plz run for main HEAD failed, or the
+  named on stderr: intentd's Release-plz run for main HEAD failed, intentd's
+  Release (cargo-dist, `v-release.yml`) run for the newest tag failed while that
+  tag carries an uncarried commit, or the
   active cloudlands-fe Release Alpha run has a job queued longer than 30 min
   (`SHIPPED_IN_STALL_MINUTES` overrides the threshold; `0` disables the probe).
   A failed Release-plz job asks for a re-run unless the same final log error also
   failed it on an earlier main commit (consecutive failed runs, back to the last
   success; timeouts, cancellations and network errors never count): then stderr says a
   re-run will not help, names the first failing run and lists open intentd PRs that
-  name a failing run, or mention release-plz and were opened since the failures began. It
+  name a failing run, or mention release-plz and were opened since the failures began.
+  A failed Release run follows the same rule across tags (open PRs that mention
+  cargo-dist or the Release workflow are listed instead). It
   exits 6 when every uncarried pair is an intentd commit on main that release-plz's
   "Release-plz no release needed" job confirms changed no package since the tag
   stderr names: it rides the next intentd release (a pending cloudlands-fe pair keeps

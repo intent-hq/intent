@@ -361,9 +361,9 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
   tag carrying every listed commit (for intentd, via the `intentdVersion` pin in that
   tag's `release-manifest.json`); exits 3 while any is uncarried; exits 4 on a transient
   GitHub failure (rate limit, 5xx, network) the next poll retries; exits 5 when a human
-  must act on stderr: re-run a failed intentd Release-plz run (intentd#2726 waited ~6 h on
-  run 40430078531) or a Release Alpha job queued over 30 min (`SHIPPED_IN_STALL_MINUTES`),
-  unless stderr says the failure repeats across main commits — then a re-run will not help,
+  must act on stderr: re-run a failed intentd Release-plz or Release run (intentd#2726 and
+  v0.11.328 each waited ~6 h) or a Release Alpha job queued over 30 min (`SHIPPED_IN_STALL_MINUTES`),
+  unless stderr says the failure repeats across commits or tags — then a re-run will not help,
   so wait on or help with the open intentd PRs it lists (re-run advice on 2026-11-28 led to
   duplicate fixes intentd#3884/#3886); exits 6 when release-plz confirmed the intentd commit
   needs no release — close with a status saying it rides the next one. Never block a turn polling —
