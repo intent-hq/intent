@@ -33,7 +33,8 @@ of the target, and an id that names no visible workspace is denied as for any
 non-sibling. `crossWorkspace.listSiblings` is unchanged.
 
 Agents also get three binding-only `ws.crossWorkspace` methods (no wire method; they
-reuse the Assistant's agent reads and send) that accept lineage relatives only:
+reuse the Assistant's agent reads and send) that accept lineage relatives. The two reads
+also accept the caller's own workspace (it can already read its own agents); `send` does not:
 
 - `listAgents(targetWorkspaceId, { includeCompleted? }?)` → `{ workspaceId, workspaceTitle, agents }`:
   the target's top-level and delegated agents (`{ id, name, status, parentAgentId?, taskNoteId?, lastActivity? }`).
