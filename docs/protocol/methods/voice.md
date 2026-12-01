@@ -5,7 +5,7 @@
 Daemon-owned speech-to-text behind a pluggable provider seam: the client records audio
 (e.g. the desktop push-to-talk flow), ships it base64-encoded, and the daemon calls the
 configured transcription provider — **ElevenLabs Scribe** (`scribe_v2`), **fal.ai**
-(hosted Scribe v2 or Cohere Transcribe), or **OpenAI**
+(model selected by `voice.fal.model`), or **OpenAI**
 (the configured `voice.openai.model`, default `gpt-4o-transcribe`; `whisper-1`
 fallback) — and returns the transcript. Daemon-owned so the provider API keys live in
 the daemon's file-backed secret store and **never reach clients** (the same 🔒 secret
