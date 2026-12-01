@@ -388,7 +388,8 @@ runner_error_pattern='HTTP response: 5[0-9]{2}|got 5[0-9]{2}|status 5[0-9]{2}|sp
 # `error:` line with its "Caused by:" lines. Runner timestamps, ANSI colours
 # and the runner's exit-code line are dropped; command output quoted in an
 # error chain (`cargo package failed: "...\n..."`) is unescaped first, so the
-# cargo error inside counts. Temp paths and commit SHAs are not differences.
+# cargo error inside counts. Temp paths and commit SHAs are not differences,
+# nor, across tags (argv[2] == "tag"), the version each tag builds.
 final_error_py='
 import re, sys
 ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -418,6 +419,8 @@ if n < len(lines) and lines[n].strip() == "Caused by:":
         found.append(line.strip())
 key = re.sub(r"/tmp/[^/\s`\x27\"]+", "/tmp/*", " ".join(found[:5]))
 key = re.sub(r"\b[0-9a-f]{40}\b", "<sha>", key)
+if sys.argv[2:] == ["tag"]:
+    key = re.sub(r"\bv?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?", "<version>", key)
 print("%s\t%s" % (key, " -- ".join(found[:3])[:400]))
 '
 
@@ -431,7 +434,7 @@ job_final_error() {
       return 1
     fi
   fi
-  python3 -c "$final_error_py" "$log_file" 2>"$gh_err" ||
+  python3 -c "$final_error_py" "$log_file" "$2" 2>"$gh_err" ||
     { repeat_skipped "could not read the log of job $1 on $intentd_repo"; return 1; }
 }
 
@@ -442,7 +445,7 @@ job_final_error() {
 repeated_failure() {
   local label=$1 runs_path=$2 unit=$3
   local current key runs id sha conclusion url created jobs other_id other seen_shas logs=1 capped=0
-  current=$(job_final_error "$job_id") || return 1
+  current=$(job_final_error "$job_id" "$unit") || return 1
   [[ -n "$current" ]] || return 1
   IFS=$'\t' read -r key repeat_line <<<"$current"
   # Network, 5xx and runner-level errors (cancellation, timeout, a lost or
@@ -484,7 +487,7 @@ for job in jobs:
 ' "$job" 2>"$gh_err") ||
       { repeat_skipped "could not read the jobs of $label run $id on $intentd_repo"; break; }
     [[ -n "$other_id" ]] || break
-    other=$(job_final_error "$other_id") || break
+    other=$(job_final_error "$other_id" "$unit") || break
     logs=$((logs + 1))
     [[ -n "$other" && "${other%%$'\t'*}" == "$key" ]] || break
     repeat_first_url=$url repeat_first_sha=$sha repeat_ids+="|$id" repeat_since=$created
@@ -679,14 +682,15 @@ for line in sys.stdin:
 # -> exit 5 naming the run and its failed job. 2026-11-30: Release run
 # 46518618831 for v0.11.328 failed in its plan job on a download error and
 # polls answered "not yet" for ~6 h. A run in flight (or being re-run),
-# cancelled or passed, a newer tag's run, or a tag that does not carry the
-# commit -> plain exit 3 (a newer tag's run publishes the commit itself).
+# cancelled or passed, a newer tag's run, a tag that does not carry the
+# commit, or an older tag whose Release run passed and carries it (the fe pin
+# has not caught up yet) -> plain exit 3.
 release_run_skipped() {
   probe_skipped "intentd Release probe" "$@"
 }
 
 release_run_verdict() {
-  local intentd_idx=() i runs_path run run_id run_url run_state run_conclusion run_number run_created head
+  local intentd_idx=() i runs_path run run_id run_url run_state run_conclusion run_number run_created head published
   local verdict detail job job_id what status pending=""
   for i in ${newest_uncarried_idx[@]+"${newest_uncarried_idx[@]}"}; do
     [[ "${components[i]}" != intentd ]] || intentd_idx+=("$i")
@@ -699,14 +703,16 @@ release_run_verdict() {
 import json, re, sys
 tag = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 runs = [run for run in json.load(sys.stdin)["workflow_runs"] if tag.match(run.get("head_branch") or "")]
+passed = [run for run in runs if run["status"] == "completed" and run.get("conclusion") == "success"]
 if runs:
     run = max(runs, key=lambda run: run["run_number"])
+    published = max(passed, key=lambda run: run["run_number"])["head_branch"] if passed else "-"
     print(run["id"], run["html_url"], run["status"], run.get("conclusion") or "none", run["run_number"],
-          run.get("created_at") or "-", run["head_branch"])
+          run.get("created_at") or "-", run["head_branch"], published)
 ' 2>"$gh_err") ||
     { release_run_skipped "could not read the Release runs on $intentd_repo"; return 0; }
   [[ -n "$run" ]] || return 0
-  read -r run_id run_url run_state run_conclusion run_number run_created head <<<"$run"
+  read -r run_id run_url run_state run_conclusion run_number run_created head published <<<"$run"
   [[ "$run_state" == completed ]] || return 0
   case "$run_conclusion" in
     failure | timed_out | startup_failure) ;;
@@ -716,6 +722,11 @@ if runs:
     status=$(gh api "repos/$intentd_repo/compare/${shas[i]}...$head" --jq .status 2>"$gh_err") ||
       { release_run_skipped "gh api compare ${shas[i]}...$head on $intentd_repo failed"; return 0; }
     carries "$status" || continue
+    if [[ "$published" != - ]]; then
+      status=$(gh api "repos/$intentd_repo/compare/${shas[i]}...$published" --jq .status 2>"$gh_err") ||
+        { release_run_skipped "gh api compare ${shas[i]}...$published on $intentd_repo failed"; return 0; }
+      ! carries "$status" || continue
+    fi
     pending+="${pending:+, }${shas[i]}"
   done
   [[ -n "$pending" ]] || return 0

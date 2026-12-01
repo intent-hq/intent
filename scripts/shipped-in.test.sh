@@ -1073,7 +1073,6 @@ set_build_log() {
   printf '2026-11-30T03:00:01.0000000Z Installing dist\n2026-11-30T03:00:02.0000000Z %s\n2026-11-30T03:00:02.0000000Z ##[error]Process completed with exit code 1.\n' "$2" >"$stub_dir/logs/$1"
 }
 download_error='curl: (56) Recv failure: Connection reset by peer'
-manifest_error='error: failed to parse dist-workspace.toml: unknown field `targetz`'
 # $sha2 is newer than the v0.9.0 the fe pins and carried by the v0.9.1 tag,
 # whose Release run failed in plan; v0.9.0's run published it.
 set_failed_release_build() {
@@ -1123,8 +1122,9 @@ run_script intentd "$sha2"
 [[ "$stderr" == *$'\n'"$(release_build_line 'the run concluded startup_failure')" ]] || fail "startup_failure Release run message: $stderr"
 
 # No verdict: a re-run in flight or passed, a cancelled run, a newer tag's run
-# superseding the failed one, or a failed tag that does not carry the commit.
-for shape in rerunning rerun-passed cancelled newer-tag not-carried; do
+# superseding the failed one, a failed tag that does not carry the commit, or
+# an older tag whose Release run published it (the fe pin has not caught up).
+for shape in rerunning rerun-passed cancelled newer-tag not-carried published; do
   reset_stub
   set_failed_release_build
   case "$shape" in
@@ -1133,25 +1133,32 @@ for shape in rerunning rerun-passed cancelled newer-tag not-carried; do
     cancelled) set_intentd_release_runs "$rel_run_id|328|v0.9.1|completed|cancelled" "$rel_prev_run_id|327|v0.9.0" ;;
     newer-tag) set_intentd_release_runs "46520000000|329|v0.9.2|queued" "$rel_run_id|328|v0.9.1|completed|failure" ;;
     not-carried) echo behind >"$intentd_compare/$sha2...v0.9.1" ;;
+    published)
+      set_intentd_release_runs "46520000000|329|v0.9.2|completed|failure" "$rel_run_id|328|v0.9.1" "$rel_prev_run_id|327|v0.9.0"
+      echo ahead >"$intentd_compare/$sha2...v0.9.2" ;;
   esac
   run_script intentd "$sha2"
   [[ "$status" -eq 3 ]] || fail "$shape Release run exited $status (expected 3): $stderr"
   [[ "$stderr" == "$intentd_not_carried_line" ]] || fail "$shape Release run changed stderr: $stderr"
-  [[ "$shape" == not-carried ]] || ! grep -q "actions/runs/$rel_run_id/jobs" "$temp_dir/gh.log" || fail "$shape Release run fetched the failed run's jobs"
+  [[ "$shape" == not-carried ]] || ! grep -qE "actions/runs/($rel_run_id|46520000000)/jobs" "$temp_dir/gh.log" || fail "$shape Release run fetched the failed run's jobs"
 done
 
 # The same error in the same job on two tags: a re-run will not help, and
-# open fixes that name a failing run or mention cargo-dist are listed.
+# open fixes that name a failing run or mention cargo-dist are listed. The
+# error names each run's own version, which is not a difference.
 reset_stub
 echo behind >"$intentd_compare/$sha2...v0.9.0"
 echo ahead >"$intentd_compare/$sha2...v0.9.2"
 rel_older_run_id=46519000000
 set_intentd_release_runs "$rel_run_id|329|v0.9.2|completed|failure" "46518900000|328|v0.9.1|completed|cancelled" \
   "$rel_older_run_id|327|v0.9.1|completed|failure" "$rel_prev_run_id|326|v0.9.0"
+versioned_error() {
+  printf 'error: failed to package intentd-%s for v%s-alpha.1: unknown field `targetz` in dist-workspace.toml\n' "$1" "$1"
+}
 set_release_build_jobs "$rel_run_id" "$rel_job_id"
-set_build_log "$rel_job_id" "$manifest_error"
+set_build_log "$rel_job_id" "$(versioned_error 0.9.2)"
 set_release_build_jobs "$rel_older_run_id" 70000000327
-set_build_log 70000000327 "$manifest_error"
+set_build_log 70000000327 "$(versioned_error 0.9.1)"
 set_open_prs "3990|fix-dist|2026-11-30T09:00:00Z|fix(release): repair dist-workspace.toml|Breaks cargo-dist plan." \
   "3991|feat/other|2026-11-30T09:00:00Z|feat: unrelated|Mentions release-plz only." \
   "3992|release-plz-2026-11-30|2026-11-30T09:00:00Z|chore: release|Fixes run $rel_run_id."
@@ -1159,7 +1166,7 @@ run_script intentd "$sha2"
 [[ "$status" -eq 5 ]] || fail "repeated Release failure exited $status (expected 5): $stderr"
 expected_release_repeat="$intentd_not_carried_line
 $(release_build_line 'job "plan" concluded failure' 'the failure is fixed' "$rel_run_url" v0.9.2)
-shipped-in: repeated failure: the same error ended the plan job on 2 intentd tags since v0.9.1 (first failing run https://github.com/intent-hq/intentd/actions/runs/$rel_older_run_id): $manifest_error
+shipped-in: repeated failure: the same error ended the plan job on 2 intentd tags since v0.9.1 (first failing run https://github.com/intent-hq/intentd/actions/runs/$rel_older_run_id): $(versioned_error 0.9.2)
 shipped-in: a re-run will not help -- the intentd Release workflow (v-release.yml) is broken and needs a fix
 shipped-in: open intentd PRs that may fix it -- wait on or help with them instead of asking for a re-run:
 shipped-in:   #3990 fix(release): repair dist-workspace.toml (https://github.com/intent-hq/intentd/pull/3990)"
