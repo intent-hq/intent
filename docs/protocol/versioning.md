@@ -104,6 +104,19 @@ metadata (capped at 100, oldest evicted), served as `AgentLite`
 merged with the same user's queued messages. No store migration. Daemons without it
 omit the field, and clients fall back to the transcript notice.
 
+Also within 18.1 (additive row field, create option and capability; capability-gated,
+so no version bump): **workspace lineage**
+([§5.1](./methods/workspace.md#workspace-lineage)). `server.capabilities.workspaceLineage: 1`
+gates the presence-detected `Workspace.parentWorkspaceId` row field and the
+`workspace.create { parentWorkspaceId }` option (validated before any side effect;
+`-32602 { code: "parent-workspace-not-found" }`; never written by `workspace.update`).
+`ws.workspace.proposeSibling` cards carry the proposer as `parentWorkspaceId`.
+`ws.crossWorkspace.*` admits a direct parent or child in any repository and adds the
+binding-only `listAgents`, `readConversation` and `send` (lineage relatives only), and
+`ws.workspace.details()` adds `parent` and `children`. Store migration adds
+`workspace.parent_workspace_id`. Older daemons ignore the option and omit the field. No
+method-catalog change.
+
 **Version 18.0 — guided Antigravity setup retirement (breaking).**
 Antigravity now runs the user's `agy` CLI as `agy acp` (agy 1.5.0 or later;
 [intent-hq/intentd#3267](https://github.com/intent-hq/intentd/pull/3267)). The fast-path

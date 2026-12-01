@@ -482,6 +482,14 @@ Require exactly integer `1` for both capabilities. A numeric protocol version,
 method catalog entry or successful unrelated call is insufficient. See the
 [configuration contract](repository-checkout.md#selected-repository-configuration-protocol-138).
 
+#### Workspace lineage capability
+
+*(Additive.)* `server.capabilities.workspaceLineage: 1` announces
+[workspace lineage](workspace.md#workspace-lineage): the `Workspace.parentWorkspaceId`
+row field, the `workspace.create { parentWorkspaceId }` option and the lineage access
+rule of `ws.crossWorkspace.*`. Accept exactly integer `1`. Without it, clients hide
+"start from this workspace" lineage and send no `parentWorkspaceId`.
+
 #### Repository creation capability
 
 *(Additive.)* `server.capabilities.repoCreate: 1` announces
