@@ -1175,11 +1175,13 @@ agents. Otherwise its load is **unknown**.
    so small swings do not reorder close rows, then by slots in use (so rows
    with the same host figures spread agents);
 2. unknown load;
-3. busy, by pressure, then by slots in use;
-4. cloud entries: each agent there gets a new sandbox, so they stay the
-   overflow and the user's cost control.
+3. cloud entries: each agent there gets a new, idle sandbox, so a cloud
+   entry goes before a machine that is already busy;
+4. busy, by pressure, then by slots in use.
 
-A full "This computer" is busy, not skipped: it is still never refused for
+A user who wants cloud machines used only as a last resort keeps the
+`order` strategy with the entries at the bottom. A full "This computer" is
+busy, not skipped: it is still never refused for
 capacity, so it ends the walk when every row before it refuses.
 
 **Shown to models in order.** The agent-facing machine lists (system prompt,
