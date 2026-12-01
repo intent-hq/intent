@@ -13,9 +13,11 @@
 set -euo pipefail
 
 # The caller's environment must not steer the recipe under test (a shell with
-# BASE=HEAD, DRY_RUN=1, RESUME=1, NO_FAIL_FAST=1 or SKIP_CT_FULL=1 exported would change every expected argv).
-unset BASE DRY_RUN RESUME NO_FAIL_FAST SKIP_CT_FULL FE_DIR MAKEFLAGS MFLAGS
-unset TRANSFER_SELECTION_FIXTURE_ROOT
+# BASE=HEAD, DRY_RUN=1, RESUME=1, NO_FAIL_FAST=1 or SKIP_CT_FULL=1 exported would change every expected argv),
+# so the suite reruns itself with only the shared allow-list.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/make-fixture-env.sh"
+make_fixture_env_reexec -- "${BASH_SOURCE[0]}" "$@"
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 temp_dir=$(cd "$(mktemp -d)" && pwd -P)

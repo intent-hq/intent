@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+# A caller's DEV_PORT or other Makefile setting must not steer the cases below.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/make-fixture-env.sh"
+make_fixture_env_reexec --forward DEV_PORTS_TEST_READY_TIMEOUT -- "${BASH_SOURCE[0]}" "$@"
+
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 script="$repo_root/scripts/dev-ports.sh"
 temp_dir=$(mktemp -d)

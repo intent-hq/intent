@@ -4,10 +4,14 @@ from pathlib import Path
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from make_fixture_env import fixture_env  # noqa: E402
+
 INSTALLER = ROOT / 'scripts/install-ci-bash3.sh'
 ACTION = ROOT / '.github/actions/setup-bash3/action.yml'
 SETUP_ACTION = './.github/actions/setup-bash3'
@@ -425,9 +429,7 @@ class CachedBash3(unittest.TestCase):
                 stub.chmod(0o755)
             elif subprocess.run(['/bin/bash', '-c', '[ "${BASH_VERSINFO[0]}" -eq 3 ]']).returncode == 0:
                 self.skipTest('stock /bin/bash is Bash 3; the target builds nothing here')
-            env = {k: v for k, v in os.environ.items()
-                   if k not in {'MAKEFLAGS', 'MFLAGS', 'MAKELEVEL'}}
-            env.update(BASH3_CACHE_DIR=str(cache), GITHUB_ENV=str(root / 'github-env'))
+            env = fixture_env(BASH3_CACHE_DIR=str(cache), GITHUB_ENV=str(root / 'github-env'))
             result = subprocess.run(['make', '--no-print-directory', '-f', str(ROOT / 'Makefile'), 'bash3'],
                                     cwd=root, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

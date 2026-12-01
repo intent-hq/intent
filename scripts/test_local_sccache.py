@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Local make build opts into the configured compiler cache without changing wrappers."""
 from pathlib import Path
-import os
 import subprocess
+import sys
 import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from make_fixture_env import fixture_env  # noqa: E402
 
 class LocalCache(unittest.TestCase):
     def run_build(self, configured=False, binary=True, wrapper=None, disabled=False):
@@ -18,8 +20,7 @@ class LocalCache(unittest.TestCase):
                 **({'sccache': '#!/bin/sh\nexit 0\n'} if binary else {}),
             }.items():
                 p=root/name;p.write_text(script);p.chmod(0o755)
-            env={k:v for k,v in os.environ.items() if not k.startswith(('SCCACHE_', 'RUSTC_WRAPPER', 'INTENT_SCCACHE_'))}
-            env['PATH']=temp
+            env=fixture_env(PATH=temp)
             if configured:env.update(SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com',SCCACHE_WEBDAV_TOKEN='fixture-secret')
             if wrapper is not None:env['RUSTC_WRAPPER']=wrapper
             if disabled:env['INTENT_SCCACHE_DISABLED']='1'

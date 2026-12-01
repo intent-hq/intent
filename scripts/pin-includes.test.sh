@@ -2,6 +2,12 @@
 
 set -euo pipefail
 
+# The make pin-includes cases below must not see the caller's settings.
+# shellcheck source=scripts/make-fixture-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/make-fixture-env.sh"
+make_fixture_env_reexec --forward REQUIRE_BASH3 --forward BASH3_BIN --forward BASH3_CACHE_DIR \
+  --forward XDG_CACHE_HOME --forward PIN_INCLUDES_TEST_BASH -- "${BASH_SOURCE[0]}" "$@"
+
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 script="$repo_root/scripts/pin-includes.sh"
 # The interpreter that runs the script under test defaults to the one running

@@ -20,31 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import rust_test_policy_manifest  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
+from make_fixture_env import fixture_env  # noqa: E402
 
 COMPONENT = ROOT / "packages/intentd"
 POLICY = "INTENTD_ASSERT_BOUND_CALLER"
 TIMEOUT = "INTENTD_TEST_TIMEOUT_MULTIPLIER"
-
-# Caller settings the launchers read; the tests set the ones they exercise.
-CALLER_PREFIXES = ("CARGO_", "RUST", "NEXTEST_", "INTENTD_")
-CALLER_NAMES = frozenset({
-    "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "COMPACT", "BASE", "DRY_RUN",
-    "GATE_CACHE_DIR", "RESUME", "GATE_FORCE", "NO_FAIL_FAST", "PYTHONPATH",
-    "TRANSFER_SELECTION_FIXTURE_ROOT", "NODE_OPTIONS"})
-# CI runner settings. These tests model a local run, and a launcher that acts
-# on them (intentd's ci-killed-rustc-retry.sh merges the child's stderr into
-# stdout when GITHUB_ACTIONS=true) passed locally and on the intentd PR but
-# failed only in the monorepo merge queue (queue run 41397707323, fixed by
-# intent#8303). Stripping the whole family makes every host see the same run.
-CI_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_")
-CI_NAMES = frozenset({"CI", "BUILDKITE", "GITLAB_CI", "TF_BUILD"})
-
-
-def launcher_env(environ):
-    """The inherited part of every launcher child's environment."""
-    return {k: v for k, v in environ.items()
-            if not k.startswith(CALLER_PREFIXES + CI_PREFIXES)
-            and k not in CALLER_NAMES and k not in CI_NAMES}
 
 
 @skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for real launcher integration")
@@ -61,7 +41,10 @@ class RustTestPolicyTests(unittest.TestCase):
         self.fixture = Path(temporary.name) / "callback fixture"
         self.fixture.mkdir()
         (self.fixture / "valid").touch()
-        self.env = launcher_env(os.environ)
+        # These tests model a local run: no caller or CI runner setting reaches
+        # the launchers (intent#8303 failed only in the merge queue, where
+        # GITHUB_ACTIONS=true changed a launcher's stderr handling).
+        self.env = fixture_env()
         self.env.update(PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                         HOME=temporary.name, POLICY_LOG=str(self.log),
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -652,17 +635,6 @@ class RunnerEnvironmentTests(unittest.TestCase):
                 self.assertNotIn("child diagnostic", result.stdout)
                 self.assert_policy(calls, inherited="0")
         self.assertEqual(self.summary.read_text(), "")
-
-
-class LauncherEnvTests(unittest.TestCase):
-    def test_caller_and_ci_runner_settings_are_not_inherited(self):
-        environ = {"PATH": "/bin", "HOME": "/home/x", "LANG": "C.UTF-8",
-                   "CARGO_HOME": "/c", "RUSTFLAGS": "-x", "NEXTEST_PROFILE": "ci",
-                   "INTENTD_ASSERT_BOUND_CALLER": "0", "MAKEFLAGS": "-j", "NODE_OPTIONS": "-r x",
-                   "GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": "/s", "GITHUB_OUTPUT": "/o",
-                   "RUNNER_TEMP": "/t", "ACTIONS_RUNTIME_TOKEN": "t", "CI": "true",
-                   "BUILDKITE": "true", "GITLAB_CI": "true", "TF_BUILD": "True"}
-        self.assertEqual(launcher_env(environ), {"PATH": "/bin", "HOME": "/home/x", "LANG": "C.UTF-8"})
 
 
 class ManifestTests(unittest.TestCase):

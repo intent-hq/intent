@@ -5,15 +5,17 @@ anchors, spaces, parens, apostrophes) through the caller-policy wrapper, with
 the same knobs as `make test`, and refuse a missing E before anything runs.
 """
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 
 # Records every runner invocation (fixture preflights included) as JSON lines.
 RUNNER_STUB = """import json, os, sys
@@ -73,16 +75,11 @@ class TestSelectTargetTests(unittest.TestCase):
         self.scratch_log = Path(temporary.name) / "scratch.jsonl"
 
     def run_make(self, *arguments, env=None):
-        environment = {k: v for k, v in os.environ.items()
-                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "E", "RESUME", "GATE_FORCE",
-                                    "NO_FAIL_FAST", "FEATURES", "HERMETIC", "COMPACT", "BUILD_JOBS",
-                                    "TEST_THREADS", "GATE_CACHE_DIR", "BASE", "HINT_STUB_EXIT", "PG", "INTENTD_DIR",
-                                    "INTENTD_TREE_CHECKED"}}
         # HERMETIC defaults from the host (Linux + working bwrap); pin the
         # unwrapped mode so the runner argv is the same on every host.
-        environment.update(HERMETIC="0", TEST_SELECT_LOG=str(self.log), HINT_LOG=str(self.hint_log), TEST_SELECT_CARGO_LOG=str(self.cargo_log),
-                           SCRATCH_PG_LOG=str(self.scratch_log),
-                           **(env or {}))
+        environment = fixture_env(HERMETIC="0", TEST_SELECT_LOG=str(self.log), HINT_LOG=str(self.hint_log),
+                                  TEST_SELECT_CARGO_LOG=str(self.cargo_log), SCRATCH_PG_LOG=str(self.scratch_log),
+                                  **(env or {}))
         result = subprocess.run(
             ["make", "--no-print-directory", "test-select", *arguments,
              f"CARGO_BIN_DIR={self.bin}", "RUSTUP_CARGO="],

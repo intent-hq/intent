@@ -14,6 +14,8 @@ from unittest import mock
 from scripts import resumable_nextest as gate
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 
 
 class VendoredTomlTests(unittest.TestCase):
@@ -325,11 +327,7 @@ with open(os.environ["COMPACT_TEST_LOG"], "a") as log:
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 ''')
         cargo.chmod(0o755)
-        self.env = {key: value for key, value in os.environ.items() if key not in {
-            "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "COMPACT", "CARGO_INCREMENTAL",
-            "CARGO_HOME", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "INTENTD_DIR", "INTENTD_TREE_CHECKED",
-        }}
-        self.env.update(HOME=str(self.root), COMPACT_TEST_LOG=str(self.log))
+        self.env = fixture_env(HOME=str(self.root), COMPACT_TEST_LOG=str(self.log))
         # Contract/formatting tools are unrelated to this fixture; retain the
         # real check prerequisites and real clippy/lint-sources recipes.
         self.skips = ["-o", "check-makefile-targets", "-o", "check-protocol-field-parity",

@@ -9,11 +9,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from make_fixture_env import fixture_env  # noqa: E402
 
 COREPACK_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$@" >"$SANDBOX_SHOT_LOG"
@@ -44,12 +47,8 @@ class SandboxShotTargetTests(unittest.TestCase):
         self.log = Path(temporary.name) / "corepack.log"
 
     def run_make(self, *arguments, env=None):
-        environment = {k: v for k, v in os.environ.items()
-                       if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL",
-                                    "PREVIEW", "STATE", "THEME", "WIDTH", "OUT"}}
-        environment["PATH"] = f"{self.bin}{os.pathsep}{environment['PATH']}"
-        environment["SANDBOX_SHOT_LOG"] = str(self.log)
-        environment.update(env or {})
+        environment = fixture_env(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                                  SANDBOX_SHOT_LOG=str(self.log), **(env or {}))
         return subprocess.run(["make", "--no-print-directory", "-C", str(self.root),
                                "sandbox-shot", *arguments],
                               env=environment, capture_output=True, text=True, timeout=60)
