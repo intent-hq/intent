@@ -2743,6 +2743,7 @@ the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
 | `AgentLite` | `permissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |
 | `AgentLite` | `effectivePermissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |
 | `AgentLite` | `cloudStart` | [Placement on E2B](./methods/nodes.md#placement-on-e2b) | Pending cloudlands-fe E2B cloud machines PR (Start On, machine badges) |
+| `Workspace` | `workDone` | [Work done](./methods/workspace.md#work-done) | Pending cloudlands-fe Review changes without tasks PR |
 | `Workspace` | `home` | [Workspace homes](./methods/nodes.md#workspace-homes) | Pending cloudlands-fe homes PR (home on the workspace card and the detached banner); emitted only on an orchestrator serving homes |
 | `AgentLite` | `nodeName` | [Placed agent projection](./methods/nodes.md#placement-and-creation) | Pending: the complete node contract that advertises `agentNodes`; agents placed on [remote machines](./methods/nodes.md#placement-subset) carry it on detail reads, but the app does not read it yet |
 | `AgentLite` | `goal` | [Conversation goal](./methods/agents.md#conversation-goal) | [cloudlands-fe#4947](https://github.com/intent-hq/cloudlands-fe/pull/4947) |
