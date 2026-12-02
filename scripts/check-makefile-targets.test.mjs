@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { cleanNodeEnv } from './test-env.mjs';
+import { cleanNodeEnv, makeFixtureEnv } from './test-env.mjs';
 import {
   CheckError,
   HINT,
@@ -510,13 +510,7 @@ test('parses CLI arguments', () => {
   assert.throws(() => parseArguments(['--gitlink']), CheckError);
 });
 
-function fixtureEnv() {
-  const env = cleanNodeEnv();
-  for (const key of Object.keys(env)) {
-    if (key.startsWith('GIT_') || ['MAKEFLAGS', 'MAKEFILES', 'MFLAGS', 'MAKELEVEL', 'CHECK_MAKEFILE_TARGETS_GITLINK'].includes(key)) delete env[key];
-  }
-  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TEMPLATE_DIR: '' };
-}
+const GIT_ISOLATION = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_TEMPLATE_DIR: '' };
 
 // Builds a throwaway "monorepo" whose packages/intentd gitlink points at a
 // nested throwaway intentd repo containing crates/foo and crates/bar.
@@ -528,7 +522,7 @@ function makeFixture(t) {
       cwd,
       encoding: 'utf8',
       env: {
-        ...fixtureEnv(),
+        ...makeFixtureEnv(GIT_ISOLATION),
         GIT_AUTHOR_NAME: 'test',
         GIT_AUTHOR_EMAIL: 'test@example.invalid',
         GIT_COMMITTER_NAME: 'test',
@@ -587,7 +581,7 @@ function makeRecipeFixture(t, { defaultCheckout = 'empty' } = {}) {
   const run = (...variables) => spawnSync('make', [
     '--no-print-directory', '-f', MAKEFILE, 'check-makefile-targets',
     `INTENTD_DIR=${intentd}`, ...variables,
-  ], { cwd: root, encoding: 'utf8', env: fixtureEnv() });
+  ], { cwd: root, encoding: 'utf8', env: makeFixtureEnv(GIT_ISOLATION) });
   return { ...fixture, intentd, head, references, run };
 }
 
