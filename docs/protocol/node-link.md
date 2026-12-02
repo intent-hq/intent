@@ -4774,9 +4774,13 @@ dropped.
   link (at most 45 s without heartbeats), every script of that binding, so a
   backend that cannot reach the machine sends nothing and waits for nothing.
   Revocation (`401` or a `1008` close) ends the link the same way. The machine
-  also stops an agent's scripts before it removes the agent's worktree,
-  including on the agent's own `stop`. In every case no script process stays on
-  the machine.
+  also stops an agent's scripts before it removes the agent's worktree (its
+  final `stop`). In every case no script process stays on the machine once its
+  agent is gone. A plain `stop` (the backend's idle reap or an eviction) stops
+  only the agent's provider: its script runs keep going and still send
+  `scriptExited`, which wakes the agent as a local run's exit does
+  (intent-hq/intent#10384). Machines before this change also stopped the
+  scripts on a plain `stop`.
 - **Mixed versions.** The machine routes `workspace_api` frames with its own
   table ([workspace API on the machine](#workspace-api-on-the-machine)), so a
   remote agent's `ws.script.*` calls reach the backend only from a machine that
