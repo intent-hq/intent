@@ -121,6 +121,16 @@ adds the `setupRetry` / `setupRetryReply` frames
 `{ min: 7, max: 22 }`. Older daemons answer `-32601`. No store migration; the
 router surface gains one method. The documented surface is **511 / 456 / 55**.
 
+Also within 18.1 (node link only, no router change): **home agents push to
+GitHub**. **nodeProtocol 23** lets a top-level agent in a workspace home's
+checkout carry `launch.forge`: the home checkout goes to `intent/home/<homeId>`,
+which tracks the workspace branch, and the agent gets the credential helper
+([link contract](./node-link.md#forge-in-a-home-nodeprotocol-23)). The optional
+`launch.forgeModules` gives a top-level agent's GitHub submodules their `origin`
+([link contract](./node-link.md#submodule-origins-of-a-top-level-agent)); daemons
+offer `{ min: 7, max: 23 }`. On an older link a home agent fetches through the
+backend as before. No store migration and no router change.
+
 Also within 18.1 (additive row field, no capability change): **conversation goal
 attribution** ([§5.5](./methods/agents.md#conversation-goal-attribution)). The
 presence-detected `goalSetBy: { principalId, displayName, login }` rides `AgentLite`,
