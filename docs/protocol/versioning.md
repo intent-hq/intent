@@ -2773,6 +2773,7 @@ the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
 | `AgentLite` | `setup` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
 | `Workspace` | `backgroundTasksRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home background-task Running PR |
 | `Workspace` | `autoArchiveDisabled` | [Auto-archive opt-out](./methods/workspace.md#auto-archive-opt-out) | Pending [cloudlands-fe#3863](https://github.com/intent-hq/cloudlands-fe/pull/3863) (Home Disable auto-archive toggle) |
+| `Workspace` | `parentWorkspaceId` | [Workspace lineage](./methods/workspace.md#workspace-lineage) | Pending cloudlands-fe workspace lineage PR (New workspace from this, Related section) |
 | `Workspace` | `plainFolder` | [Plain-folder workspaces](./methods/workspace.md#plain-folder-workspaces) | Pending cloudlands-fe plain-folder workspaces PR (Labs git toggle and hidden git UI) |
 | `AgentLite` | `pinned` | [Agent sidebar pins](./methods/agents.md) | Pending cloudlands-fe sidebar pin PR (Pin to top in the agent row menu) |
 | `AgentLite` | `permissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |
