@@ -143,6 +143,13 @@ shows an offline host, and × sends `browser.closeTab { force: true }`. With
 `closeTab` and `navigate` requests like a real host, printing each one; stop it to take
 the host offline. `SEED_JSON=1` adds `mirror: {tabId, hostClientId, ownerAgentId?}`.
 
+Both modes change where agent browser calls go. While held, "Other Mac" advertises
+`browserExec` and the web renderer does not, so every agent `ws.browser.exec` on the stack
+daemon goes to the mirror host and fails with "cannot run <action>". With `MIRROR=agent`,
+agent browser calls in the seed workspace go to the claimed tab's host, so while that host
+is offline they fail with `browser client "Other Mac" (cli-other-mac) … is not connected`
+until the tab is closed.
+
 If a note or Browser panel shows "Content type not yet implemented", the page loaded two
 copies of the tab registry: something rewrote the generated Paraglide files after Vite
 started. `dev:web` now generates them before Vite starts; on an older frontend branch,

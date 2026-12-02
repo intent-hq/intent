@@ -212,3 +212,19 @@ test('serveMirrorHost: navigate re-reports the tab; unsupported actions fail wit
   assert.equal(reply.results[0].success, false);
   assert.match(reply.results[0].error, /screenshot/);
 });
+
+test('connectHost: a reverse request before the host handler is installed gets an error reply', async (t) => {
+  const daemon = await startDaemon(defaultAnswer);
+  t.after(() => daemon.close());
+  const conn = await connectHost(daemon.socketPath);
+  t.after(() => conn.close());
+  await conn.call('client.hello', { clientId: MIRROR_CLIENT_ID });
+
+  daemon.send({ jsonrpc: '2.0', id: 'rev-9', method: 'browser.exec', params: { actions: [{ action: 'openTab' }] } });
+  const frames = daemon.connections[0].frames;
+  await daemon.waitFor(() => frames.some((f) => f.id === 'rev-9'));
+
+  const reply = frames.find((f) => f.id === 'rev-9');
+  assert.equal(reply.error.code, -32601);
+  assert.equal(reply.result, undefined);
+});

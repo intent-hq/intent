@@ -151,9 +151,12 @@ export function connectHost(socketPath, timeoutMs = 30_000) {
     const sock = net.connect(socketPath);
     const pending = new Map();
     let nextId = 1;
-    let onRequest = () => {};
     let buf = '';
     const send = (frame) => sock.write(JSON.stringify(frame) + '\n');
+    // Until a host handler is installed, a reverse request still gets an answer
+    // instead of waiting out the daemon's reverse-request timeout.
+    let onRequest = (frame) =>
+      send({ jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: `${frame.method} is not served yet` } });
     const closed = new Promise((done) => sock.on('close', done));
     const conn = {
       closed,
@@ -173,7 +176,7 @@ export function connectHost(socketPath, timeoutMs = 30_000) {
       onRequest(handler) {
         onRequest = handler;
       },
-      close: () => sock.end(),
+      close: () => sock.destroy(),
     };
     sock.on('connect', () => resolve(conn));
     sock.on('error', (err) => reject(new Error(`intentd socket ${socketPath}: ${err.code || err.message}`)));
@@ -223,7 +226,10 @@ export async function seedMirror({ conn, workspaceId, kind, hold = false }) {
     ...(hold ? { capabilities: { browserExec: true } } : {}),
   });
   if (hello?.clientId !== MIRROR_CLIENT_ID) {
-    throw new Error(`client.hello assigned ${hello?.clientId} instead of ${MIRROR_CLIENT_ID}`);
+    // A non-administrator connection gets a principal-prefixed id (client.hello §5.17).
+    throw new Error(
+      `client.hello assigned ${hello?.clientId} instead of ${MIRROR_CLIENT_ID}; seed through the stack daemon's own socket`,
+    );
   }
   await conn.call('browser.syncTabs', { tabs: [] });
   const { tab } = await conn.call('browser.upsertTab', { workspaceId, tab: mirrorTabInput(kind) });
@@ -248,7 +254,11 @@ export function serveMirrorHost({ conn, workspaceId, tabs, log }) {
       open.set(tabId, tab);
       return { action: name, success: true, result: { url: action.url } };
     }
-    return { action: name, success: false, error: `${name} is not supported by the sandbox mirror host` };
+    return {
+      action: name,
+      success: false,
+      error: `the sandbox mirror host (MIRROR_HOLD) cannot run ${name}; stop it to restore browser routing`,
+    };
   }
   conn.onRequest(async (frame) => {
     if (frame.method !== 'browser.exec') {
