@@ -74,6 +74,14 @@ it is present. Missing, malformed or unknown values keep today's behavior: `/goa
 sent as plain text and no goal UI is shown. It is support discovery, not caller
 authority.
 
+**Agent steer.** Exact integer `server.capabilities.agentSteer: 1`, also returned by
+`system.capabilities`, advertises the
+[steering contract](./agents.md#steering-a-running-turn): the `steerable` session
+field, `priority: "steer"` on `agent.sendMessage` and `agent.sendToTask`, and
+`agent.sendQueuedMessageNow { mode: "steer" }`. Clients show Steer actions only when it
+is present and the agent's `steerable` is `true`. Missing, malformed or unknown values
+show no Steer action.
+
 **Direct agent retirement (10.10).** `server.capabilities.agentRetire: 1` advertises
 support for [§5.5 `agent.retire`](./agents.md#direct-user-retirement), including stopping
 a running target and cancelling its wake sources. Clients enable the retirement action
