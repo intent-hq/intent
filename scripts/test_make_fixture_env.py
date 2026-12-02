@@ -1,4 +1,4 @@
-"""The shared make fixture environment: both forms, the settings scan, and adoption.
+"""The shared make fixture environment: all three forms, the settings scan, and adoption.
 
 `python3 scripts/make_fixture_env.py --junk-run` (ci.yml shell-tests) is the
 end-to-end proof that every user ignores the caller's Makefile settings.
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import make_fixture_env as mfe  # noqa: E402
 
 SHELL_HELPER = ROOT / "scripts/make-fixture-env.sh"
+NODE_HELPER = ROOT / "scripts/test-env.mjs"
 PRINT_ENV = [sys.executable, "-S", "-c", "import json, os, sys; print(json.dumps([dict(os.environ), sys.argv[1:]]))"]
 CALLER = {
     "PATH": os.environ["PATH"], "HOME": "/home/dev", "TMPDIR": "/tmp/dev", "LANG": "C.UTF-8",
@@ -93,6 +95,42 @@ exec {' '.join(json.dumps(part) for part in PRINT_ENV)} "$@"
             self.assertEqual(starts.read_text(), "start\nstart\n")
 
 
+NODE_PROBE = """
+const { MAKE_FIXTURE_ENV_ALLOWED, MAKE_FIXTURE_ENV_ALLOWED_PREFIXES, makeFixtureEnv } = await import(process.argv[1]);
+const [base, overrides, forward] = JSON.parse(process.argv[2]);
+console.log(JSON.stringify([MAKE_FIXTURE_ENV_ALLOWED, MAKE_FIXTURE_ENV_ALLOWED_PREFIXES,
+  makeFixtureEnv(overrides, { forward, base }), makeFixtureEnv()]));
+"""
+DD_OPT_OUTS = {"DD_TRACE_ENABLED": "false", "DD_TRACE_STARTUP_LOGS": "false"}
+# node itself would load CALLER's NODE_OPTIONS preload; fixture_env drops it either way.
+NODE_CALLER = {k: v for k, v in CALLER.items() if k != "NODE_OPTIONS"}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class NodeHelperTests(unittest.TestCase):
+    def probe(self, base, overrides, forward):
+        result = subprocess.run(["node", "--input-type=module", "-e", NODE_PROBE, NODE_HELPER.as_uri(),
+                                 json.dumps([base, overrides, forward])],
+                                env=NODE_CALLER, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_lists_match_the_python_allow_list(self):
+        names, prefixes, _, _ = self.probe({}, {}, [])
+        self.assertEqual(sorted(names), sorted(mfe.ALLOWED))
+        self.assertEqual(tuple(prefixes), mfe.ALLOWED_PREFIXES)
+
+    def test_forwards_and_overrides_like_fixture_env(self):
+        _, _, env, _ = self.probe(CALLER, {"HOME": "/fixture", "INTENTD_DIR": "packages/intentd"},
+                                  ["SUITE_KNOB", "UNSET_KNOB"])
+        self.assertEqual(env, {**mfe.fixture_env("SUITE_KNOB", base=CALLER, HOME="/fixture",
+                                                 INTENTD_DIR="packages/intentd"), **DD_OPT_OUTS})
+
+    def test_defaults_to_the_process_environment(self):
+        _, _, _, env = self.probe({}, {}, [])
+        self.assertEqual(env, {**mfe.fixture_env(base=CALLER), **DD_OPT_OUTS})
+
+
 class MakefileSettingsTests(unittest.TestCase):
     def test_reads_every_form_make_takes_from_the_environment(self):
         text = """
@@ -119,11 +157,12 @@ recipe:
 
 
 # A suite runs make on the monorepo Makefile when a Python test starts a `make`
-# argv, or a shell suite copies, changes into or `make -C`s the repo root.
-# Node suites (*.test.mjs) are not scanned yet; see make_fixture_env.py.
+# argv, a shell suite copies, changes into or `make -C`s the repo root, or a
+# Node suite spawns `make`.
 PYTHON_MAKE = re.compile(r"""\[\s*['"](?:/usr/bin/)?make['"]""")
 SHELL_MAKE = re.compile(r'\$\{?(?:repo_root|ROOT)\}?/Makefile\b|-C "\$\{?(?:repo_root|ROOT)\}?"'
                         r'|cd "\$\{?(?:repo_root|ROOT)\}?" && "?\$?\{?make')
+NODE_MAKE = re.compile(r"""\(\s*['"`](?:/usr/bin/)?make(?:['"`]|\s)""")
 
 
 class AdoptionTests(unittest.TestCase):
@@ -131,14 +170,15 @@ class AdoptionTests(unittest.TestCase):
         scripts = ROOT / "scripts"
         runs_make = [path for path in sorted(scripts.glob("test_*.py")) if PYTHON_MAKE.search(path.read_text())]
         runs_make += [path for path in sorted(scripts.glob("*.test.sh")) if SHELL_MAKE.search(path.read_text())]
+        runs_make += [path for path in sorted(scripts.glob("*.test.mjs")) if NODE_MAKE.search(path.read_text())]
         self.assertGreater(len(runs_make), 10)
         users = {path for _, path in mfe.users()}
         self.assertEqual([path.name for path in runs_make if path not in users], [],
-                         "build the make environment with scripts/make_fixture_env.py or make-fixture-env.sh")
+                         "build the make environment with scripts/make_fixture_env.py, make-fixture-env.sh or makeFixtureEnv in test-env.mjs")
 
-    def test_users_finds_both_forms(self):
+    def test_users_finds_every_form(self):
         kinds = {kind for kind, _ in mfe.users()}
-        self.assertEqual(kinds, {"python", "shell"})
+        self.assertEqual(kinds, {"python", "shell", "node"})
 
 
 if __name__ == "__main__":

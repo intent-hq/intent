@@ -649,7 +649,7 @@ class EventPolicy(unittest.TestCase):
             self.assertEqual(run('merge_group'), 'selected=true\n')
             for path in ('scripts/nextest_stress.py', 'scripts/test_host_load.py', 'scripts/with-test-policy.sh',
                          'scripts/fixtures/a.json', 'scripts/_vendor/tomli/LICENSE',
-                         'scripts/_vendor/tomli.provenance.json', 'scripts/check-transfer-selection-contract.mjs',
+                         'scripts/_vendor/tomli.provenance.json', 'scripts/check-transfer-selection-contract.mjs', 'scripts/test-env.mjs',
                          'docs/protocol/fixtures/transfer-selection/contract.json', 'Makefile',
                          '.github/workflows/ci.yml'):
                 pr_merge(path, 'changed ' + path + '\n')
