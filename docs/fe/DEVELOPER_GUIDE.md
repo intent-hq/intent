@@ -75,8 +75,9 @@ own user specialists folder (`$DEV_DATA_DIR/specialists`, recorded as
 `userSpecialistsDir`), so specialist Settings edits and resets never touch
 `~/.intent/specialists`. A daemon binary without `INTENTD_USER_SPECIALISTS_DIR` support
 gets a startup warning and a `null` `userSpecialistsDir` instead. The first tunneled
-hydration of a fresh, pre-warmed app takes roughly one to three minutes depending on host
-load. Follow the root health wait and keep waiting if the splash remains.
+hydration of a fresh app takes one to three minutes on a slow link (see the cold-load budget
+under Remote Sandbox Internals). Follow the root health wait and keep waiting if the splash
+remains.
 
 To test chat or agent UI without signing in to a real provider, start the stack with
 `MOCK_AGENT=1 make dev-sandbox-stack`. The daemon then runs the scripted e2e agent
@@ -267,6 +268,21 @@ module graph: the root layout, app page, and named-preview page. This endpoint i
 only by the dev-server plugin, not production builds. The sandbox prints its single ready
 line and writes state only after this gate succeeds; older frontend branches fall back to
 socket and HTTP readiness probes.
+
+A healthy server does not mean a fast first paint. The embedded browser reaches the web dev
+server through the client tunnel, where every unbundled module costs a round trip and only
+six requests run at once. The web dev server therefore pre-bundles `monaco-editor`, moves
+each module's inline source map behind `/__intent_dev_sourcemap` (DevTools fetches it only
+while open), and gzips whole text responses
+(`packages/cloudlands-fe/scripts/vite-plugin-dev-transfer.mjs`). A cold load is still about
+3,300 requests. From `packages/cloudlands-fe`, `pnpm sandbox:load --url http://127.0.0.1:<DEV_PORT>/`
+replays a cold load in headless Chromium over an emulated 200 ms, 20 Mbit/s link with the
+cache off. It fails when the app has not left the splash within 180 s, or on any 5xx or
+page error, and writes `.demo-artifacts/sandbox/load.json` (`--latency`, `--mbps`,
+`--budget`, `--out`). A `performance.getEntriesByType('resource')` count that stops at 250
+is the browser's default buffer size, not a stalled load. A hidden agent tab paints no
+frames, so CSS transitions do not run there; the splash is removed by a timer after its
+fade starts, so `#splash` disappearing is a reliable mount signal.
 
 `STATUS_JSON=1 make status` consumes these files and health responses into
 `{setup, host, ports, sandboxes, repos, docs}`. `setup` is `{running, markers}`: `running`
