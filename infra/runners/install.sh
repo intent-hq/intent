@@ -6,13 +6,21 @@
 # sets, memory), draining and disabling any others.
 #
 # Usage (as root, from a checkout of this repo):
-#   infra/runners/install.sh [--no-build] [--config FILE] [--skip-lockdown-check]
+#   infra/runners/install.sh [--no-build] [--config FILE] [--replace-config] [--skip-lockdown-check]
 #   infra/runners/install.sh --retire
 #
 #   --no-build     Skip the image build (config-only change).
 #   --config FILE  Seed /etc/github-runners/runners.env from FILE instead of
 #                  runners.env (the intent-cache layout), e.g. a file under
-#                  hosts/. Like the default, used only if none exists yet.
+#                  hosts/. Like the default, used only if none exists yet:
+#                  an existing file that differs is kept, with a warning and
+#                  the diff.
+#   --replace-config
+#                  Replace an existing /etc/github-runners/runners.env that
+#                  differs from the seed file (runners.env or --config FILE).
+#                  The seed must pass supervisor.sh --plan and --host-check
+#                  first; the old file is kept as runners.env.bak-<UTC time>.
+#                  See "Add or remove slots" in docs/GITHUB_RUNNERS.md.
 #   --retire       Take this host out of the fleet: disable and drain every
 #                  slot, wait until none is running, then delete the
 #                  credential and the GitHub App key it names, and print the
@@ -63,11 +71,12 @@ retire_poll="${RETIRE_POLL_SECONDS:-15}"
 build=1
 retire=0
 lockdown_check=1
+replace_config=0
 seed_config="$here/runners.env"
 
 log() { echo "install: $*"; }
 die() { echo "install: error: $*" >&2; exit 1; }
-usage() { echo "usage: $0 [--no-build] [--config FILE] [--skip-lockdown-check] | --retire" >&2; exit 2; }
+usage() { echo "usage: $0 [--no-build] [--config FILE] [--replace-config] [--skip-lockdown-check] | --retire" >&2; exit 2; }
 
 parse_args() {
   if [ "${1:-}" = --retire ]; then
@@ -79,6 +88,7 @@ parse_args() {
     case "$1" in
       --no-build) build=0 ;;
       --skip-lockdown-check) lockdown_check=0 ;;
+      --replace-config) replace_config=1 ;;
       --config)
         [ "$#" -ge 2 ] || usage
         [ -f "$2" ] || die "--config: no such file $2"
@@ -266,13 +276,35 @@ install_files() {
   if [ ! -f "$etc_dir/runners.env" ]; then
     install -m 0644 "$seed_config" "$etc_dir/runners.env"
   elif ! cmp -s "$seed_config" "$etc_dir/runners.env"; then
-    log "keeping existing $etc_dir/runners.env (differs from $seed_config)"
+    if [ "$replace_config" = 1 ]; then
+      replace_runner_config
+    else
+      log "WARNING: config drift: keeping existing $etc_dir/runners.env (differs from $seed_config):"
+      diff -u "$etc_dir/runners.env" "$seed_config" || true
+      log "to apply the committed file, re-run with --replace-config (infra/runners/rollout.sh --replace-config HOST)"
+    fi
   fi
   systemctl daemon-reload
   # Reapply the rules directly rather than through a systemd job, which would
   # wait behind any slot that is draining a job.
   ensure_started github-runners-egress.service
   "$lib_dir/egress.sh" apply "$bridge"
+}
+
+# --replace-config: check the seed file as apply_slots would, back up the
+# host's file, then swap the seed in. A refused seed leaves the host's file.
+replace_runner_config() {
+  local current="$etc_dir/runners.env" backup
+  RUNNERS_CONFIG="$seed_config" "$lib_dir/supervisor.sh" --plan >/dev/null \
+    || die "--replace-config: invalid $seed_config (see above); kept $current"
+  RUNNERS_CONFIG="$seed_config" RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --host-check \
+    || die "--replace-config: $seed_config does not fit this host's CPUs or memory (see above); kept $current"
+  backup="$current.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+  [ ! -e "$backup" ] || backup="$backup-$$"
+  cp -p "$current" "$backup"
+  log "replacing $current with $seed_config (old file: $backup):"
+  diff -u "$backup" "$seed_config" || true
+  put 0644 "$seed_config" "$current" || true
 }
 
 create_network() {
