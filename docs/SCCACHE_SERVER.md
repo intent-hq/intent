@@ -255,5 +255,5 @@ pinned, checksum-verified binaries so they always run there.
 
 ```bash
 CADDY_BIN=/path/to/caddy RCLONE_BIN=/path/to/rclone python3 -S -B infra/sccache/test_server.py -v
-shellcheck infra/sccache/*.sh
+shellcheck -o check-set-e-suppressed infra/sccache/*.sh
 ```

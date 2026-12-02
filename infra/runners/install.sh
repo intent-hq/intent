@@ -164,9 +164,11 @@ check_lockdown() {
     [[ "${words[i + 1]:-}" =~ ^(IN|OUT|FWD)$ ]] && direction="${words[i + 1]}"
     case "$action $direction" in 'ALLOW IN'|'LIMIT IN') ;; *) continue ;; esac
     if [[ "$to" == *" on tailscale0" ]]; then
+      # shellcheck disable=SC2310 # admits_ssh is a predicate
       admits_ssh "${to% on tailscale0}" && tailnet=1
       continue
     fi
+    # shellcheck disable=SC2310 # admits_ssh is a predicate
     admits_ssh "${to% on *}" && open+=("$line")
   done <<<"$status"
   if [ "${#open[@]}" -gt 0 ]; then
@@ -212,6 +214,7 @@ put_changed() {
   fi
 }
 
+# shellcheck disable=SC2310 # put_changed exits on failure itself; 1 only means unchanged
 put() { put_changed "$@" || true; }
 
 # Enable a unit and start it only if it is not already running. A start job
@@ -249,6 +252,7 @@ install_slice_memory() {
 
 configure_docker() {
   install -d -m 0755 "$(dirname "$docker_conf")"
+  # shellcheck disable=SC2310 # put_changed exits on failure itself; 1 only means unchanged
   if put_changed 0644 "$here/daemon.json" "$docker_conf"; then
     log "docker daemon config changed; restarting docker"
     systemctl restart docker
@@ -273,6 +277,7 @@ install_files() {
     put 0644 "$here/$unit" "$unit_dir/$unit"
   done
   for unit in caddy.service sccache-webdav.service; do
+    # shellcheck disable=SC2310 # unit_exists is a predicate
     if ! unit_exists "$unit"; then
       log "no $unit on this host; skipping its priority drop-in"
       continue
@@ -368,6 +373,7 @@ apply_slots() {
     fi
   done
   [ -n "$wanted" ] || { log "0 slots configured"; return 0; }
+  # shellcheck disable=SC2310 # credential_ok is a predicate; a bad owner or mode exits in it
   if ! credential_ok; then
     log "credential missing: place it at $credentials (root, 0600; see docs/GITHUB_RUNNERS.md), then re-run"
     return 0
@@ -383,11 +389,13 @@ apply_slots() {
 }
 
 # Every slot unit systemd has loaded plus every enabled one: a slot started
-# by hand is not in the wants directory.
+# by hand is not in the wants directory. Callers test it, so errexit is off:
+# chain the reads so either failing fails it.
 known_slots() {
   {
-    enabled_slots | sed 's/.*/github-runner@&.service/'
-    systemctl list-units --all --plain --no-legend 'github-runner@*.service' | awk '{print $1}'
+    # shellcheck disable=SC2310 # enabled_slots is one pipeline
+    enabled_slots | sed 's/.*/github-runner@&.service/' \
+      && systemctl list-units --all --plain --no-legend 'github-runner@*.service' | awk '{print $1}'
   } | { grep -x 'github-runner@.*\.service' || true; } | sort -uV
 }
 
@@ -397,6 +405,7 @@ known_slots() {
 # callers test this, and an unread state must never count as stopped.
 running_slots() {
   local units unit state
+  # shellcheck disable=SC2310 # known_slots fails on any failed read
   units="$(known_slots)" || return 1
   for unit in $units; do
     state="$(systemctl show -p ActiveState --value "$unit")" || return 1
@@ -434,6 +443,7 @@ remove_credential() {
 
 retire_host() {
   local slots running name_prefix waited=0
+  # shellcheck disable=SC2310 # known_slots fails on any failed read
   slots="$(known_slots)" || die "cannot list the runner slots; keeping the credential"
   if [ -n "$slots" ]; then
     log "disabling and draining: $(tr '\n' ' ' <<<"$slots")"
@@ -445,6 +455,7 @@ retire_host() {
     log "no runner slots on this host"
   fi
   while :; do
+    # shellcheck disable=SC2310 # running_slots returns 1 on every failed read itself
     running="$(running_slots)" || die "cannot read the runner slots' state; keeping the credential"
     [ -n "$running" ] || break
     if [ "$waited" -ge "$retire_timeout" ]; then

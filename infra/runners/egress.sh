@@ -17,16 +17,21 @@ ipt() { "$1" -w -t raw "${@:2}"; }
 
 apply() {
   local tool="$1"; shift
+  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   ipt "$tool" -N "$chain" 2>/dev/null || ipt "$tool" -F "$chain"
   local net
+  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   for net in "$@"; do ipt "$tool" -A "$chain" -d "$net" -j DROP; done
+  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   ipt "$tool" -C PREROUTING -i "$bridge" -j "$chain" 2>/dev/null || ipt "$tool" -I PREROUTING 1 -i "$bridge" -j "$chain"
 }
 
 check() {
   local tool="$1"; shift
+  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   ipt "$tool" -C PREROUTING -i "$bridge" -j "$chain" 2>/dev/null || return 1
   local net
+  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   for net in "$@"; do ipt "$tool" -C "$chain" -d "$net" -j DROP 2>/dev/null || return 1; done
 }
 
@@ -37,6 +42,7 @@ case "$mode" in
     echo "egress: blocked private destinations for $bridge"
     ;;
   check)
+    # shellcheck disable=SC2310 # check returns 1 on every failed probe itself
     if ! check iptables "${blocked[@]}" || ! check ip6tables "${blocked6[@]}"; then
       echo "egress: rules for $bridge are missing" >&2
       exit 1

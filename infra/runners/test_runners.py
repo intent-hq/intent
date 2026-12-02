@@ -1489,6 +1489,18 @@ class Installer(Stubbed):
                 self.assertNotIn('drained', result.stdout)
                 (self.dir / 'units.json.busy').unlink(missing_ok=True)
 
+    def test_retire_keeps_the_credential_when_enabled_slots_are_unreadable(self):
+        # known_slots runs with errexit off (its callers test it), so a failed
+        # read of the wants directory must still fail the listing.
+        self.retire_host({'heavy-1': 'active'}, busy={'heavy-1': 5})
+        self.place_credential()
+        write_exe(self.bin / 'sed', '#!/bin/sh\ncase "$1" in *github-runner@*) exit 1 ;; esac\n'
+                                    f'exec {shutil.which("sed")} "$@"\n')
+        result = self.install('--retire')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot list the runner slots; keeping the credential', result.stderr)
+        self.assertTrue(self.creds.exists())
+
     def test_retire_with_nothing_left(self):
         # intent-ci3 had no firewall: retiring must not need the lockdown.
         self.retire_host({})

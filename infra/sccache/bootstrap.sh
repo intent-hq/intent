@@ -94,6 +94,7 @@ is_block() { [ -b "$1" ]; }
 # Fail before changing anything if the firewall would lock out SSH.
 check_firewall_preconditions() {
   [ "$firewall" -eq 1 ] || return 0
+  # shellcheck disable=SC2310 # has_iface is one command
   has_iface tailscale0 || die "tailscale0 not found. The firewall allows SSH only over Tailscale, so applying it now would lock out SSH. Join the tailnet first (tailscale up), or re-run with --no-firewall."
   # The interface alone does not prove the node is logged in: require an
   # assigned tailnet (100.64.0.0/10) address too.
@@ -110,6 +111,7 @@ check_firewall_preconditions() {
 # Refuse anything that is mounted, partitioned, or already in use.
 check_disk() {
   local dev="$1" type pv_vg
+  # shellcheck disable=SC2310 # is_block is one test
   is_block "$dev" || die "$dev is not a block device"
   pv_vg="$(pvs --noheadings -o vg_name "$dev" 2>/dev/null | tr -d '[:space:]' || true)"
   [ "$pv_vg" = "$vg" ] && return 0
@@ -250,6 +252,7 @@ validate_caddy() {
 # SSH only over Tailscale; 80/443 from anywhere. The tailnet rule is added
 # before any public SSH rule is removed.
 configure_firewall() {
+  # shellcheck disable=SC2310 # has_iface is one command
   has_iface tailscale0 || die "tailscale0 not found; refusing to apply firewall rules that would block SSH"
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
