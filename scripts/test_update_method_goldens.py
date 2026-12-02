@@ -1,8 +1,8 @@
 """Exercise scripts/update_method_goldens.py against a stub make.
 
-Contracts: one INTENTD_UPDATE_GOLDENS=1 run of every method snapshot test; a
-failed run retries only the hello test with UPDATE_HELLO_CAPABILITIES=1; a
-second failure is the exit code; the report names exactly the snapshot files
+Contracts: one INTENTD_UPDATE_GOLDENS=1 run of the method goldens; then a plain
+hello check, and UPDATE_HELLO_CAPABILITIES=1 only when that check fails; any
+failure stops with its exit code; the report names exactly the snapshot files
 whose bytes changed.
 """
 import contextlib
@@ -63,43 +63,53 @@ class UpdateMethodGoldensTests(unittest.TestCase):
         [e] = [a for a in call["argv"] if a.startswith("E=")]
         return e[2:]
 
-    def test_one_update_run_reports_the_changed_goldens(self):
-        catalog, rpc = umg.SNAPSHOTS[0], umg.SNAPSHOTS[1]
-        code, out, calls = self.run_script([{"touch": [catalog, rpc]}])
-        self.assertEqual(code, 0)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["goldens"], "1")
-        self.assertIsNone(calls[0]["hello"])
-        self.assertIn("test-select", calls[0]["argv"])
-        self.assertIn("RESUME=0", calls[0]["argv"])
-        self.assertIn("NO_FAIL_FAST=1", calls[0]["argv"])
-        for test in umg.GOLDEN_TESTS:
-            self.assertIn(f"test(={test})", self.selection(calls[0]))
-        listed = [line.strip() for line in out.splitlines() if line.startswith("  ")]
-        self.assertEqual(listed, [catalog, rpc])
-        self.assertNotIn("hello-capabilities-contract.mjs export", out)
-
-    def test_hello_drift_rewrites_the_canonical_fixture(self):
-        code, out, calls = self.run_script([{"exit": 1}, {"touch": [umg.HELLO_CANONICAL]}])
+    def test_goldens_then_a_passing_hello_check_report_the_changed_goldens(self):
+        catalog, access = umg.SNAPSHOTS[0], umg.SNAPSHOTS[3]
+        code, out, calls = self.run_script([{"touch": [catalog, access]}, {}])
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[1]["hello"], "1")
-        self.assertIsNone(calls[1]["goldens"])
+        self.assertEqual((calls[0]["goldens"], calls[0]["hello"]), ("1", None))
+        for arg in ("test-select", "RESUME=0", "NO_FAIL_FAST=1"):
+            self.assertIn(arg, calls[0]["argv"])
+        self.assertEqual(self.selection(calls[0]), umg.filterset(umg.GOLDEN_TESTS))
+        self.assertNotIn(umg.HELLO_TEST, self.selection(calls[0]))
+        self.assertEqual((calls[1]["goldens"], calls[1]["hello"]), (None, None))
         self.assertEqual(self.selection(calls[1]), umg.filterset((umg.HELLO_TEST,)))
+        listed = [line.strip() for line in out.splitlines() if line.startswith("  ")]
+        self.assertEqual(listed, [catalog, access])
+        self.assertNotIn("hello-capabilities-contract.mjs export", out)
+
+    def test_a_caller_update_variable_never_reaches_the_hello_check(self):
+        with mock.patch.dict(os.environ, {"UPDATE_HELLO_CAPABILITIES": "1"}):
+            code, _, calls = self.run_script([{}, {}])
+        self.assertEqual(code, 0)
+        self.assertEqual([c["hello"] for c in calls], [None, None])
+
+    def test_a_failing_hello_check_rewrites_the_canonical_fixture(self):
+        code, out, calls = self.run_script([{}, {"exit": 100}, {"touch": [umg.HELLO_CANONICAL]}])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual((calls[2]["goldens"], calls[2]["hello"]), (None, "1"))
+        self.assertEqual(self.selection(calls[2]), umg.filterset((umg.HELLO_TEST,)))
         self.assertIn(f"  {umg.HELLO_CANONICAL}", out)
         self.assertIn("hello-capabilities-contract.mjs export", out)
 
-    def test_a_failing_retry_is_the_exit_code(self):
-        code, out, calls = self.run_script([{"exit": 1}, {"exit": 101}])
+    def test_a_failing_golden_run_stops_before_hello(self):
+        code, out, calls = self.run_script([{"exit": 101}])
         self.assertEqual(code, 101)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("changed snapshots", out)
+
+    def test_a_failing_hello_rewrite_is_the_exit_code(self):
+        code, out, calls = self.run_script([{}, {"exit": 100}, {"exit": 101}])
+        self.assertEqual(code, 101)
+        self.assertEqual(len(calls), 3)
         self.assertNotIn("changed snapshots", out)
 
     def test_nothing_changed(self):
-        code, out, _ = self.run_script([{}])
+        code, out, _ = self.run_script([{}, {}])
         self.assertEqual(code, 0)
         self.assertIn("no snapshot changed", out)
-
 
 if __name__ == "__main__":
     unittest.main()
