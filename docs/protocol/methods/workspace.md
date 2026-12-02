@@ -1492,7 +1492,7 @@ each with a dedicated change event (§6.5) that carries the new value:
 **`status` wire form.** `Workspace.status` serializes as the PascalCase TS `WorkspaceStatus`
 string enum — `"Active" | "Inactive" | "Archived" | "Retired" | "Deleted"` (src/shared/types.ts; `"Retired"` is additive, see [Retired workspaces](#retired-workspaces)) — both on
 the wire and as the stored DB word (matching the `PullRequestStatus` precedent). Optional
-`Workspace` fields (`statusMessage`, `statusImageAssetId`, `label`, `autoArchiveDisabled`, `plainFolder`, `baseRef`, `prUrl`, `prNumber`,
+`Workspace` fields (`statusMessage`, `statusImageAssetId`, `label`, `autoArchiveDisabled`, `plainFolder`, `parentWorkspaceId`, `baseRef`, `prUrl`, `prNumber`,
 `prStatus`, `activePullRequest`, `pullRequests`, `pullRequestsTotal` (list rows only, see
 **List-row slimming** below), `contextLinks`, `archivedAt`, `retiredAt`,
 `checkoutMode`, repository/worktree fields, …) are
@@ -3055,6 +3055,54 @@ monitoring or automatic PR refresh for a plain-folder workspace, so it never emi
 **Support detection.** Clients send `plainFolder` only to a daemon whose
 `protocolVersion` is at least `15.3`; an older daemon ignores the unknown option and would
 fall back to its legacy non-git create path.
+
+#### Workspace lineage
+
+*(Additive; `server.capabilities.workspaceLineage: 1`.)* A workspace can record the
+workspace it started from, its **parent**. Lineage lets agents in a parent and its
+children read and message each other ([`ws.crossWorkspace.*`](./misc-namespaces.md#511-crossworkspace-primitive-specialist-repo))
+and lets clients show related workspaces together.
+
+**Row field.** `Workspace.parentWorkspaceId?: string` names the parent. It is omitted
+when the workspace has no parent (presence-detected) and is carried on every `Workspace`
+payload, including `workspace:created`, list rows and the lite `workspace.subscribe`
+projection. A workspace has at most one parent and any number of **children** (the
+workspaces whose `parentWorkspaceId` names it). Clients find children by scanning the
+rows they already hold; there is no children field.
+
+- It is set only by `workspace.create` and never changes afterwards. `workspace.update`
+  never writes it: an update carrying a `parentWorkspaceId` key is rejected with
+  `-32602 { code: "invalid-params" }` and nothing is written, and `workspace:updated`
+  has no `parentWorkspaceId` change key.
+- Deleting a parent does not change its children. Their `parentWorkspaceId` keeps the
+  deleted id, and clients and agents treat an id that names no visible workspace as no
+  parent. An archived or retired parent stays a parent.
+- Lineage does not change checkout, branch, notes or agents: a child is an ordinary
+  workspace. Workspace transfer does not carry lineage.
+
+**Create option.** `workspace.create` accepts `parentWorkspaceId?: string`. An omitted or
+`null` value creates a workspace without a parent. Validated before any side effect:
+
+- a value that is not a non-blank string is `-32602 { code: "invalid-params" }`;
+- an id that names no workspace, a deleted workspace, a hidden home record, or a
+  workspace the caller is not a member of is
+  `-32602 { code: "parent-workspace-not-found", parentWorkspaceId }` (one code for all
+  cases, so membership stays private, as for `workspace.get`);
+- the virtual Assistant workspace id is ignored: the user never sees that workspace, so
+  the workspace is created without a parent and no error is returned.
+
+The parent may be in any status and any repository, and may be a plain-folder workspace.
+An idempotent replay returns the stored workspace with its stored parent, even when that
+parent has since been deleted or is no longer visible to the caller.
+
+**Proposals.** `ws.workspace.proposeSibling` puts the proposing workspace's id in the
+card's `payload.params.parentWorkspaceId`; its base ref rules are unchanged. Applying the
+card (client Apply or `ws.workspace.applyProposal`) therefore records the proposer as the
+parent.
+
+**Support detection.** Clients send `parentWorkspaceId` only when
+`server.capabilities.workspaceLineage` is exactly `1`. An older daemon ignores the unknown
+option and creates a workspace without a parent.
 
 #### Local folders on an orchestrator
 

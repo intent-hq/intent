@@ -104,6 +104,19 @@ metadata (capped at 100, oldest evicted), served as `AgentLite`
 merged with the same user's queued messages. No store migration. Daemons without it
 omit the field, and clients fall back to the transcript notice.
 
+Also within 18.1 (additive row field, create option and capability; capability-gated,
+so no version bump): **workspace lineage**
+([§5.1](./methods/workspace.md#workspace-lineage)). `server.capabilities.workspaceLineage: 1`
+gates the presence-detected `Workspace.parentWorkspaceId` row field and the
+`workspace.create { parentWorkspaceId }` option (validated before any side effect;
+`-32602 { code: "parent-workspace-not-found" }`; never written by `workspace.update`).
+`ws.workspace.proposeSibling` cards carry the proposer as `parentWorkspaceId`.
+`ws.crossWorkspace.*` admits a direct parent or child in any repository and adds the
+binding-only `listAgents`, `readConversation` and `send` (lineage relatives only), and
+`ws.workspace.details()` adds `parent` and `children`. Store migration adds
+`workspace.parent_workspace_id`. Older daemons ignore the option and omit the field. No
+method-catalog change.
+
 **Version 18.0 — guided Antigravity setup retirement (breaking).**
 Antigravity now runs the user's `agy` CLI as `agy acp` (agy 1.5.0 or later;
 [intent-hq/intentd#3267](https://github.com/intent-hq/intentd/pull/3267)). The fast-path
@@ -2760,6 +2773,7 @@ the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
 | `AgentLite` | `setup` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
 | `Workspace` | `backgroundTasksRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home background-task Running PR |
 | `Workspace` | `autoArchiveDisabled` | [Auto-archive opt-out](./methods/workspace.md#auto-archive-opt-out) | Pending [cloudlands-fe#3863](https://github.com/intent-hq/cloudlands-fe/pull/3863) (Home Disable auto-archive toggle) |
+| `Workspace` | `parentWorkspaceId` | [Workspace lineage](./methods/workspace.md#workspace-lineage) | Pending cloudlands-fe workspace lineage PR (New workspace from this, Related section) |
 | `Workspace` | `plainFolder` | [Plain-folder workspaces](./methods/workspace.md#plain-folder-workspaces) | Pending cloudlands-fe plain-folder workspaces PR (Labs git toggle and hidden git UI) |
 | `AgentLite` | `pinned` | [Agent sidebar pins](./methods/agents.md) | Pending cloudlands-fe sidebar pin PR (Pin to top in the agent row menu) |
 | `AgentLite` | `permissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |

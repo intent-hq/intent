@@ -72,6 +72,7 @@
         "workspaceAutoArchiveOptOut": 1,
         "workspaceGuestRoles": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     },
@@ -146,6 +147,7 @@
         "workspaceGuestRoles": 1,
         "workspaceHomes": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     },
@@ -207,6 +209,7 @@
         "workspaceAutoArchiveOptOut": 1,
         "workspaceGuestRoles": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     }
