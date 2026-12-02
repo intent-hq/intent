@@ -3654,8 +3654,9 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
    GitHub repository (normalized to the HTTPS `remoteUrl`). For an agent in a
    [home](#workspace-homes-nodeprotocol-19) checkout the link must also be at
    protocol 23 ([forge in a home](#forge-in-a-home-nodeprotocol-23)).
-   Otherwise it sends no `forge`, and the agent starts with no `origin`. With
-   `forge`, in the agent's own checkout, the machine:
+   Otherwise it sends no `forge`, and the agent's own checkout has no `origin`
+   (a home keeps what an earlier launch set). With `forge`, in the agent's own
+   checkout, the machine:
    1. creates (or, on a relaunch, resets) the agent-local branch
       `intent/<agentId>` at the commit it checked out and switches the
       checkout to it. The checkout cache's repository is shared by all its
@@ -3742,8 +3743,10 @@ interface LaunchCommand {
    never sends it without `forge`.
 2. **No new version.** The member is optional. A machine from before ignores
    it, and the agent's submodules have no `origin`, as before.
-3. **Checks on the machine.** As `forgeFetchModules` rule 3, with `forge` in
-   place of `forgeFetch`.
+3. **Checks on the machine.** The entries are checked as `forgeFetchModules`
+   rule 3, with `forge` in place of `forgeFetch`. A member that fails the
+   checks, or that comes without `forge`, is ignored (the machine logs a
+   warning); it never fails the launch.
 4. **Origin on the machine.** For each entry populated in the checkout, with
    no symlinked step, whose repository is that module's cache, the machine sets
    the submodule's `origin` as [sub-agent fetch](#sub-agent-fetch-through-the-backend-nodeprotocol-17)
@@ -3752,7 +3755,7 @@ interface LaunchCommand {
    so `git fetch` and `git push` work in the submodule. A failure leaves only
    that submodule without an `origin`; it never fails the launch.
 5. **Instructions.** The agent's first turn names the submodules that have an
-   `origin`.
+   `origin` after rule 4 (set, or kept).
 
 #### Forge in a home (nodeProtocol 23)
 
@@ -3777,11 +3780,21 @@ changes it as little as it can:
    [fetches through the backend](#sub-agent-fetch-through-the-backend-nodeprotocol-17).
 4. The machine deletes `intent/home/<homeId>` when it removes the home
    checkout (`homeStop` or the bind-time sweep).
+5. Another agent's git can hold the shared checkout busy. A failure of steps 1
+   or 2 is logged and never fails the launch: the agent starts with its
+   credential helper, and its first turn tells it to push with
+   `git push <remoteUrl> HEAD:<branch>`.
+6. A launch without `forge` into the home (a sub-agent, or a top-level agent
+   with no token) leaves the home's branch, `origin` and upstream as an
+   earlier launch set them.
 
 The `home/head` and `home/wip` pushes do not change. The agent's first turn
-names `intent/home/<homeId>`, `branch` and `gh pr create --head <branch>`.
-On a link below 23 the backend sends no `forge` with a home, and the agent gets
-`forgeFetch` as a sub-agent does.
+names `intent/home/<homeId>`, `branch` and `gh pr create --head <branch>`, and
+says when the checkout is not on `intent/home/<homeId>`. On a link below 23 the
+backend sends no `forge` with a home, and the agent gets `forgeFetch` as a
+sub-agent does. A machine that receives `forge` with a home on a link below 23
+rejects the frame (`node-link-protocol`); one from before 23 fails the launch
+with `node-checkout-failed`.
 
 Reply error codes:
 
