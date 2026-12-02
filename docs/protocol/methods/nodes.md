@@ -833,20 +833,25 @@ this needs no node-link change.
 When a remote agent creates a sub-agent through its `workspace_api`
 (`ws.agent.create`, `ws.agent.delegate`, or `ws.agent.wakeOrCreate`'s creation
 branch, all [forwarded](../workspace-routing.md#remote-agents-on-the-executor-link)
-to the backend) without a `placement`, the default is the parent's machine: the
+to the backend) with an [open placement](#ordered-machine-list) (none, or only
+`os`, `arch`, `target: "remote"`), the parent's machine comes first: the
 backend admits the child as if it had sent `placement: { "target": "remote",
-"nodeId": <the parent's nodeId> }`. Every normal check runs, in order: the
+"nodeId": <the parent's nodeId>, os?, arch? }`. Every normal check runs, in order: the
 [launch rules](#placement-across-machines) check, the
 machine's state, provider and model checks of
 [placement across machines](#placement-across-machines), and its capacity. A
 failure returns the normal error (`profile-not-remote-compatible`,
 `machine-not-signed-in`, `model-unavailable`, `placement-unavailable` or `machine-update-required`, with
-the same `code` and `data`) before any write; the backend never falls back to
-another machine or to the backend. Only the message changes: it adds that the
-sub-agent defaults to the parent's machine (by name) and that
-`placement: { target: "local" }` runs it on the backend instead (on an
-[orchestrator](#orchestrator-mode), which runs nothing itself, the second
-part is left out).
+the same `code` and `data`) is a refusal of that first row: the backend then
+walks the [ordered list](#ordered-machine-list) in the strategy's order with
+the same constraints, and a child placed there starts as a child on another
+machine (or a [backend sub-agent](#backend-sub-agents-of-remote-agents) on
+"This computer"). When no row passes, the create fails with the parent's
+machine's error before any write; its message adds that the sub-agent defaults
+to the parent's machine (by name) and that `placement: { target: "local" }`
+runs it on the backend instead (on an [orchestrator](#orchestrator-mode),
+which runs nothing itself, the second part is left out). Older backends do not
+fall back and return that error at once.
 
 This covers every child of a remote agent's batch `agent.delegate`
 (`tasks: [...]`) that gets no placement from the batch or from its entry. To
@@ -1086,13 +1091,22 @@ every create route (`agent.create`, single and [batch](#batch-placement)
 `agent.delegate`, `agent.wakeOrCreate`'s creation branch, `workspace.create`'s
 `initialAgent`, specialists) is:
 
-1. an explicit `placement`;
-2. the parent's place: a sub-agent of a [remote agent](#sub-agents-of-remote-agents)
-   inherits its parent's machine as today, and a sub-agent that a **local**
-   agent creates with no placement runs locally, so a reorder never splits a
-   local agent tree across machines;
-3. the ordered list: the backend **walks it top-down** and uses the first row
-   that can run the agent now.
+1. an **explicit** `placement`: one with `nodeId` or `cloudMachineId`, or
+   `target` `"local"`, `"e2b"` or `"cloud"`. It is honored and never falls back;
+2. otherwise the placement is **open**: none at all, or only `os`, `arch` and
+   `target: "remote"`. Its constraints are the platform, `target: "remote"`
+   (exposed machines only) and the provider and model of the create. Then:
+   1. **the parent's place first**, when an agent creates the sub-agent and its
+      own place satisfies the constraints: a **local** parent's sub-agent runs
+      on the backend when "This computer" matches the platform, has the
+      provider enabled and `target` is not `"remote"`; a
+      [remote agent](#sub-agents-of-remote-agents)'s sub-agent runs on its
+      machine when placement there passes (as `{ target: "remote", nodeId:
+      <the parent's>, os?, arch? }`); a cloud parent's sub-agent with no
+      constraints shares its sandbox;
+   2. else **the ordered list**: the backend walks it in the
+      [strategy](#machine-strategy)'s order and uses the first row that can run
+      the agent now and matches the constraints.
 
 The walk is **synchronous**: it decides only on what admission can know at
 create time, and the first row that passes admission ends it. Each machine or
@@ -1125,10 +1139,14 @@ with `-32602` `placement-unavailable` reason `no-agent-machine` and the message
 "Add a machine under Settings → Machines; agents on this backend only run on
 other machines."
 
-**Explicit remote placement.** `target: "remote"` without `nodeId` uses the
-list order among its candidates (exposed machines only: "This computer" and
-cloud entries are skipped, as today). `nodeId`, `cloudMachineId` and
-`target: "local"` never fall back to another row. These rules apply on a
+**Open placement constraints.** In the walk, a row whose platform does not
+match `os` / `arch` is passed over: "This computer" by its own platform, a
+machine by its report (admitted as `{ target: "remote", nodeId, os?, arch? }`).
+A cloud entry is passed over when `os` or `arch` is given, because a sandbox
+reports its platform only after it starts. `target: "remote"` keeps exposed
+machines only, in the list order ("This computer" and cloud entries are
+skipped, as before). When no row passes, the refusal is the first one met, and
+the parent's place counts as the first row tried. These rules apply on a
 regular backend too.
 
 ##### Machine strategy

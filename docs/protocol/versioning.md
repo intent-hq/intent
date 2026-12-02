@@ -26,6 +26,16 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (placement behavior; no new field, so no version bump): **open
+placements follow the strategy**. A create whose placement is open (none, or only
+`os`, `arch`, `target: "remote"`) tries the creating agent's own place first when it
+satisfies those constraints, then walks the ordered list in the strategy's order,
+filtered by platform; an explicit `nodeId`, `cloudMachineId` or `target` other than
+`"remote"` is honored as before. A remote agent's unplaced sub-agent therefore falls
+back to the list when its parent's machine refuses, where it used to fail
+([ordered machine list](./methods/nodes.md#ordered-machine-list),
+[sub-agents of remote agents](./methods/nodes.md#sub-agents-of-remote-agents)).
+
 Also within 18.1 (additive method, capability and report field; capability-gated,
 so no version bump): **machine strategy**. Owner-only `remoteMachines.setStrategy
 { strategy }` saves `"order"` (default) or `"leastBusy"` beside the ordered machine
