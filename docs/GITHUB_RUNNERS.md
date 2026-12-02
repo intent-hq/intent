@@ -141,8 +141,8 @@ supervisor is killed outright.
   and *n*+12 share a core), so the CPU sets follow sibling pairs: each heavy
   slot owns 4 whole cores and no slot shares a core with another. Cores 8-11
   stay unpinned. Caddy, rclone and the system are not pinned, so they run
-  there and on the slots' CPUs; they win CPU and IO contention by weight: the installer gives `caddy.service` and
-  `sccache-webdav.service` CPUWeight and IOWeight 1000
+  there and on the slots' CPUs; they win CPU and IO contention by weight:
+  the installer gives `caddy.service` and `sccache-webdav.service` CPUWeight and IOWeight 1000
   ([`cache-priority.conf`](../infra/runners/cache-priority.conf)) against 10
   for `runners.slice`, so a busy slot yields to cache requests. Check
   siblings with `cat /sys/devices/system/cpu/cpu*/topology/thread_siblings_list`
@@ -452,8 +452,8 @@ rest; an invalid file, or one that does not fit the host, changes no slot.
 Keep CPU sets disjoint and the total memory (each pool's slots × its memory)
 at or under the `runners.slice` cap (the host's RAM in whole GiB minus 9 GiB:
 116G on a 128 GB box, 51G on a 64 GB box); `--host-check` enforces both.
-intent-cache pins every CPU and relies on the cache's cgroup weights; on a
-runner-only host, leaving a core or two unpinned is optional.
+intent-cache leaves cores 8-11 unpinned for the cache and also relies on its
+cgroup weights; on a runner-only host, leaving a core or two unpinned is optional.
 
 ## Add a runner host
 

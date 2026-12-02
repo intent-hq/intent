@@ -623,6 +623,17 @@ class Supervisor(Stubbed):
                 self.assertEqual(rc, 0, err)
                 self.assertEqual(out.split(), ['heavy-1', 'heavy-2'])
 
+    def test_second_heavy_slot_takes_the_next_four_cores(self):
+        rc, out, err = self.run_supervisor('heavy-2')
+        self.assertEqual(rc, 0, err)
+        body = json.loads([c for c in self.calls('curl') if c['method'] == 'POST'][0]['body'])
+        self.assertEqual(body['labels'], ['self-hosted', 'linux', 'x64', 'intent-cache', 'intent-cache-bigmem', 'intent-host-intent-cache'])
+        self.assertRegex(body['name'], r'^intent-cache-heavy-2-\d+$')
+        argv = ' '.join([c for c in self.calls('docker') if c['argv'][0] == 'run'][0]['argv'])
+        for flag in ('--name gh-runner-heavy-2', '--cpus 8 --cpuset-cpus 4-7,16-19 --memory 36g',
+                     '--pids-limit 16384', '--shm-size 1g'):
+            self.assertIn(flag, argv)
+
     def test_unconfigured_slot(self):
         # heavy-3 was retired on intent-cache to give the cache back four cores.
         for slot in ('heavy-3', 'heavy-4', 'small-1', 'other-1'):
@@ -2056,7 +2067,6 @@ esac
             self.assertEqual(cpu_set, {c + 12 for c in cpu_set if c < 12} | {c for c in cpu_set if c < 12},
                              'each heavy slot owns whole cores (CPU n with its sibling n+12)')
         self.assertEqual(memory, 2 * 36)
-        self.assertLessEqual(memory, 125 - 10, 'leave about 11 GB of the 125 GB for the system and page cache')
         self.assertEqual(self.slice_cap(125), 116, 'the installer keeps the 116G slice cap on intent-cache')
         self.assertGreaterEqual(self.slice_cap(125), memory)
 
