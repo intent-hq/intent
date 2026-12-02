@@ -234,14 +234,17 @@ unit_exists() {
 # runners.slice MemoryMax = host RAM (whole GiB) minus the reserve, from
 # supervisor.sh --memory-cap: the cap its --host-check holds the slots to.
 install_slice_memory() {
-  local cap tmp
+  local cap
   cap="$(RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --memory-cap)" || die "cannot size runners.slice (see above)"
   install -d -m 0755 "$unit_dir/runners.slice.d"
-  tmp="$(mktemp)"
+  # Global, not local: the trap also runs when put exits the install.
+  memory_src="$(mktemp)"
+  trap 'rm -f "$memory_src"' EXIT
   printf '# Written by infra/runners/install.sh: host RAM minus the reserve (supervisor.sh --memory-cap).\n[Slice]\nMemoryMax=%sG\n' \
-    "$cap" > "$tmp"
-  put 0644 "$tmp" "$unit_dir/runners.slice.d/memory.conf"
-  rm -f "$tmp"
+    "$cap" > "$memory_src"
+  put 0644 "$memory_src" "$unit_dir/runners.slice.d/memory.conf"
+  rm -f "$memory_src"
+  trap - EXIT
 }
 
 configure_docker() {

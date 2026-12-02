@@ -1239,10 +1239,13 @@ class Installer(Stubbed):
         self.place_credential()
         self.assertEqual(self.install('--no-build').returncode, 0)
         before = self.enabled()
+        scratch = self.dir / 'scratch'
+        scratch.mkdir()
         units = self.prefix / 'etc/systemd/system'
         for dest in (self.prefix / 'etc/docker/daemon.json',
                      self.prefix / 'etc/sysctl.d/90-github-runners.conf',
                      self.prefix / 'usr/local/lib/github-runners/supervisor.sh',
+                     self.prefix / 'usr/local/lib/github-runners/egress.sh',
                      units / 'github-runner@.service',
                      units / 'caddy.service.d/runners-priority.conf',
                      units / 'runners.slice.d/memory.conf'):
@@ -1250,16 +1253,18 @@ class Installer(Stubbed):
                 dest.write_text('stale\n')
                 write_exe(self.bin / 'mv', f'#!/bin/sh\n[ "$3" = "{dest}" ] && exit 1\nexec {shutil.which("mv")} "$@"\n')
                 self.log.write_text('')
-                result = self.install('--no-build')
+                result = self.install('--no-build', TMPDIR=str(scratch))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f'as {dest}; kept the old file', result.stderr)
                 self.assertEqual(dest.read_text(), 'stale\n')
                 self.assertEqual(list(dest.parent.glob(f'.{dest.name}*')), [], 'no temp file left behind')
+                self.assertEqual(list(scratch.iterdir()), [], 'no scratch file left behind')
                 self.assertEqual(self.enabled(), before)
                 self.assertFalse([a for a in self.systemctl() if 'github-runner@' in ' '.join(a) or a[:2] == ['restart', 'docker']],
                                  'no slot or docker changes')
                 (self.bin / 'mv').unlink()
-                self.assertEqual(self.install('--no-build').returncode, 0, 'the next run repairs the file')
+                self.assertEqual(self.install('--no-build').returncode, 0)
+                self.assertNotEqual(dest.read_text(), 'stale\n', 'the next run repairs the file')
 
     def test_replace_config_without_drift_changes_nothing(self):
         self.place_credential()
