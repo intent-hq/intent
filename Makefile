@@ -425,8 +425,8 @@ release-status: ## Print the release train: latest tags, channel versions, fe da
 
 # Roll this checkout's infra/runners out to the self-hosted runner fleet, host
 # by host (needs root SSH to them). See docs/GITHUB_RUNNERS.md → Install or update.
-runner-rollout: ## Copy infra/runners to each runner host, install, check the image and restart idle slots, stopping at the first failure (HOSTS="intent-ci1 intent-ci2" for some; default every host)
-	@infra/runners/rollout.sh $(HOSTS)
+runner-rollout: ## Copy infra/runners to each runner host, install, check the image and restart idle slots, stopping at the first failure (HOSTS="intent-ci1 intent-ci2" for some; default every host; REPLACE_CONFIG=1 applies the committed runners.env)
+	@infra/runners/rollout.sh $(if $(filter 1,$(REPLACE_CONFIG)),--replace-config) $(HOSTS)
 
 # Build-artifact GC (cargo-sweep). Rust target/ dirs grow without bound as
 # deps and toolchains churn; `sweep` prunes artifacts older than SWEEP_DAYS

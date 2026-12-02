@@ -1156,21 +1156,36 @@ class Installer(Stubbed):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.enabled(), [])
 
+    def backups(self):
+        return sorted(self.env_file.parent.glob('runners.env.bak-*'))
+
     def test_rollout_drains_heavy_3_and_keeps_the_other_slots(self):
-        # The intent-cache rollout: the host still runs the old three-heavy
-        # layout; replacing /etc/github-runners/runners.env with the committed
-        # file disables heavy-3 only, and the cache keeps its weight drop-ins.
+        # The intent-cache rollout (#10536): the host still runs the old
+        # three-heavy layout. A plain install keeps it and warns with the diff;
+        # --replace-config backs it up, swaps in the committed file and
+        # disables heavy-3 only, and the cache keeps its weight drop-ins.
         self.place_credential()
         self.env_file.parent.mkdir(parents=True, exist_ok=True)
-        self.env_file.write_text('RUNNER_POOLS=heavy\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n')
+        old = 'RUNNER_POOLS=heavy\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n'
+        self.env_file.write_text(old)
         result = self.install('--no-build')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_file.read_text(), old)
+        self.assertIn('install: WARNING: config drift: keeping existing', result.stdout)
+        self.assertIn('-HEAVY_SLOTS=3', result.stdout, 'the warning shows the diff')
+        self.assertIn('--replace-config', result.stdout, 'the warning names the flag that applies the committed file')
         self.assertEqual(self.enabled(), [f'github-runner@heavy-{n}.service' for n in range(1, 4)])
+        self.assertEqual(self.backups(), [])
 
         self.log.write_text('')
-        self.env_file.write_bytes((HERE / 'runners.env').read_bytes())
-        result = self.install('--no-build')
+        result = self.install('--no-build', '--replace-config')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_file.read_bytes(), (HERE / 'runners.env').read_bytes())
+        self.assertEqual(stat.S_IMODE(self.env_file.stat().st_mode), 0o644)
+        [backup] = self.backups()
+        self.assertRegex(backup.name, r'^runners\.env\.bak-\d{8}T\d{6}Z$')
+        self.assertEqual(backup.read_text(), old)
+        self.assertNotIn('config drift', result.stdout)
         self.assertEqual(self.enabled(), ['github-runner@heavy-1.service', 'github-runner@heavy-2.service'])
         self.assertIn(['disable', '--now', 'github-runner@heavy-3.service'], self.systemctl())
         self.assertFalse([a for a in self.systemctl() if a[0] == 'restart' and a[1] != 'docker'],
@@ -1179,6 +1194,53 @@ class Installer(Stubbed):
         for name in ('caddy.service', 'sccache-webdav.service'):
             self.assertEqual((units / f'{name}.d/runners-priority.conf').read_bytes(), (HERE / 'cache-priority.conf').read_bytes(),
                              'the cache still outranks the slots on the CPUs they share with it')
+
+    def test_replace_config_refuses_a_layout_that_is_invalid_or_does_not_fit(self):
+        self.place_credential()
+        self.assertEqual(self.install('--no-build').returncode, 0)
+        before, config = self.enabled(), self.env_file.read_bytes()
+        invalid = self.dir / 'invalid.env'
+        invalid.write_text('HEAVY_SLOTS=5\n')
+        # Four 4-core heavy slots on the 12-core cache box.
+        for seed, error in ((invalid, f'invalid {invalid}'), (EPYC_64G_4HEAVY, f'{EPYC_64G_4HEAVY} does not fit')):
+            with self.subTest(seed=seed.name):
+                self.log.write_text('')
+                result = self.install('--config', str(seed), '--replace-config')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'--replace-config: {error}', result.stderr)
+                self.assertEqual(self.env_file.read_bytes(), config, "the host's file is kept")
+                self.assertEqual(self.backups(), [])
+                self.assertEqual(self.enabled(), before)
+                self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()), 'no slot changes')
+                self.assertFalse(any(c['argv'][0] == 'build' for c in self.calls('docker')), 'stops before the build')
+
+    def test_replace_config_fails_when_the_new_file_cannot_be_written(self):
+        # A failed rename must fail the install, not leave the old layout
+        # running behind a success and no drift warning.
+        self.place_credential()
+        self.env_file.parent.mkdir(parents=True, exist_ok=True)
+        old = 'RUNNER_POOLS=heavy\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n'
+        self.env_file.write_text(old)
+        self.assertEqual(self.install('--no-build').returncode, 0)
+        before = self.enabled()
+        write_exe(self.bin / 'mv', f'#!/bin/sh\ncase "$3" in */runners.env) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+        self.log.write_text('')
+        result = self.install('--no-build', '--replace-config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--replace-config: could not install', result.stderr)
+        self.assertEqual(self.env_file.read_text(), old)
+        self.assertEqual(self.enabled(), before, 'no slot changes')
+        self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()))
+        self.assertEqual(list(self.env_file.parent.glob('.runners.env*')), [], 'no temp file left behind')
+
+    def test_replace_config_without_drift_changes_nothing(self):
+        self.place_credential()
+        self.assertEqual(self.install('--no-build', '--replace-config').returncode, 0, 'a fresh host is seeded')
+        self.assertEqual(self.env_file.read_bytes(), (HERE / 'runners.env').read_bytes())
+        result = self.install('--no-build', '--replace-config')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.backups(), [], 'no backup when the files already match')
+        self.assertNotIn('replacing', result.stdout)
 
     def test_group_failure_leaves_slots_alone(self):
         self.place_credential()
@@ -1243,7 +1305,7 @@ class Installer(Stubbed):
         result = self.install('--no-build', '--config', str(EPYC_3HEAVY))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.env_file.read_bytes(), INTENT_CI1.read_bytes())
-        self.assertIn('keeping existing', result.stdout)
+        self.assertIn('WARNING: config drift: keeping existing', result.stdout)
         self.assertEqual(self.enabled(), ['github-runner@heavy-1.service', 'github-runner@heavy-2.service',
                                           'github-runner@xl-1.service'])
 
@@ -2146,6 +2208,10 @@ if 'tar -x' in command:
     members = tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read())).getnames()
 with open(os.environ['STUB_LOG'], 'a') as f:
     f.write(json.dumps({'cmd': 'ssh', 'dest': dest, 'opts': opts, 'command': command, 'members': members}) + '\n')
+# A host in STUB_SSH_DRIFT runs its own runners.env: install.sh warns as the real one does.
+drift = os.environ.get('STUB_SSH_DRIFT', '').split(',')
+if 'install.sh' in command and '--replace-config' not in command and dest.split('@')[-1] in drift:
+    print('install: WARNING: config drift: keeping existing /etc/github-runners/runners.env (differs from ...):')
 host, _, text = os.environ.get('STUB_SSH_FAIL', '').partition(':')
 if dest.endswith('@' + host) and text in command: sys.exit(255)
 '''
@@ -2187,7 +2253,7 @@ class Rollout(Stubbed):
                                 stdin=subprocess.DEVNULL, env={**self.env, **env})
         return result.returncode, result.stdout, result.stderr
 
-    def steps(self):
+    def steps(self, replace=False):
         out = []
         for call in self.calls('ssh'):
             self.assertIn('ConnectionAttempts=3', call['opts'], 'every ssh retries the connection')
@@ -2202,7 +2268,8 @@ class Rollout(Stubbed):
                 out.append((host, 'restart'))
             else:
                 config = f' --config /root/infra/runners/hosts/{host}.env' if host != 'intent-cache' else ''
-                self.assertEqual(call['command'], '/root/infra/runners/install.sh' + config)
+                flag = ' --replace-config' if replace else ''
+                self.assertEqual(call['command'], '/root/infra/runners/install.sh' + config + flag)
                 out.append((host, 'install'))
         return out
 
@@ -2272,6 +2339,33 @@ class Rollout(Stubbed):
                 self.assertNotIn('intent-ci3', [h for h, _ in steps])
                 self.assertIn('intent-ci2', err)
                 self.assertIn('rollout.sh intent-ci2 intent-ci3', err, 'the error gives the command to resume')
+
+    def test_rollout_warns_about_hosts_that_keep_their_own_config(self):
+        rc, out, err = self.rollout('intent-ci1', 'intent-ci2', 'intent-cache', STUB_SSH_DRIFT='intent-ci2,intent-cache')
+        self.assertEqual(rc, 0, err)
+        self.assertIn('config drift', out, "install.sh's warning and diff reach the operator")
+        self.assertIn('rollout.sh --replace-config intent-ci2 intent-cache\n', err,
+                      'the closing warning names the drifted hosts and the flag that applies the committed file')
+        self.log.write_text('')
+        rc, out, err = self.rollout('intent-ci1', 'intent-ci2')
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn('WARNING', err, 'no warning when every host matches')
+
+    def test_rollout_replace_config_passes_the_flag_to_each_install(self):
+        rc, out, err = self.rollout('--replace-config', 'intent-cache', 'intent-ci1', STUB_SSH_DRIFT='intent-ci1')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.steps(replace=True), [(h, s) for h in ('intent-cache', 'intent-ci1')
+                                                    for s in ('copy', 'install', 'restart')])
+        self.assertNotIn('WARNING', err)
+        self.log.write_text('')
+        rc, out, err = self.rollout('--replace-config', 'intent-ci1', 'intent-ci2', STUB_SSH_FAIL='intent-ci2:install.sh')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('rollout.sh --replace-config intent-ci2\n', err, 'the resume command keeps the flag')
+        self.log.write_text('')
+        rc, out, err = self.rollout('intent-ci1', '--replace-config')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('options go before the hosts', err)
+        self.assertEqual(self.calls('ssh'), [])
 
     def test_restart_idle_restarts_only_idle_slots_on_an_old_image(self):
         containers = self.dir / 'containers.json'

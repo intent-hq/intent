@@ -75,8 +75,8 @@ github-runner@<pool>-<n>.service ─ supervisor.sh <pool>-<n> ─┬─ GitHub A
 |---|---|---|
 | `Dockerfile`, `entrypoint.sh`, `fetch-release.sh` | image `intent-gh-runner:current` | One image for both pools: Ubuntu 24.04, build tools, pinned and checksummed runner, rustup, gh, Node, PowerShell, and tool-cache Python and Node; Rust toolchain baked; user `runner` (uid 1001); no sudo |
 | `supervisor.sh` | `/usr/local/lib/github-runners/` | One slot, one job: JIT-register, run the pinned container, drain on stop, deregister; `--plan` validates the config and lists the slots; `--host-check` checks the CPU sets against the host's cores and the slots' total memory against the `runners.slice` cap; `--memory-cap` prints that cap |
-| `runners.env` | `/etc/github-runners/runners.env` (once) | intent-cache's pools, slot counts, labels, CPU sets, memory (not secret) |
-| `hosts/*.env` | `/etc/github-runners/runners.env` (once, `install.sh --config`) | The same for runner-only hosts, one file per layout |
+| `runners.env` | `/etc/github-runners/runners.env` (once, or `install.sh --replace-config`) | intent-cache's pools, slot counts, labels, CPU sets, memory (not secret) |
+| `hosts/*.env` | `/etc/github-runners/runners.env` (once, `install.sh --config`; or with `--replace-config`) | The same for runner-only hosts, one file per layout |
 | `github-runner@.service` | `/etc/systemd/system/` | One instance per slot (`heavy-1`, `xl-1`, …); restarts the supervisor after every job |
 | `runners.slice` | `/etc/systemd/system/` | Parent cgroup of the containers at the cgroup root: CPU and IO weight 10 (`system.slice`: 100); `runners.slice.d/memory.conf` caps it at the host's RAM minus 9 GiB (116G on a 128 GB box) |
 | `cache-priority.conf` | `/etc/systemd/system/{caddy,sccache-webdav}.service.d/runners-priority.conf` | CPU and IO weight 1000 for the cache services (skipped where a service is not installed) |
@@ -383,6 +383,7 @@ From a checkout of this repository on your machine, with root SSH to the hosts:
 ```bash
 make runner-rollout                                # every host, intent-cache first
 make runner-rollout HOSTS="intent-ci1 intent-ci2"  # some hosts, in this order
+make runner-rollout REPLACE_CONFIG=1 HOSTS=intent-cache  # also apply the committed slot layout
 ```
 
 [`rollout.sh`](../infra/runners/rollout.sh) takes the hosts from the committed
@@ -391,7 +392,11 @@ fleet (as `fleet_slots.py` reads it) and, one host at a time:
 1. copies `infra/runners` to `/root/infra/runners` (replacing the old copy);
 2. runs `install.sh` (with `--config hosts/<host>.env` on a runner-only host),
    which builds the image and checks it before tagging it
-   `intent-gh-runner:current` (see below);
+   `intent-gh-runner:current` (see below). A host whose
+   `/etc/github-runners/runners.env` differs from its committed file keeps
+   its own; the installer prints the diff and the rollout ends with a warning
+   that names those hosts. `--replace-config` applies the committed file (see
+   Add or remove slots);
 3. restarts the idle slots on an old image: a `gh-runner-<slot>` container
    whose image is not `intent-gh-runner:current` and whose log has no
    `Running job`, with `systemctl restart --no-block github-runner@<slot>`. A
@@ -426,8 +431,8 @@ installs everything and leaves the slots off. `--no-build` skips the image
 build for configuration-only changes.
 
 Slot settings live in `/etc/github-runners/runners.env` (not secret; the
-installer copies [`runners.env`](../infra/runners/runners.env) once and never
-overwrites it; `--config FILE` seeds it from another file, such as one under
+installer copies [`runners.env`](../infra/runners/runners.env) once and
+overwrites it only with `--replace-config`; `--config FILE` seeds it from another file, such as one under
 `hosts/`): `GITHUB_ORG`, `RUNNER_GROUP` (name, default `intent-cache`), `RUNNER_GROUP_REPOS`,
 `RUNNER_NAME_PREFIX` (default `intent-cache`; unique per host),
 `RUNNER_FLEET_PREFIX` (default `intent-`; every host's prefix starts with it), `RUNNER_POOLS`,
@@ -437,18 +442,30 @@ next job.
 
 ## Add or remove slots
 
-Edit `/etc/github-runners/runners.env` (for example `HEAVY_SLOTS=2`, or a new
-pool added to `RUNNER_POOLS` with its own keys), check it, then apply:
+Change the host's committed file (`infra/runners/runners.env` for
+intent-cache, `infra/runners/hosts/<host>.env` otherwise; for example
+`HEAVY_SLOTS=2`, or a new pool added to `RUNNER_POOLS` with its own keys) in a
+PR. Once it merges, apply it from `main`:
 
 ```bash
-ssh root@intent-cache
-/usr/local/lib/github-runners/supervisor.sh --plan         # validates, lists slots
-/usr/local/lib/github-runners/supervisor.sh --host-check   # fits this host's CPUs and memory
-/root/infra/runners/install.sh --no-build
+make runner-rollout REPLACE_CONFIG=1 HOSTS=intent-cache
 ```
 
-The installer enables exactly the planned slots and drains and disables the
-rest; an invalid file, or one that does not fit the host, changes no slot.
+A plain rollout keeps the host's old file and only warns, because the
+installer never overwrites `/etc/github-runners/runners.env` on its own.
+`--replace-config` (`rollout.sh --replace-config HOST`, or
+`install.sh --replace-config` on the host) checks the committed file with
+`supervisor.sh --plan` and `--host-check` first, then saves the old file as
+`/etc/github-runners/runners.env.bak-<UTC time>` and installs the new one. A
+file that fails either check stops the install with the host's file and
+slots unchanged. The installer then enables exactly the planned slots and
+drains and disables the rest.
+
+In an emergency you can edit `/etc/github-runners/runners.env` on the host,
+check it with `/usr/local/lib/github-runners/supervisor.sh --plan` and
+`--host-check`, and apply it with `/root/infra/runners/install.sh --no-build`.
+Commit the same change afterwards: until then every rollout warns that the
+host differs.
 Keep CPU sets disjoint and the total memory (each pool's slots × its memory)
 at or under the `runners.slice` cap (the host's RAM in whole GiB minus 9 GiB:
 116G on a 128 GB box, 51G on a 64 GB box); `--host-check` enforces both.
