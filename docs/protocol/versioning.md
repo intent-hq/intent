@@ -1899,7 +1899,8 @@ against current main when implementing; a numeric version alone is never proof o
   disabled a disableable provider (18.1 changes the rule for a saved map; see
   [effective provider enablement](./methods/settings.md#effective-provider-enablement)). It is independent of installation, feature gates,
   authentication and readiness. Missing/malformed data withholds unsupported member
-  provider choices without changing current agent/model display or owner/legacy setup.
+  provider choices without changing current agent/model display (18.1 adds the owner
+  rule in [effective provider enablement](./methods/settings.md#effective-provider-enablement)).
 - `host.executionContext.gitCredentialPolicy` safely exposes the effective managed GitHub
   helper switch and owner setting name. Classified member Git/AI authorization failures
   carry owner-directed `ExecutionAuthorizationFailure`; configured is not proof of valid

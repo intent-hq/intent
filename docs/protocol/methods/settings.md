@@ -266,7 +266,11 @@ shows or offers providers (Settings toggles, model pickers, provider selectors,
 retry targets) reads `host.executionContext.enabledProviderIds` from the
 connected host, for owners as well as members. A client may show its own
 unconfirmed toggle optimistically until the next snapshot. When the projection
-is missing or malformed (older hosts), follow §5.49's conservative fallback.
+is missing or malformed, members follow §5.49's conservative fallback; an owner on
+a host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off).
+When writing the map while none is saved, save every disableable provider as on
+together with the change, so the first toggle does not turn the unset ones off.
 Older daemons applied only rule 1 and "explicit `false` is off", so they ran
 unset providers that a newer daemon with a saved map turns off.
 
@@ -670,8 +674,9 @@ separate from installation, feature/environment gates and authentication/readine
 clients never reconstruct it from those surfaces or local settings. Committed map
 changes, including entry removal or reset, and `model.defaultProvider` changes emit
 the complete sanitized execution-context snapshot. Missing
-or malformed projections on older hosts use §5.49's conservative member fallback;
-the owner's existing setup/enablement policy stays unchanged.
+or malformed projections use §5.49's conservative member fallback. An owner on a
+host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off), which is what it launches.
 
 Its `gitCredentialPolicy` projects only the effective managed-helper switch and
 the fixed setting name `sourceControl.github.exposeGitCredentialToChildren` for
