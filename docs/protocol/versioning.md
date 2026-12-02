@@ -2762,6 +2762,16 @@ that has idle local agents, or whose budget is over while its host still has hea
 machine also pushes its report when that answer changes. Older machines omit both fields
 and are read as before. No frame, method, event or error code changes.
 
+Also within 13.0 (additive MCP tool-result content, presence-detected; no method-catalog or
+wire-shape change, so no version bump): **PR state hints for agents**. The
+`ws.agent.snapshot()` `prs` labels (§5.5 "Per-turn agent state snapshot") may end in a
+parenthesized hint list — a blocked PR's reasons (`conflicts`, `checks failing`,
+`review required`, …) and `"<n> unpushed"` / `"diverged"` when a workspace checkout (worktree, registered git
+root, or a submodule of either) holds PR branch commits the PR head lacks — and `prs` also lists PRs only an active PR monitor tracks,
+grouped from the monitor's checklist. `ws.pr.snapshot` (§5.7) gains presence-detected
+`localAhead` and `localDiverged` with the same local-branch meaning. Local refs only, no
+fetch. Older daemons emit bare labels and omit both keys.
+
 Also within 13.0 (additive optional param, presence-detected; no method-catalog change, so no
 version bump): **host-wide browser tab listing** (§5.45). `browser.listTabs { hosted: true }`
 (no `workspaceId`) lists every open tab hosted by the caller's `client.hello` identity across
