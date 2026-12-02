@@ -3362,9 +3362,10 @@ interface LaunchCommand {
    (`finalPush` reports that push) and removes only the sharing agent's own
    directory.
 6. **Owner's final stop.** Before step 1 of the
-   [final stop](#final-stop-nodeprotocol-9), the machine stops every agent that
-   shares the owner's checkout: their script runs, then their providers, as a
-   plain stop does (each journals `exited` and pushes at exit). Then the
+   [final stop](#final-stop-nodeprotocol-9), the machine stops the script runs
+   of every agent that shares the owner's checkout, running or already
+   stopped, then the providers of those still running, as a plain stop does
+   (each journals `exited` and pushes at exit). Then the
    owner's final stop goes on as usual and removes the checkout. The backend
    gets no stop acknowledgement for those agents; their sessions stay, and
    their next launch fails `node-checkout-failed` as in 1.
@@ -4774,9 +4775,13 @@ dropped.
   link (at most 45 s without heartbeats), every script of that binding, so a
   backend that cannot reach the machine sends nothing and waits for nothing.
   Revocation (`401` or a `1008` close) ends the link the same way. The machine
-  also stops an agent's scripts before it removes the agent's worktree,
-  including on the agent's own `stop`. In every case no script process stays on
-  the machine.
+  also stops an agent's scripts before it removes the agent's worktree (its
+  final `stop`). In every case no script process stays on the machine once its
+  agent is gone. A plain `stop` (the backend's idle reap or an eviction) stops
+  only the agent's provider: its script runs keep going and still send
+  `scriptExited`, which wakes the agent as a local run's exit does
+  (intent-hq/intent#10384). Machines before this change also stopped the
+  scripts on a plain `stop`.
 - **Mixed versions.** The machine routes `workspace_api` frames with its own
   table ([workspace API on the machine](#workspace-api-on-the-machine)), so a
   remote agent's `ws.script.*` calls reach the backend only from a machine that
