@@ -121,7 +121,9 @@ splash remains; do not restart. Keep the tab open for HMR.
 
 Capture a named preview with `make sandbox-shot PREVIEW=<id> STATE=<state>` (`THEME`, `WIDTH`, `OUT`);
 use `ws.browser.screenshot` only for the full app (`make sandbox-seed` gives a stack sandbox a
-note with sample links; cloudlands-fe#4851 shipped without them). Append evidence to the task note:
+note with sample links; cloudlands-fe#4851 shipped without them; `MIRROR=1|agent` adds a tab from
+another computer, `MIRROR_HOLD=1` keeps that computer online — intent#10555 took an hour to fake one).
+Append evidence to the task note:
 
 | Claim | Command | Result | Artifact |
 |---|---|---|---|
