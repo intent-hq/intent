@@ -26,6 +26,18 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive send priority, queue mode, row field and capability;
+capability-gated, so no version bump): **agent steer**
+([§5.5](./methods/agents.md#steering-a-running-turn)).
+`server.capabilities.agentSteer: 1` gates it. Adds `priority: "steer"` to
+`agent.sendMessage` and `agent.sendToTask`, `mode?: "interrupt" | "steer"` to
+`agent.sendQueuedMessageNow`, the `AgentLite.steerable` field,
+`agent:updated { agentId, steerable }`, the `steer-unsupported` refusal and the
+`messageMetadata.delivery: "steer"` row marker. The `ws.agent.send` /
+`ws.agent.sendToTask` bindings steer a busy steerable target by default. Older daemons
+omit the capability and field, and treat `"steer"` as queue-if-busy. No store
+migration.
+
 Also within 18.1 (placement behavior; no new field, so no version bump): **open
 placements follow the strategy**. A create whose placement is open (none, or only
 `os`, `arch`, `target: "remote"`) tries the creating agent's own place first when it

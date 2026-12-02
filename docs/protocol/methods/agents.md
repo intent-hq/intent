@@ -19,7 +19,7 @@ The largest namespace. Every `agent.*` method is served daemon-primary by `inten
 | agent.delegate | workspaceId (req) + delegate opts (taskNoteId?, noteId?, taskText?, agentInstructions?, specialist?, model?, provider?, reasoningEffort?, behaviorPrompt?, waitMode?, skipAutoCommit?, isolation?, force?: bool, placement?, tasks?: [taskNoteId \| { taskNoteId, specialist?, model?, provider?, reasoningEffort?, placement? }]) | `{ ok: true, agentId, name, provider?, effectiveIsolation? }` (single-task form; see the batch form below) — details below the table. |
 | agent.sendToTask | taskNoteId (req), message (req), priority?, messageMetadata? | service result — `priority: "interrupt"` preempts the assignee's in-flight turn keep-alive (the agent process is never killed) and delivers immediately instead of the plain persist. **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.sendToTask` binding resolves an omitted (or `null`) `priority` to `"interrupt"` before calling this RPC — the explicit `priority: "queue"` opt-out restores queue-if-busy delivery by mapping to `"normal"`, and every other explicit value passes through unchanged; the wire default for an omitted `priority` on this RPC itself is unchanged (plain persist / queue-if-busy). `messageMetadata` is the same opaque per-message payload as `agent.sendMessage`, persisted on the assignee's user message row; it is threaded through both the runtime turn path and the store-only fallback (read-only wiring with no agent manager), so attribution is consistent across deployments. **Pending questions (v9.5, [intentd#1710](https://github.com/intent-hq/intentd/pull/1710)):** the assignee's pending structured-question marker (§5.5 "Pending questions") does not gate this delivery — the message delivers (or queues on the ordinary busy path) on the runtime and store-only paths alike, and the marker survives it; the v2.8 `heldForQuestions: true` park result is retired |
 | agent.sendMessage | agentId (req), content (req), workspaceId (req), messageId?, imageBlocks?, fileBlocks?, priority?, noteIds?, stdinContext?, contextReferences?, messageMetadata?, model?, assistantMessageId?, assistantAppMessageId?, userAppMessageId?, interpretCommands? *(conversation goal)* | { success, queued, messageId? \| queuedMessage?, turnId? } — details below the table. With `interpretCommands: true`, a `/goal` command answers `{ success: true, queued: false, command }` instead; see [Conversation goal](#conversation-goal). |
-| agent.sendQueuedMessageNow | agentId (req), messageId (req), workspaceId (req) | { success: true, queued: false, messageId, turnId } on the atomic send — details below the table. |
+| agent.sendQueuedMessageNow | agentId (req), messageId (req), workspaceId (req), mode? *(`"interrupt"` \| `"steer"`, agent steer)* | { success: true, queued: false, messageId, turnId } on the atomic send — details below the table. |
 | agent.sendQueuedMessagesNow | agentId (req), workspaceId (req), messageIds (req, nonempty array of distinct nonempty strings) | `{ success: true, queued, messageIds, turnId?, quarantined? }`. Explicitly sends exactly the selected ready entries as one batch in existing queue order, with at most one keep-alive preemption. Validates the whole selection under the queue lock before dequeue or preemption: missing/stale/foreign IDs, duplicates, editing entries, unexpired holds, imported unbound human instructions and script-monitor wake entries (`messageMetadata.type: "script_monitor_wake"` with `monitorId` and without `remoteAgentId`; a [machine-run wake](./scripts.md#wakes-of-machine-run-monitors) is an ordinary entry) return `-32602` without sending any selected entry. Script-monitor wakes retain their individual monitor admission and lifecycle fence. Guest collaborators may select only entries visible in their `agent.getQueue`; original authorship, attachments and per-entry transcript rows are preserved. Unselected and later-arriving entries remain queued. `queued: false` carries the head entry’s `turnId`; all row echoes share it and precede the single shrunk `agent:queue:updated`, with one `agent:queue:processing` event. `queued: true` omits `turnId`: a startup/slot race restores the complete batch at the queue front; a partial transcript persistence failure parks the agent in Error and restores the batch in order, retaining entry IDs and skipping already-persisted rows on retry. Quarantine returns `queued: true, quarantined: true` without popping or preempting. `messageIds` always lists the selected IDs in queue order. A repeated request after delivery returns `-32602`; clients must refresh the queue rather than retry blindly. Requires the runtime agent manager; store-only configurations return unsupported without changing the queue. |
 | agent.dismissQuestions *(v2.8; model notice added within v4.3, intentd#892)* | agentId (req), messageId (req), workspaceId (req) | { success: true, dismissedQuestionsMessageId } — details below the table. |
 | agent.resolveProposal *(v8.7, [intentd#1581](https://github.com/intent-hq/intentd/pull/1581))* | agentId (req), proposalId (req), outcome (req: `"applied"` \| `"dismissed"`), detail?, workspaceId (req) | { success: true, proposalId, outcome } — details below the table. |
@@ -391,7 +391,8 @@ No method, event or error number is added; the method catalog is unchanged.
   The auto-queue-on-failure fallback below applies only to store-append failures on an EXISTING agent (e.g. a duplicate client-supplied `messageId`); an agent deleted mid-send (between the validation and the append) is also rejected with the same `-32602` instead of auto-queueing.
   `priority: "interrupt"` preempts an in-flight turn instead of queueing: the current turn is cancelled keep-alive (`session/cancel` + one terminal `agent:stream:end`; the agent process is never killed) and the message streams immediately as a fresh turn on the same session (`queued: false`); the pending queue is preserved and drains afterwards.
   On an idle agent, interrupt priority falls through to the normal send path.
-- **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.send` / `ws.agent.sendToTask` bindings resolve an omitted (or `null`) `priority` to `"interrupt"` at the binding layer — A2A sends interrupt by default — with the explicit `priority: "queue"` opt-out mapping to `"normal"` (queue-if-busy) and every other explicit value passing through unchanged.
+  `priority: "steer"` (`agentSteer: 1`) adds the message to the running turn without cancelling it; see [Steering a running turn](#steering-a-running-turn).
+- **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.send` / `ws.agent.sendToTask` bindings resolve an omitted (or `null`) `priority` to `"interrupt"` at the binding layer — A2A sends interrupt by default (with `agentSteer: 1`, a busy steerable target is steered instead; see [Steering a running turn](#steering-a-running-turn)) — with the explicit `priority: "queue"` opt-out mapping to `"normal"` (queue-if-busy) and every other explicit value passing through unchanged.
   Binding-local by design: the wire default for an omitted `priority` on this RPC (the FE front door, internal wakes, automated deliveries) remains queue-if-busy.
 - **Zero-output interrupt → combined delivery ([monorepo#1014](https://github.com/intent-hq/monorepo/issues/1014)):** when the preempted turn produced no assistant output (the provider drops the cancelled prompt), the preempted user message's text and attachments are delivered AHEAD of the interrupt message inside the SAME `session/prompt`, so both messages are honored in original order — the original is NOT re-queued, the queue stays untouched, and both already-persisted user rows stay intact (the combined prompt is wire-only, never re-persisted).
   If the turn has already progressed (any assistant/tool/system row after the last user row — excluding the still-empty interrupted marker row the preemption itself just persisted, §7.2 always-persist semantics within v4.5), only the interrupt message is delivered.
@@ -1409,6 +1410,70 @@ agent's live work for both direct user retirement and MCP self-retirement:
   re-arms with `ws.agent.watch`). Restore is likewise silent for the workspace `unread`
   state — no stored-flag write, no `workspace:attention-changed`; reads re-derive (see
   the `agent.restore` row above).
+
+#### Steering a running turn
+
+A user or agent can add a message to a running turn without cancelling it. The agent
+reads the message while it works and the turn continues. Exact integer
+`client.hello.server.capabilities.agentSteer: 1` (also on `system.capabilities`)
+advertises the whole contract below. Older daemons omit it, and treat
+`priority: "steer"` as an ordinary queue-if-busy send.
+
+**Per-agent support.** `AgentLite.steerable` (and the `agent.getSession` session form)
+is `true` when the agent's live provider session can take a steer, `false` when it
+cannot, and omitted by older daemons. The daemon sets it at each provider handshake:
+
+| Provider | Rule | Wire to the adapter |
+|---|---|---|
+| Any ACP adapter | `initialize` result `_meta.steering.supported === true` (Claude Code and Codex adapters) | `_session/steering { sessionId, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } }` |
+| Google Antigravity (`agy acp`) | Provider rule; agy does not advertise it | A second `session/prompt` while the first runs |
+| Every other provider | — | `steerable: false` |
+
+The value is `false` before the first handshake and after the provider process stops.
+A change emits `agent:updated { agentId, steerable }`. Clients show a Steer action only
+while the agent is busy and `steerable` is `true`.
+
+**`priority: "steer"`** on `agent.sendMessage` and `agent.sendToTask`:
+
+1. The agent has a running, cancellable turn and is steerable: the daemon persists the
+   user row, emits its `agent:message`, and sends the steer. The running turn continues.
+   The result is `{ success: true, queued: false, messageId, turnId }`, where `turnId`
+   is the running turn's id. No new turn starts and no `agent:stream:end` is emitted
+   for the steer.
+2. The agent is idle: ordinary send. A new turn starts.
+3. The turn is still starting (busy slot claimed, no cancellable turn yet), or the
+   adapter answers `{ outcome: "promptRequired" }` because the turn ended first: the
+   message queues as an ordinary entry (`queued: true`) and drains as a new turn.
+4. The agent is busy and not steerable: `-32602` with
+   `error.data = { code: "steer-unsupported", agentId }`. No row, no queue entry, no
+   state change.
+
+The persisted user row carries `messageMetadata.delivery: "steer"` (merged into any
+caller `messageMetadata`). Clients may mark the row as a steer.
+
+**`agent.sendQueuedMessageNow { mode?: "interrupt" | "steer" }`.** Default
+`"interrupt"` (unchanged). With `"steer"`, the dequeued entry is delivered under the
+`priority: "steer"` rules above. A busy, non-steerable agent answers
+`steer-unsupported` and the entry stays in the queue.
+
+**One Intent turn.** A steered turn stays one turn for clients, whatever the adapter
+does:
+
+- Antigravity: the first `session/prompt` resolves `end_turn` as soon as the second
+  arrives. The daemon does not end the turn at that result; the turn ends when the
+  second prompt resolves.
+- Claude Code: the adapter can resolve the prompt while work continues (Claude moves
+  the running command to the background, and the rest of the work arrives after a
+  background-task notification). The daemon keeps the agent busy while a Claude
+  background task is live; output after the prompt result joins an implicit turn that
+  does not settle until no background task is live and no `session/update` arrived
+  for the settle window.
+
+**Agent bindings.** `ws.agent.send` and `ws.agent.sendToTask` resolve an omitted (or
+`null`) `priority` to `"steer"` when the target is busy and steerable, else to
+`"interrupt"` (unchanged). Explicit `"interrupt"`, `"queue"` and `"steer"` pass
+through (`"queue"` maps to `"normal"` as before). The wire default for an omitted
+`priority` on the RPCs stays queue-if-busy.
 
 #### Conversation goal
 
