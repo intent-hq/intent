@@ -3060,8 +3060,10 @@ fall back to its legacy non-git create path.
 
 *(Additive; `server.capabilities.workspaceLineage: 1`.)* A workspace can record the
 workspace it started from, its **parent**. Lineage lets agents in a parent and its
-children read and message each other ([`ws.crossWorkspace.*`](./misc-namespaces.md#511-crossworkspace-primitive-specialist-repo))
-and lets clients show related workspaces together.
+children read and message each other, and lets **siblings** (other children of the same
+visible parent) read each other ([`ws.crossWorkspace.*`](./misc-namespaces.md#lineage-access));
+it also lets clients show related workspaces together. Agents see the parent, children
+and siblings in `ws.workspace.details()` as `parent`, `children` and `siblings`.
 
 **Row field.** `Workspace.parentWorkspaceId?: string` names the parent. It is omitted
 when the workspace has no parent (presence-detected) and is carried on every `Workspace`

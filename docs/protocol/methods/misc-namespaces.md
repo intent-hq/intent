@@ -7,8 +7,8 @@ Routing-only `workspaceId?` additions below are [prepared contract fields](../wo
 | Method | Params | Result |
 | --- | --- | --- |
 | crossWorkspace.listSiblings | workspaceId (req), includeRetired?: boolean (default false, protocol 15.2) | sibling workspaces of the given workspace; retired workspaces only with `includeRetired: true` ([Retired workspaces](./workspace.md#retired-workspaces)). Siblings are workspaces with the same non-empty GitHub `repositoryOwner`/`repositoryName` (case-insensitive, trailing `.git` tolerated) OR an identical non-empty source `repositoryPath`; a caller with neither errors as not associated with a repository |
-| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent or child; any other target is denied). Bounded: see "Bounded `crossWorkspace.readNote`" below |
-| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent or child; any other target is denied) |
+| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied). Bounded: see "Bounded `crossWorkspace.readNote`" below |
+| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied) |
 | primitive.addReference | noteId (req), semanticId (req), description (req), snapshot? | { ok, primitiveId, noteId } |
 | primitive.addCli | noteId (req), command (req), description (req), workingDirectory? | { ok, primitiveId, noteId } |
 | primitive.addPatch | noteId (req), filePath (req), diff (req), description (req) | { ok, primitiveId, noteId } |
@@ -27,17 +27,23 @@ Routing-only `workspaceId?` additions below are [prepared contract fields](../wo
 *(Additive; `server.capabilities.workspaceLineage: 1`.)* A workspace's direct
 [lineage relatives](./workspace.md#workspace-lineage) — its parent and its children —
 pass the `crossWorkspace.readNote` / `crossWorkspace.listNotes` target check in any
-repository, in both directions. Grandparents and children of the same parent are not
-relatives (they still pass when they share the repository). The caller must be a member
-of the target, and an id that names no visible workspace is denied as for any
-non-sibling. Lineage access is off while the caller's workspace has guest collaborators
-(agents act for the owner, so a guest must not reach a relative through them): lineage
-reads and sends then fail with `-32003` (forbidden); same-repository sibling reads are
-unchanged. `crossWorkspace.listSiblings` is unchanged.
+repository, in both directions. So do its **lineage siblings**: the other children of
+the same parent, while that parent is visible (it exists, is not deleted, is not the
+virtual Assistant workspace or a home record, and the caller is a member of it). Siblings
+of a deleted or invisible parent are not related. Siblings are readable but not
+messageable: `send` accepts the parent and children only. Grandparents, cousins and other
+workspaces are not relatives (they still pass the note reads when they share the
+repository). The caller must be a member of the target, and an id that names no visible
+workspace is denied as for any non-sibling. Lineage access is off while the caller's
+workspace has guest collaborators (agents act for the owner, so a guest must not reach a
+relative through them): lineage reads and sends then fail with `-32003` (forbidden);
+same-repository sibling reads are unchanged. `crossWorkspace.listSiblings` is unchanged:
+it lists same-repository siblings, not lineage siblings.
 
 Agents also get three binding-only `ws.crossWorkspace` methods (no wire method; they
 reuse the Assistant's agent reads and send) that accept lineage relatives. The two reads
-also accept the caller's own workspace (it can already read its own agents); `send` does not:
+also accept lineage siblings and the caller's own workspace (it can already read its own
+agents); `send` accepts neither:
 
 - `listAgents(targetWorkspaceId, { includeCompleted? }?)` → `{ workspaceId, workspaceTitle, agents }`:
   the target's top-level and delegated agents (`{ id, name, status, parentAgentId?, taskNoteId?, lastActivity? }`).
@@ -50,12 +56,15 @@ also accept the caller's own workspace (it can already read its own agents); `se
   recipient sees an agent-origin message attributed to the sending agent and its
   workspace.
 
-A non-relative target, an agent that is not in the target workspace, or a target the
-caller cannot see fails with a not-found error naming the lineage rule. `send` to a deleted
+A non-relative target (for `send`, a sibling too), an agent that is not in the target
+workspace, or a target the caller cannot see fails with a not-found error naming the
+lineage rule. `send` to a deleted
 agent, or from a caller that is not an active agent of this workspace, is an invalid-params
 error. `ws.workspace.details()`
-adds `parent` (`{ id, title, status, link, markdownLink }` or `null`) and `children` (an
-array of the same shape, oldest first). Deleted relatives are left out.
+adds `parent` (`{ id, title, status, link, markdownLink }` or `null`), `children` (an
+array of the same shape, oldest first) and `siblings` (the parent's other children, same
+shape, oldest first; empty when the parent is absent or not visible). Deleted relatives,
+and siblings the caller is not a member of, are left out.
 
 **Bounded `crossWorkspace.readNote`** *(behaviour change; bounded reads, see §5.2 "Bounded note and comment reads")*. Every read
 fits the 500 KiB read payload budget. `content` and `numberedContent` carry a window of the
