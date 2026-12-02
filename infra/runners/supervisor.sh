@@ -75,9 +75,9 @@ load_config() {
   RUNNER_NETWORK=gh-runners
   RUNNER_BRIDGE=gh-runners0
   RUNNER_POOLS=heavy
-  HEAVY_SLOTS=3
+  HEAVY_SLOTS=2
   HEAVY_LABELS=self-hosted,linux,x64,intent-cache,intent-cache-bigmem
-  HEAVY_CPUSETS="0-3,12-15 4-7,16-19 8-11,20-23"
+  HEAVY_CPUSETS="0-3,12-15 4-7,16-19"
   HEAVY_MEMORY=36g
   HEAVY_PIDS=16384
   HEAVY_SHM=1g

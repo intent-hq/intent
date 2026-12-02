@@ -565,17 +565,6 @@ class Supervisor(Stubbed):
         self.assertIn("runner group 'intent-cache' not found", err)
         self.assertFalse([c for c in self.calls('curl') if c['method'] == 'POST'])
 
-    def test_third_heavy_slot_takes_the_last_four_cores(self):
-        rc, out, err = self.run_supervisor('heavy-3')
-        self.assertEqual(rc, 0, err)
-        body = json.loads([c for c in self.calls('curl') if c['method'] == 'POST'][0]['body'])
-        self.assertEqual(body['labels'], ['self-hosted', 'linux', 'x64', 'intent-cache', 'intent-cache-bigmem', 'intent-host-intent-cache'])
-        self.assertRegex(body['name'], r'^intent-cache-heavy-3-\d+$')
-        argv = ' '.join([c for c in self.calls('docker') if c['argv'][0] == 'run'][0]['argv'])
-        for flag in ('--name gh-runner-heavy-3', '--cpus 8 --cpuset-cpus 8-11,20-23 --memory 36g',
-                     '--pids-limit 16384', '--shm-size 1g'):
-            self.assertIn(flag, argv)
-
     def test_single_cpu_pool_slot(self):
         # No committed host has a 1-CPU pool any more (those jobs run on free
         # GitHub-hosted runners), but a config may still define one.
@@ -595,7 +584,7 @@ class Supervisor(Stubbed):
     def test_plan_lists_every_slot(self):
         rc, out, err = self.run_supervisor('--plan')
         self.assertEqual(rc, 0, err)
-        self.assertEqual(out.split(), ['heavy-1', 'heavy-2', 'heavy-3'])
+        self.assertEqual(out.split(), ['heavy-1', 'heavy-2'])
         self.assertEqual(self.calls(), [], 'planning touches neither GitHub nor Docker')
         self.config.write_text('GITHUB_ORG=example-org\nRUNNER_POOLS=big\nBIG_SLOTS=2\nBIG_LABELS=self-hosted,big\nBIG_CPUSETS=0-3,12-15 4-7,16-19\nBIG_MEMORY=8g\n')
         rc, out, err = self.run_supervisor('--plan')
@@ -607,7 +596,7 @@ class Supervisor(Stubbed):
 
     def test_plan_rejects_bad_pools(self):
         for config, message in (
-                ('HEAVY_SLOTS=4\n', 'only 3 entries in CPUSETS'),
+                ('HEAVY_SLOTS=3\n', 'only 2 entries in CPUSETS'),
                 ('HEAVY_CPUSETS=0-3,12-15 x 8-11,20-23\n', "bad CPUSETS entry 'x'"),
                 ('HEAVY_MEMORY=lots\n', 'MEMORY must look like 40g'),
                 ('RUNNER_POOLS=heavy extra\n', 'pool extra: SLOTS must be a number'),
@@ -632,10 +621,22 @@ class Supervisor(Stubbed):
                 self.config.write_text(config)
                 rc, out, err = self.run_supervisor('--plan')
                 self.assertEqual(rc, 0, err)
-                self.assertEqual(out.split(), ['heavy-1', 'heavy-2', 'heavy-3'])
+                self.assertEqual(out.split(), ['heavy-1', 'heavy-2'])
+
+    def test_second_heavy_slot_takes_the_next_four_cores(self):
+        rc, out, err = self.run_supervisor('heavy-2')
+        self.assertEqual(rc, 0, err)
+        body = json.loads([c for c in self.calls('curl') if c['method'] == 'POST'][0]['body'])
+        self.assertEqual(body['labels'], ['self-hosted', 'linux', 'x64', 'intent-cache', 'intent-cache-bigmem', 'intent-host-intent-cache'])
+        self.assertRegex(body['name'], r'^intent-cache-heavy-2-\d+$')
+        argv = ' '.join([c for c in self.calls('docker') if c['argv'][0] == 'run'][0]['argv'])
+        for flag in ('--name gh-runner-heavy-2', '--cpus 8 --cpuset-cpus 4-7,16-19 --memory 36g',
+                     '--pids-limit 16384', '--shm-size 1g'):
+            self.assertIn(flag, argv)
 
     def test_unconfigured_slot(self):
-        for slot in ('heavy-4', 'small-1', 'other-1'):
+        # heavy-3 was retired on intent-cache to give the cache back four cores.
+        for slot in ('heavy-3', 'heavy-4', 'small-1', 'other-1'):
             with self.subTest(slot=slot):
                 rc, _, err = self.run_supervisor(slot)
                 self.assertNotEqual(rc, 0)
@@ -772,7 +773,7 @@ class Supervisor(Stubbed):
         self.config.write_text(path.read_text().replace('GITHUB_ORG=intent-hq', 'GITHUB_ORG=example-org'))
 
     def test_committed_layouts_plan(self):
-        for path, slots in ((HERE / 'runners.env', ['heavy-1', 'heavy-2', 'heavy-3']),
+        for path, slots in ((HERE / 'runners.env', ['heavy-1', 'heavy-2']),
                             *((path, ['xl-1', 'heavy-1', 'heavy-2']) for path in CI_HOSTS),
                             (EPYC_3HEAVY, ['heavy-1', 'heavy-2', 'heavy-3']),
                             (EPYC_64G_4HEAVY, ['heavy-1', 'heavy-2', 'heavy-3', 'heavy-4'])):
@@ -923,7 +924,7 @@ class Supervisor(Stubbed):
         self.config.write_text('HEAVY_SLOTS=4\n')
         rc, _, err = self.run_supervisor('--host-check', RUNNERS_SYSFS_CPU=str(ryzen))
         self.assertNotEqual(rc, 0)
-        self.assertIn('only 3 entries in CPUSETS', err)
+        self.assertIn('only 2 entries in CPUSETS', err)
         self.assertEqual(self.calls(), [])
 
     def host_check(self, config, sysfs, meminfo):
@@ -968,7 +969,8 @@ class Supervisor(Stubbed):
                               ('17409m', '51.01'), ('18g', '54'), ('17825793k', '51.01')):
             with self.subTest(memory=memory):
                 # 17g slots are below the bigmem floor, so they carry only intent-cache.
-                self.config.write_text(f'GITHUB_ORG=example-org\nHEAVY_MEMORY={memory}\nHEAVY_LABELS=self-hosted,linux,x64,intent-cache\n')
+                self.config.write_text(f'GITHUB_ORG=example-org\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n'
+                                       f'HEAVY_MEMORY={memory}\nHEAVY_LABELS=self-hosted,linux,x64,intent-cache\n')
                 rc, _, err = self.host_check(self.config, ryzen, MEMINFO_64G)
                 if total is None:
                     self.assertEqual(rc, 0, err)
@@ -1131,9 +1133,9 @@ class Installer(Stubbed):
         self.place_credential()
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        default = [f'github-runner@heavy-{n}.service' for n in range(1, 4)]
+        default = [f'github-runner@heavy-{n}.service' for n in range(1, 3)]
         self.assertEqual(self.enabled(), default)
-        self.assertIn(['enable', 'github-runner@heavy-3.service'], self.systemctl())
+        self.assertIn(['enable', 'github-runner@heavy-2.service'], self.systemctl())
         rows = [json.loads(line) for line in self.log.read_text().splitlines()]
         put = [i for i, r in enumerate(rows) if r['cmd'] == 'curl' and r['method'] == 'PUT']
         enable = [i for i, r in enumerate(rows) if r['cmd'] == 'systemctl' and r['argv'][0] == 'enable' and 'runner@' in r['argv'][-1]]
@@ -1141,11 +1143,11 @@ class Installer(Stubbed):
         self.assertFalse([a for a in self.systemctl() if a[:2] == ['enable', '--now']], 'no blocking starts')
 
         self.log.write_text('')
-        self.env_file.write_text(self.env_file.read_text().replace('HEAVY_SLOTS=3', 'HEAVY_SLOTS=2'))
+        self.env_file.write_text(self.env_file.read_text().replace('HEAVY_SLOTS=2', 'HEAVY_SLOTS=1'))
         result = self.install('--no-build')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.enabled(), ['github-runner@heavy-1.service', 'github-runner@heavy-2.service'])
-        self.assertIn(['disable', '--now', 'github-runner@heavy-3.service'], self.systemctl())
+        self.assertEqual(self.enabled(), ['github-runner@heavy-1.service'])
+        self.assertIn(['disable', '--now', 'github-runner@heavy-2.service'], self.systemctl())
         self.assertFalse(any(c['argv'][0] == 'build' for c in self.calls('docker')))
         self.assertNotIn(['restart', 'docker'], self.systemctl())
 
@@ -1154,36 +1156,29 @@ class Installer(Stubbed):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.enabled(), [])
 
-    def test_retiring_the_small_pool_drains_it_and_starts_heavy_3(self):
-        # The intent-cache rollout: the host still runs the old 2 heavy + 6
-        # small layout; replacing /etc/github-runners/runners.env with the
-        # committed file disables every small slot and enables heavy-3, and the
-        # cache keeps its CPU and IO weight drop-ins.
+    def test_rollout_drains_heavy_3_and_keeps_the_other_slots(self):
+        # The intent-cache rollout: the host still runs the old three-heavy
+        # layout; replacing /etc/github-runners/runners.env with the committed
+        # file disables heavy-3 only, and the cache keeps its weight drop-ins.
         self.place_credential()
         self.env_file.parent.mkdir(parents=True, exist_ok=True)
-        self.env_file.write_text(
-            'RUNNER_POOLS=heavy small\nHEAVY_SLOTS=2\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19\nHEAVY_MEMORY=48g\n'
-            'SMALL_SLOTS=6\nSMALL_LABELS=self-hosted,linux,x64,intent-cache-small\n'
-            'SMALL_CPUSETS=8 9 10 20 21 22\nSMALL_MEMORY=3g\n')
+        self.env_file.write_text('RUNNER_POOLS=heavy\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n')
         result = self.install('--no-build')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.enabled(), sorted(['github-runner@heavy-1.service', 'github-runner@heavy-2.service'] +
-                                                [f'github-runner@small-{n}.service' for n in range(1, 7)]))
+        self.assertEqual(self.enabled(), [f'github-runner@heavy-{n}.service' for n in range(1, 4)])
 
         self.log.write_text('')
         self.env_file.write_bytes((HERE / 'runners.env').read_bytes())
         result = self.install('--no-build')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.enabled(), [f'github-runner@heavy-{n}.service' for n in range(1, 4)])
-        for n in range(1, 7):
-            self.assertIn(['disable', '--now', f'github-runner@small-{n}.service'], self.systemctl())
-        self.assertIn(['enable', 'github-runner@heavy-3.service'], self.systemctl())
+        self.assertEqual(self.enabled(), ['github-runner@heavy-1.service', 'github-runner@heavy-2.service'])
+        self.assertIn(['disable', '--now', 'github-runner@heavy-3.service'], self.systemctl())
         self.assertFalse([a for a in self.systemctl() if a[0] == 'restart' and a[1] != 'docker'],
                          'heavy-1 and heavy-2 keep their running jobs')
         units = self.prefix / 'etc/systemd/system'
         for name in ('caddy.service', 'sccache-webdav.service'):
             self.assertEqual((units / f'{name}.d/runners-priority.conf').read_bytes(), (HERE / 'cache-priority.conf').read_bytes(),
-                             'with no reserved core, the cache relies on its CPU and IO weights')
+                             'the cache still outranks the slots on the CPUs they share with it')
 
     def test_group_failure_leaves_slots_alone(self):
         self.place_credential()
@@ -1202,7 +1197,7 @@ class Installer(Stubbed):
         self.log.write_text('')
         result = self.install('--no-build')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('only 3 entries in CPUSETS', result.stderr)
+        self.assertIn('only 2 entries in CPUSETS', result.stderr)
         self.assertEqual(self.enabled(), before)
         self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()))
 
@@ -1294,7 +1289,7 @@ class Installer(Stubbed):
         self.place_credential()
         self.assertEqual(self.install('--no-build').returncode, 0)
         before = self.enabled()
-        self.assertEqual(len(before), 3)
+        self.assertEqual(len(before), 2)
         fake_cpus(self.sysfs, 16, 16)  # the intent-cache layout splits cores on this topology
         self.log.write_text('')
         result = self.install('--no-build')
@@ -1499,7 +1494,7 @@ class Installer(Stubbed):
         result = self.install('--no-build')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('lockdown: ufw active, incoming denied, SSH only on tailscale0', result.stdout)
-        self.assertEqual(len(self.enabled()), 3)
+        self.assertEqual(len(self.enabled()), 2)
 
     def test_skip_lockdown_check_installs_an_open_host(self):
         self.ufw_status.write_text('Status: inactive\n')
@@ -1510,7 +1505,7 @@ class Installer(Stubbed):
         result = self.install('--no-build', '--skip-lockdown-check')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('WARNING: --skip-lockdown-check', result.stdout)
-        self.assertEqual(len(self.enabled()), 3)
+        self.assertEqual(len(self.enabled()), 2)
         (self.bin / 'ufw').unlink()
         result = self.install('--no-build', '--skip-lockdown-check')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1772,7 +1767,7 @@ esac
         # With a host, every leg targets intent-host-<host> (supervisor.sh
         # registers it), one leg per slot, and the limits are that host's exactly.
         gib = 2 ** 30
-        expected = {'intent-cache': (3, 36, 0), **{path.stem: (2, 30, 1) for path in CI_HOSTS}}
+        expected = {'intent-cache': (2, 36, 0), **{path.stem: (2, 30, 1) for path in CI_HOSTS}}
         for host, (heavy, heavy_gib, xl) in expected.items():
             with self.subTest(host=host):
                 rc, out, err = self.smoke_plan('--host', host)
@@ -1871,27 +1866,27 @@ esac
         return result.returncode, result.stdout, result.stderr, calls
 
     def test_fleet_slots_totals_each_pool(self):
-        # runners.env (3 bigmem heavy) + intent-ci1 (1 xl, 2 bigmem heavy) + a 64 GB
+        # runners.env (2 bigmem heavy) + intent-ci1 (1 xl, 2 bigmem heavy) + a 64 GB
         # host (4 heavy, too small for bigmem); a layout template is not a host.
         ci1 = INTENT_CI1.read_text()
         small = EPYC_64G_4HEAVY.read_text().replace(
             f"RUNNER_NAME_PREFIX={read_env(EPYC_64G_4HEAVY)['RUNNER_NAME_PREFIX']}", 'RUNNER_NAME_PREFIX=intent-ci9')
         template = ci1.replace('RUNNER_NAME_PREFIX=intent-ci1', 'RUNNER_NAME_PREFIX=intent-runner-9')
         files = {'intent-ci1.env': ci1, 'intent-ci9.env': small, 'template.env': template}
-        for args, totals in (((), 'heavy=9\nbigmem=5\nxl=1\n'),
-                             (('--without', 'intent-ci1'), 'heavy=7\nbigmem=3\nxl=0\n'),
-                             (('--without', 'intent-ci9'), 'heavy=5\nbigmem=5\nxl=1\n')):
+        for args, totals in (((), 'heavy=8\nbigmem=4\nxl=1\n'),
+                             (('--without', 'intent-ci1'), 'heavy=6\nbigmem=2\nxl=0\n'),
+                             (('--without', 'intent-ci9'), 'heavy=4\nbigmem=4\nxl=1\n')):
             with self.subTest(args=args):
                 rc, out, err, calls = self.fleet_slots_in(files, *args)
                 self.assertEqual((rc, out, calls), (0, totals, []), err)
         rc, out, err, _ = self.fleet_slots_in({'intent-ci1.env': ci1.replace('XL_SLOTS=1', 'XL_SLOTS=0')})
-        self.assertEqual((rc, out), (0, 'heavy=5\nbigmem=5\nxl=0\n'), 'a drained pool counts no slot')
+        self.assertEqual((rc, out), (0, 'heavy=4\nbigmem=4\nxl=0\n'), 'a drained pool counts no slot')
         rc, out, err, _ = self.fleet_slots_in(files, '--without', 'intent-ci1', '--without', 'intent-ci1')
-        self.assertEqual((rc, out), (0, 'heavy=7\nbigmem=3\nxl=0\n'), err)
+        self.assertEqual((rc, out), (0, 'heavy=6\nbigmem=2\nxl=0\n'), err)
         # supervisor.sh's HEAVY_LABELS default (pinned to runners.env's) carries intent-cache-bigmem.
         rc, out, err, _ = self.fleet_slots_in({'intent-ci1.env': ci1.replace(read_env(INTENT_CI1)['HEAVY_LABELS'], '')
                                                .replace('HEAVY_LABELS=\n', '')})
-        self.assertEqual((rc, out), (0, 'heavy=5\nbigmem=5\nxl=1\n'), err)
+        self.assertEqual((rc, out), (0, 'heavy=4\nbigmem=4\nxl=1\n'), err)
         for host in ('intent-runner-9', 'intent-ci2'):
             with self.subTest(without=host):
                 rc, out, err, _ = self.fleet_slots_in(files, '--without', host)
@@ -1905,10 +1900,10 @@ esac
         env = read_env(HERE / 'runners.env')
         rc, out, err, calls = self.fleet_slots_in({'intent-ci1.env': INTENT_CI1.read_text()}, '--apply')
         self.assertEqual(rc, 0, err)
-        self.assertTrue(out.startswith('heavy=5\nbigmem=5\nxl=1\n'), out)
+        self.assertTrue(out.startswith('heavy=4\nbigmem=4\nxl=1\n'), out)
         expected = [['variable', 'set', name, '--repo', f"{env['GITHUB_ORG']}/{repo}", '--body', value]
                     for repo in env['RUNNER_GROUP_REPOS'].split(',')
-                    for name, value in (('CI_LINUX_HEAVY_SLOTS', '5'), ('CI_LINUX_BIGMEM_SLOTS', '5'),
+                    for name, value in (('CI_LINUX_HEAVY_SLOTS', '4'), ('CI_LINUX_BIGMEM_SLOTS', '4'),
                                         ('CI_LINUX_XL_SLOTS', '1'))]
         self.assertEqual(calls, expected)
         self.assertEqual(len(calls), 9)
@@ -2062,18 +2057,16 @@ esac
                     cpus += list(range(int(a), int(b or a) + 1))
             memory += int(env[f'{p}_SLOTS']) * int(env[f'{p}_MEMORY'].rstrip('g'))
         self.assertEqual(len(cpus), len(set(cpus)), 'slots must not share CPUs')
-        # Every CPU is pinned: the cache shares CPUs with the slots and wins
-        # contention by cgroup weight (test_cache_outranks_runners), not by a
-        # reserved core.
-        self.assertEqual(sorted(cpus), list(range(24)), 'intent-cache pins all 24 CPUs to heavy slots')
+        # Cores 8-11 stay unpinned for the cache and the system; on the shared
+        # CPUs the cache still wins by cgroup weight (test_cache_outranks_runners).
+        self.assertEqual(sorted(cpus), [*range(8), *range(12, 20)], 'cores 8-11 (CPUs 8-11,20-23) stay unpinned')
         self.assertEqual(env['RUNNER_POOLS'], 'heavy', 'no 1-CPU pool: those jobs run on free GitHub-hosted runners')
-        self.assertEqual(int(env['HEAVY_SLOTS']), 3)
+        self.assertEqual(int(env['HEAVY_SLOTS']), 2)
         heavy = [set(self.expand(e)) for e in env['HEAVY_CPUSETS'].split()]
         for cpu_set in heavy:
             self.assertEqual(cpu_set, {c + 12 for c in cpu_set if c < 12} | {c for c in cpu_set if c < 12},
                              'each heavy slot owns whole cores (CPU n with its sibling n+12)')
-        self.assertEqual(memory, 3 * 36)
-        self.assertLessEqual(memory, 125 - 10, 'leave about 11 GB of the 125 GB for the system and page cache')
+        self.assertEqual(memory, 2 * 36)
         self.assertEqual(self.slice_cap(125), 116, 'the installer keeps the 116G slice cap on intent-cache')
         self.assertGreaterEqual(self.slice_cap(125), memory)
 

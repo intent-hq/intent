@@ -11,7 +11,7 @@ input uses it to test one host.
 
 | Host | Location | Hardware | Pools (slots) | Labels | Name prefix | Config |
 |---|---|---|---|---|---|---|
-| intent-cache | ReliableSite, Los Angeles | Ryzen 9 3900X, 12 cores / 24 threads, 128 GB | heavy (3) | `intent-cache` + `intent-cache-bigmem` | `intent-cache` | [`runners.env`](../infra/runners/runners.env) |
+| intent-cache | ReliableSite, Los Angeles | Ryzen 9 3900X, 12 cores / 24 threads, 128 GB | heavy (2) | `intent-cache` + `intent-cache-bigmem` | `intent-cache` | [`runners.env`](../infra/runners/runners.env) |
 | intent-ci1 | ReliableSite, Los Angeles | EPYC 4545P, 16 cores / 32 threads, 128 GB | xl (1), heavy (2) | `intent-cache-xl`, `intent-cache` + `intent-cache-bigmem` | `intent-ci1` | [`hosts/intent-ci1.env`](../infra/runners/hosts/intent-ci1.env) |
 | intent-ci2 | ReliableSite, Los Angeles | EPYC 4545P, 16 cores / 32 threads, 128 GB | xl (1), heavy (2) | `intent-cache-xl`, `intent-cache` + `intent-cache-bigmem` | `intent-ci2` | [`hosts/intent-ci2.env`](../infra/runners/hosts/intent-ci2.env) |
 | intent-ci3 | ReliableSite, Los Angeles | EPYC 4545P, 16 cores / 32 threads, 128 GB | xl (1), heavy (2) | `intent-cache-xl`, `intent-cache` + `intent-cache-bigmem` | `intent-ci3` | [`hosts/intent-ci3.env`](../infra/runners/hosts/intent-ci3.env) |
@@ -25,10 +25,10 @@ input uses it to test one host.
 | xl | `intent-cache-xl` | `gh-linux-16x` | `warp-ubuntu-2404-x64-16x` | 16 CPUs = 8 whole cores (one CCD), 52 GB |
 | small | `intent-cache-small` | nothing routed (free `ubuntu-*` jobs run on GitHub) | — | no slots on any host |
 
-On intent-cache the three heavy slots are pinned to 0-3,12-15, 4-7,16-19 and
-8-11,20-23, so every CPU belongs to a slot. The cache shares those CPUs and
-wins contention by cgroup weight rather than a reserved core (see Pinned CPUs
-and limits). There is no small pool: the repositories are public, so jobs that
+On intent-cache the two heavy slots are pinned to 0-3,12-15 and 4-7,16-19;
+cores 8-11 (CPUs 8-11,20-23) stay unpinned for the cache and the system, which
+also win contention on the slots' CPUs by cgroup weight (see Pinned CPUs and
+limits). There is no small pool: the repositories are public, so jobs that
 fit in 1 CPU run free on GitHub's standard `ubuntu-24.04` runners and
 self-hosting them saved nothing; `runner-route` never routes them to a slot.
 On every intent-ci host (same layout; `test_runners.py` keeps each
@@ -134,16 +134,15 @@ supervisor is killed outright.
 - **Pinned CPUs and limits.** Each slot is pinned to its own CPU set
   (`--cpuset-cpus`) with a matching CPU quota, so `nproc` and Node's
   `os.availableParallelism()` report 8 on a heavy slot. On intent-cache
-  memory has no swap: 36 GB per heavy slot, 3 × 36 = 108 GB, under the 116G
-  `runners.slice` cap and leaving about 17 GB of the 125 GB for the system and
+  memory has no swap: 36 GB per heavy slot, 2 × 36 = 72 GB, under the 116G
+  `runners.slice` cap and leaving about 53 GB of the 125 GB for the system and
   page cache (measured heavy working memory is at most 25 GiB). Processes:
   16384; `/dev/shm`: 1 GB. The box has 12 cores with two threads each (CPU *n*
   and *n*+12 share a core), so the CPU sets follow sibling pairs: each heavy
-  slot owns 4 whole cores and no slot shares a core with another. All 24 CPUs
-  are pinned, so no core is reserved for the cache. Caddy, rclone and the
-  system are not pinned and run on the slots' CPUs; they win CPU and IO
-  contention by weight: the installer gives `caddy.service` and
-  `sccache-webdav.service` CPUWeight and IOWeight 1000
+  slot owns 4 whole cores and no slot shares a core with another. Cores 8-11
+  stay unpinned. Caddy, rclone and the system are not pinned, so they run
+  there and on the slots' CPUs; they win CPU and IO contention by weight:
+  the installer gives `caddy.service` and `sccache-webdav.service` CPUWeight and IOWeight 1000
   ([`cache-priority.conf`](../infra/runners/cache-priority.conf)) against 10
   for `runners.slice`, so a busy slot yields to cache requests. Check
   siblings with `cat /sys/devices/system/cpu/cpu*/topology/thread_siblings_list`
@@ -453,8 +452,8 @@ rest; an invalid file, or one that does not fit the host, changes no slot.
 Keep CPU sets disjoint and the total memory (each pool's slots × its memory)
 at or under the `runners.slice` cap (the host's RAM in whole GiB minus 9 GiB:
 116G on a 128 GB box, 51G on a 64 GB box); `--host-check` enforces both.
-intent-cache pins every CPU and relies on the cache's cgroup weights; on a
-runner-only host, leaving a core or two unpinned is optional.
+intent-cache leaves cores 8-11 unpinned for the cache and also relies on its
+cgroup weights; on a runner-only host, leaving a core or two unpinned is optional.
 
 ## Add a runner host
 
