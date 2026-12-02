@@ -1469,6 +1469,21 @@ does:
   does not settle until no background task is live and no `session/update` arrived
   for the settle window.
 
+**Steered row order.** The steered user row stays where it was sent. Before the
+daemon sends the steer to the adapter, the running turn persists its assistant output
+so far as its own row (with `agent:message`) and continues in a new assistant row
+under the same turn. The steered user row is persisted after that, so
+`agent.getConversation` and the `chat.subscribe` snapshot serve: the output before the
+steer, the steered row, then the output after it. On `chat.subscribe`, the delta that
+adds the steered row also completes the closed row (`streamingComplete`, `messageSeq`);
+the turn is still running, so clients keep showing it as busy. The next block delta
+belongs to the new row. A tool call that is still running at the
+steer moves to the new row, with the blocks after it. The turn stays whole (one
+assistant row, the steered row before it) when one of those blocks already had its
+large payload stored, when an interrupt is flushing the turn, or for output that
+arrives in a Claude implicit turn. Older daemons keep one assistant row per turn, with
+the steered row before it.
+
 **Agent bindings.** `ws.agent.send` and `ws.agent.sendToTask` resolve an omitted (or
 `null`) `priority` to `"steer"` when the target is busy and steerable, else to
 `"interrupt"` (unchanged). Explicit `"interrupt"`, `"queue"` and `"steer"` pass
