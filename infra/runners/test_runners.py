@@ -1214,6 +1214,25 @@ class Installer(Stubbed):
                 self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()), 'no slot changes')
                 self.assertFalse(any(c['argv'][0] == 'build' for c in self.calls('docker')), 'stops before the build')
 
+    def test_replace_config_fails_when_the_new_file_cannot_be_written(self):
+        # A failed rename must fail the install, not leave the old layout
+        # running behind a success and no drift warning.
+        self.place_credential()
+        self.env_file.parent.mkdir(parents=True, exist_ok=True)
+        old = 'RUNNER_POOLS=heavy\nHEAVY_SLOTS=3\nHEAVY_CPUSETS=0-3,12-15 4-7,16-19 8-11,20-23\n'
+        self.env_file.write_text(old)
+        self.assertEqual(self.install('--no-build').returncode, 0)
+        before = self.enabled()
+        write_exe(self.bin / 'mv', f'#!/bin/sh\ncase "$3" in */runners.env) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+        self.log.write_text('')
+        result = self.install('--no-build', '--replace-config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--replace-config: could not install', result.stderr)
+        self.assertEqual(self.env_file.read_text(), old)
+        self.assertEqual(self.enabled(), before, 'no slot changes')
+        self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()))
+        self.assertEqual(list(self.env_file.parent.glob('.runners.env*')), [], 'no temp file left behind')
+
     def test_replace_config_without_drift_changes_nothing(self):
         self.place_credential()
         self.assertEqual(self.install('--no-build', '--replace-config').returncode, 0, 'a fresh host is seeded')

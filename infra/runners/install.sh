@@ -294,7 +294,7 @@ install_files() {
 # --replace-config: check the seed file as apply_slots would, back up the
 # host's file, then swap the seed in. A refused seed leaves the host's file.
 replace_runner_config() {
-  local current="$etc_dir/runners.env" backup
+  local current="$etc_dir/runners.env" backup tmp
   RUNNERS_CONFIG="$seed_config" "$lib_dir/supervisor.sh" --plan >/dev/null \
     || die "--replace-config: invalid $seed_config (see above); kept $current"
   RUNNERS_CONFIG="$seed_config" RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --host-check \
@@ -304,7 +304,12 @@ replace_runner_config() {
   cp -p "$current" "$backup"
   log "replacing $current with $seed_config (old file: $backup):"
   diff -u "$backup" "$seed_config" || true
-  put 0644 "$seed_config" "$current" || true
+  # Not put: under `put ... || true` errexit is off inside it and a failed mv would pass.
+  tmp="$etc_dir/.runners.env.tmp"
+  if ! { install -m 0644 "$seed_config" "$tmp" && mv -f "$tmp" "$current"; }; then
+    rm -f "$tmp"
+    die "--replace-config: could not install $seed_config as $current; kept the old file"
+  fi
 }
 
 create_network() {
