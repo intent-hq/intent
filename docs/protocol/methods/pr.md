@@ -122,8 +122,9 @@ the existing GitHub behavior.
 > lacks, `localAhead` is that commit count and `localDiverged: true` is added when the PR head
 > also has commits the local branch lacks (a local rebase or amend, so the push must be
 > forced). Local refs and objects only — no fetch; both keys are omitted (never `null` or
-> `0`) when the branch equals or trails the head, is not checked out locally, or the head
-> commit is not in the local object store. `mergeBlockedReason` is a human-readable
+> `0`) when the branch equals or trails the head, its remote-tracking ref (upstream, else
+> `origin/<branch>`) already contains the local tip, it is not checked out locally, or the
+> head commit is not in the local object store. `mergeBlockedReason` is a human-readable
 > reason and is non-`null` exactly when the PR is open (draft included) and cannot be
 > merged. `checks` tallies the runs on the PR head (SHA, else source branch); a
 > provider without the `checkRuns` capability — or a PR whose head cannot be

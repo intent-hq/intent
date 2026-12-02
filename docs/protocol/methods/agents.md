@@ -2632,7 +2632,7 @@ are persisted.
   excluded entirely; each open PR lands in exactly one group by precedence `draft` >
   `blocked` > `mergeable` > `unknown`. A PR under an active monitor is grouped from that
   checklist, its freshest read (draft when draft; blocked on conflicts, a required branch
-  update, failing or pending required checks, a changes-requested or missing required
+  update (a remembered verdict only while GitHub recomputes), failing or pending required checks, a changes-requested or missing required
   review, unresolved threads that must be resolved, a `BLOCKED`/`BEHIND`/`DIRTY` merge
   state or `mergeable: false`; otherwise mergeable on `mergeable: true`, else unknown —
   facts GitHub resets while it recomputes keep their last known value). Any other PR is
@@ -2651,7 +2651,9 @@ are persisted.
   PR's repository (the workspace worktree, a registered git root, or an initialized
   submodule of either, matched by its own `origin` remote) has the PR head branch
   with `n` commits the PR head SHA lacks, plus `"diverged"` when the PR head also has
-  commits that branch lacks (a local rebase). The branch comes from the persisted
+  commits that branch lacks (a local rebase). No hint shows once the branch's
+  remote-tracking ref (upstream, else `origin/<branch>`) contains the local tip, so a just-pushed
+  branch does not read as unpushed before the next forge read. The branch comes from the persisted
   `headRef` or the monitor checklist; local refs only, no fetch, and an unreadable checkout,
   a missing branch or a head commit not in the local object store gives no hint.
   Empty groups are omitted, and the whole field is omitted when no open PR survives — so a
