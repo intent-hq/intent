@@ -2622,16 +2622,40 @@ are persisted.
 - **`prs` — tracked open PRs grouped by state** — `prs?: { draft?, blocked?, mergeable?,
   unknown? }`, each group a list of `"<owner>/<name>#<number>"` labels (the same base label
   shape as `prMonitors` above, though `prs` labels never carry the pending-changes
-  suffix). Sourced from **known git roots only** — persisted columns, no forge
-  calls, no per-PR statements (RPC cost contract): the workspace row's discovered
-  `pullRequests` under its `repositoryOwner`/`repositoryName`, plus each registered git
-  root's `pullRequests` under its `repoOwner`/`repoName` (a root without repo identity is
-  skipped — no label can be formed). Merged/closed PRs are excluded entirely; each open PR
-  lands in exactly one group by precedence `draft` > `blocked` > `mergeable` > `unknown`
-  (draft when `isDraft` or status `Draft`; blocked on a `blocked`/`dirty`/`behind`
-  `mergeableState` or `mergeable: false`; mergeable on a `clean`/`unstable`/`has_hooks`
-  `mergeableState` or `mergeable: true`; otherwise unknown). PRs are deduped by
-  `(owner, name, number)` with the workspace pool taking priority over a git-root duplicate.
+  suffix), optionally followed by a parenthesized hint list (below). Sourced from **known
+  git roots and active PR monitors only** — persisted state, no forge calls, no per-PR
+  statements (RPC cost contract): the workspace row's discovered `pullRequests` under its
+  `repositoryOwner`/`repositoryName`, each registered git root's `pullRequests` under its
+  `repoOwner`/`repoName` (a root without repo identity is skipped — no label can be
+  formed), and the last checklist of each ACTIVE PR monitor in the workspace (§5.42, one
+  indexed read), so a PR only a monitor tracks is listed too. Merged/closed PRs are
+  excluded entirely; each open PR lands in exactly one group by precedence `draft` >
+  `blocked` > `mergeable` > `unknown`. A PR under an active monitor is grouped from that
+  checklist, its freshest read (draft when draft; blocked on conflicts, a required branch
+  update (a remembered verdict only while GitHub recomputes), failing or pending required checks, a changes-requested or missing required
+  review, unresolved threads that must be resolved, a `BLOCKED`/`BEHIND`/`DIRTY` merge
+  state or `mergeable: false`; otherwise mergeable on `mergeable: true`, else unknown —
+  facts GitHub resets while it recomputes keep their last known value). Any other PR is
+  grouped from its persisted fields (draft when `isDraft` or status `Draft`; blocked on a
+  `blocked`/`dirty`/`behind` `mergeableState` or `mergeable: false`; mergeable on a
+  `clean`/`unstable`/`has_hooks` `mergeableState` or `mergeable: true`; otherwise unknown).
+  PRs are deduped by `(owner, name, number)` with the workspace pool first, then git roots,
+  then monitor-only PRs.
+  **Label hints** *(additive; docs lead the intentd change)* — a label may end in
+  `" (<hint>, <hint>…)"`, e.g. `"o/r#12 (conflicts, 2 unpushed)"`, and is bare when no hint
+  applies. A `blocked` label names why, in this order: `conflicts`, `behind`,
+  `checks failing`, `checks pending`, `changes requested`, `review required`,
+  `unresolved threads` (from the monitor checklist; without one only a `dirty` → `conflicts`
+  or `behind` → `behind` `mergeableState` names a reason, and a bare `blocked` label means
+  the reason is unknown). Any label then adds `"<n> unpushed"` when a local checkout of the
+  PR's repository (the workspace worktree, a registered git root, or an initialized
+  submodule of either, matched by its own `origin` remote) has the PR head branch
+  with `n` commits the PR head SHA lacks, plus `"diverged"` when the PR head also has
+  commits that branch lacks (a local rebase). No hint shows once the branch's
+  remote-tracking ref (upstream, else `origin/<branch>`) contains the local tip, so a just-pushed
+  branch does not read as unpushed before the next forge read. The branch comes from the persisted
+  `headRef` or the monitor checklist; local refs only, no fetch, and an unreadable checkout,
+  a missing branch or a head commit not in the local object store gives no hint.
   Empty groups are omitted, and the whole field is omitted when no open PR survives — so a
   non-empty `prs` alone makes an otherwise-trivial snapshot non-trivial and forces the
   per-turn injection line below.

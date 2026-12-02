@@ -96,7 +96,7 @@ the existing GitHub behavior.
 > updatedAt, mergeable, mergeableState, mergeBlockedReason, checks: { total, passed,
 > failed, pending, skipped, failedNames, skippedNames }, reviews: { decision, approvals, changesRequested },
 > comments: { conversationCount, reviewCommentCount, unresolvedThreadCount?,
-> totalCount }, requirements: MergeRequirements, pausedUntil? }`. **`requirements`** *(additive in v6.1,
+> totalCount }, requirements: MergeRequirements, localAhead?, localDiverged?, pausedUntil? }`. **`requirements`** *(additive in v6.1,
 > [intentd#989](https://github.com/intent-hq/intentd/pull/989))* is the full
 > merge-requirements checklist (§5.42 — "what is still needed to merge this PR"), the
 > SAME canonical object `ws.pr.monitor` returns (its `requirements` result field) and
@@ -113,7 +113,18 @@ the existing GitHub behavior.
 > older) and refreshed from the forge otherwise — but no PR monitor's checklist is refreshed
 > while the pause is closed (until that deadline, or the early lift). The gate is sampled **after** any forge reads the snapshot awaited,
 > so the value describes the pause as of the read's completion: a pause opened while the
-> reads were in flight is present, one lifted meanwhile is not. `mergeBlockedReason` is a human-readable
+> reads were in flight is present, one lifted meanwhile is not. **`localAhead` /
+> `localDiverged`** *(additive, presence-detected; docs lead the intentd change)* flag a fix
+> that is committed but not pushed: when the PR is open (draft included) and a local checkout
+> of the PR's repository — the workspace worktree under the workspace repository, a
+> registered git root under its own, or an initialized submodule of either under the
+> repository its own `origin` remote names — has the PR head branch with commits the PR head SHA
+> lacks, `localAhead` is that commit count and `localDiverged: true` is added when the PR head
+> also has commits the local branch lacks (a local rebase or amend, so the push must be
+> forced). Local refs and objects only — no fetch; both keys are omitted (never `null` or
+> `0`) when the branch equals or trails the head, its remote-tracking ref (upstream, else
+> `origin/<branch>`) already contains the local tip, it is not checked out locally, or the
+> head commit is not in the local object store. `mergeBlockedReason` is a human-readable
 > reason and is non-`null` exactly when the PR is open (draft included) and cannot be
 > merged. `checks` tallies the runs on the PR head (SHA, else source branch); a
 > provider without the `checkRuns` capability — or a PR whose head cannot be
