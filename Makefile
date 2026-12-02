@@ -552,7 +552,7 @@ FE_BUILD_HEAP_MB ?= 16384
 .PHONY: all help doctor bootstrap-dev-host ensure-submodules ensure-intentd-submodule ensure-fe-submodule ensure-ios-submodule \
 	ensure-fe-toolchain fe-verify-changed \
 	update \
-	build build-intentd build-sidecar gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress flake-triage list-tests coverage-changed coverage-e2e coverage-all \
+	build build-intentd build-sidecar gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
 	sweep sweep-all sweep-gates seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
@@ -951,7 +951,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.11+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_update_method_goldens
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1176,6 +1176,14 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	@$(HERMETIC_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
 	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES)
+
+# Adding a daemon method changes several reviewed snapshots; each surfaced as
+# its own failed run (intentd#3972 took four ~25-minute changed-tests rounds).
+# This reruns the method snapshot tests with INTENTD_UPDATE_GOLDENS=1 (and the
+# client.hello fixture test with UPDATE_HELLO_CAPABILITIES=1 when it drifts)
+# through test-select, then lists the files that changed.
+update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new daemon method touches (method catalog, agent RPC classes, node-mode refusals, client.hello capabilities) and list the changed files
+	@python3 scripts/update_method_goldens.py
 
 # Repeat the tests matching E COUNT times with retries off (nextest
 # --stress-count), optionally under a built-in load, to prove a flake or its fix
