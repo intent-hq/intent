@@ -978,9 +978,11 @@ Presence-detected additive fields (row `metadata.finishReason`, event `finishRea
 
 Every assistant row a turn persists carries the turn's wall-clock window in its `metadata`, so a client can show how long the agent worked (for example a "Worked for 3m 12s" row above the final reply) without timing the stream itself:
 
-- `metadata.turnStartedAt` — RFC 3339 UTC time the daemon started the turn: when the turn worker opened it, before the prompt is sent to the provider, so provider startup counts.
+- `metadata.turnStartedAt` — RFC 3339 UTC time the turn worker opened the turn, just before it sends `session/prompt`. Provider startup before that (process spawn, `initialize`, `session/new` / `session/load`) is not counted. On a harness wake turn it is the time the first unsolicited update arrived.
 - `metadata.turnEndedAt` — RFC 3339 UTC time the row was persisted. It equals the row's `timestamp`.
 
-Both are stamped on prompt turns (normal and §7.3 abnormal completions, including the zero-output marker row), on harness wake turns, and on §7.2 interrupted rows, where `turnStartedAt` is the start of the interrupted turn, not the time of the interrupt. They sit beside the existing tags (`finishReason`, the §7.2 interrupt set) in the same map. Because every turn row now has `metadata`, the §7.1 terminal reconcile entities of a turn carry it too. Rows written before this change, and rows a turn did not write (user, system and tool rows), have neither field. Clients treat a missing, unparsable, or reversed window as unknown and show no duration.
+The window is wall-clock time, not active work time: on a `system_suspend` row (§7.2) it includes the time the host was asleep.
+
+Both are stamped on prompt turns (normal and §7.3 abnormal completions, including the zero-output marker row), on harness wake turns, and on §7.2 interrupted rows, where `turnStartedAt` is the start of the interrupted turn, not the time of the interrupt. They sit beside the existing tags (`finishReason`, the §7.2 interrupt set) in the same map. Because every turn row now has `metadata`, the §7.1 terminal reconcile entities of a turn carry it too, under the existing §7.1 rules: a zero-block row produces no entities and so no carrier, and the degraded best-effort terminal frame carries no `metadata`. Rows written before this change, and rows a turn did not write (user, system and tool rows), have neither field. Clients treat a missing, unparsable, or reversed window as unknown and show no duration.
 
 Presence-detected additive row-metadata fields within the current protocol version; no method-catalog or wire-shape change, so no version bump.
