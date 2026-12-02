@@ -41,7 +41,9 @@ also accept the caller's own workspace (it can already read its own agents); `se
 - `readConversation(targetWorkspaceId, agentId, { lastN?, startTurn?, endTurn?, includeToolCalls? }?)`
   → the same result as `ws.app.agents.readConversation`.
 - `send(targetWorkspaceId, agentId, message, priority?)` → `{ ok, agentId, agentName, workspaceId, ...sendOutcome }`:
-  queues (`"queue"`, default) or interrupts (`"interrupt"`) like `ws.agent.send`. The
+  queues (`"queue"`, default) or interrupts (`"interrupt"`) like `ws.agent.send`, with the
+  same one-pending-message-per-target refusal (no `replacePending`); the delivery is not
+  cancelled by an eval timeout, and the result carries a `messageId`. The
   recipient sees an agent-origin message attributed to the sending agent and its
   workspace.
 
