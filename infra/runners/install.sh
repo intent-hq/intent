@@ -198,16 +198,21 @@ install_packages() {
 }
 
 # Copy via a temp file and rename, so a running script keeps its old inode.
-put() {
+# Returns 1 when dest already matches. A failure exits here, not through
+# errexit: a caller that tests the status turns errexit off inside it.
+put_changed() {
   local mode="$1" src="$2" dest="$3" tmp
   if [ -f "$dest" ] && cmp -s "$src" "$dest" && [ "$(stat -c %a "$dest")" = "${mode#0}" ]; then
     return 1
   fi
   tmp="$(dirname "$dest")/.$(basename "$dest").tmp"
-  install -m "$mode" "$src" "$tmp"
-  mv -f "$tmp" "$dest"
-  return 0
+  if ! { install -m "$mode" "$src" "$tmp" && mv -f "$tmp" "$dest"; }; then
+    rm -f "$tmp"
+    die "could not install $src as $dest; kept the old file"
+  fi
 }
+
+put() { put_changed "$@" || true; }
 
 # Enable a unit and start it only if it is not already running. A start job
 # on a running unit still queues behind pending jobs, such as a slot draining
@@ -229,19 +234,22 @@ unit_exists() {
 # runners.slice MemoryMax = host RAM (whole GiB) minus the reserve, from
 # supervisor.sh --memory-cap: the cap its --host-check holds the slots to.
 install_slice_memory() {
-  local cap tmp
+  local cap
   cap="$(RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --memory-cap)" || die "cannot size runners.slice (see above)"
   install -d -m 0755 "$unit_dir/runners.slice.d"
-  tmp="$(mktemp)"
+  # Global, not local: the trap also runs when put exits the install.
+  memory_src="$(mktemp)"
+  trap 'rm -f "$memory_src"' EXIT
   printf '# Written by infra/runners/install.sh: host RAM minus the reserve (supervisor.sh --memory-cap).\n[Slice]\nMemoryMax=%sG\n' \
-    "$cap" > "$tmp"
-  put 0644 "$tmp" "$unit_dir/runners.slice.d/memory.conf" || true
-  rm -f "$tmp"
+    "$cap" > "$memory_src"
+  put 0644 "$memory_src" "$unit_dir/runners.slice.d/memory.conf"
+  rm -f "$memory_src"
+  trap - EXIT
 }
 
 configure_docker() {
   install -d -m 0755 "$(dirname "$docker_conf")"
-  if put 0644 "$here/daemon.json" "$docker_conf"; then
+  if put_changed 0644 "$here/daemon.json" "$docker_conf"; then
     log "docker daemon config changed; restarting docker"
     systemctl restart docker
   fi
@@ -251,18 +259,18 @@ configure_docker() {
 # Kernel limits the slots share; reloaded every run so a hand edit is undone.
 configure_sysctl() {
   install -d -m 0755 "$prefix/etc/sysctl.d"
-  put 0644 "$here/sysctl.conf" "$prefix/etc/sysctl.d/90-github-runners.conf" || true
+  put 0644 "$here/sysctl.conf" "$prefix/etc/sysctl.d/90-github-runners.conf"
   sysctl -q --load "$prefix/etc/sysctl.d/90-github-runners.conf"
 }
 
 install_files() {
   install -d -m 0755 "$lib_dir" "$unit_dir"
   install -d -m 0700 "$etc_dir"
-  put 0755 "$here/supervisor.sh" "$lib_dir/supervisor.sh" || true
-  put 0755 "$here/egress.sh" "$lib_dir/egress.sh" || true
+  put 0755 "$here/supervisor.sh" "$lib_dir/supervisor.sh"
+  put 0755 "$here/egress.sh" "$lib_dir/egress.sh"
   local unit
   for unit in github-runner@.service runners.slice github-runners-egress.service; do
-    put 0644 "$here/$unit" "$unit_dir/$unit" || true
+    put 0644 "$here/$unit" "$unit_dir/$unit"
   done
   for unit in caddy.service sccache-webdav.service; do
     if ! unit_exists "$unit"; then
@@ -270,7 +278,7 @@ install_files() {
       continue
     fi
     install -d -m 0755 "$unit_dir/$unit.d"
-    put 0644 "$here/cache-priority.conf" "$unit_dir/$unit.d/runners-priority.conf" || true
+    put 0644 "$here/cache-priority.conf" "$unit_dir/$unit.d/runners-priority.conf"
   done
   install_slice_memory
   if [ ! -f "$etc_dir/runners.env" ]; then
@@ -294,7 +302,7 @@ install_files() {
 # --replace-config: check the seed file as apply_slots would, back up the
 # host's file, then swap the seed in. A refused seed leaves the host's file.
 replace_runner_config() {
-  local current="$etc_dir/runners.env" backup tmp
+  local current="$etc_dir/runners.env" backup
   RUNNERS_CONFIG="$seed_config" "$lib_dir/supervisor.sh" --plan >/dev/null \
     || die "--replace-config: invalid $seed_config (see above); kept $current"
   RUNNERS_CONFIG="$seed_config" RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --host-check \
@@ -304,12 +312,7 @@ replace_runner_config() {
   cp -p "$current" "$backup"
   log "replacing $current with $seed_config (old file: $backup):"
   diff -u "$backup" "$seed_config" || true
-  # Not put: under `put ... || true` errexit is off inside it and a failed mv would pass.
-  tmp="$etc_dir/.runners.env.tmp"
-  if ! { install -m 0644 "$seed_config" "$tmp" && mv -f "$tmp" "$current"; }; then
-    rm -f "$tmp"
-    die "--replace-config: could not install $seed_config as $current; kept the old file"
-  fi
+  put 0644 "$seed_config" "$current"
 }
 
 create_network() {
