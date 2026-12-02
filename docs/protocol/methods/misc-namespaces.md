@@ -30,7 +30,10 @@ pass the `crossWorkspace.readNote` / `crossWorkspace.listNotes` target check in 
 repository, in both directions. Grandparents and children of the same parent are not
 relatives (they still pass when they share the repository). The caller must be a member
 of the target, and an id that names no visible workspace is denied as for any
-non-sibling. `crossWorkspace.listSiblings` is unchanged.
+non-sibling. Lineage access is off while the caller's workspace has guest collaborators
+(agents act for the owner, so a guest must not reach a relative through them): lineage
+reads and sends then fail with `-32003` (forbidden); same-repository sibling reads are
+unchanged. `crossWorkspace.listSiblings` is unchanged.
 
 Agents also get three binding-only `ws.crossWorkspace` methods (no wire method; they
 reuse the Assistant's agent reads and send) that accept lineage relatives. The two reads
