@@ -1501,8 +1501,8 @@ sandbox-status: ## Show live sandbox state (SANDBOX_JSON=1 for JSON)
 sandbox-stop: ## Stop sandboxes in this worktree (optionally MODE=ui|app|stack)
 	@MODE="$(MODE)" scripts/dev-sandbox.sh stop
 
-sandbox-seed: ## Seed the running stack sandbox with a workspace whose Spec has sample links (SEED_JSON=1 for JSON)
-	@SEED_JSON="$(SEED_JSON)" node scripts/sandbox-seed.mjs
+sandbox-seed: ## Seed the running stack sandbox with a workspace whose Spec has sample links (MIRROR=1|agent adds another computer's tab, MIRROR_HOLD=1 keeps it online; SEED_JSON=1 for JSON)
+	@SEED_JSON="$(SEED_JSON)" MIRROR="$(MIRROR)" MIRROR_HOLD="$(MIRROR_HOLD)" node scripts/sandbox-seed.mjs
 
 # Only command-line values count, so an exported THEME or WIDTH in the caller's
 # shell never changes a capture. Self-test: scripts/test_sandbox_shot_target.py.
