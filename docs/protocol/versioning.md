@@ -50,6 +50,18 @@ is detected by exact integer `machineStrategy: 1`; older daemons return `-32601`
 and clients hide the picker. No store migration; the router surface gains one
 method.
 
+Also within 18.1 (behavior change, no new field, so no version bump): **effective
+provider enablement** ([rule](./methods/settings.md#effective-provider-enablement)).
+With a saved `providers.enabled` map, a disableable provider without an entry is
+now off unless it is the base provider of the effective `model.defaultProvider`;
+before, only an explicit `false` turned a provider off. No saved map still means
+every provider is on, so headless machines and cloud sandboxes are unchanged.
+Every launch gate, a machine's capabilities report and
+`host.executionContext.enabledProviderIds` follow the rule, and a
+`model.defaultProvider` change now also changes the projection and a machine's
+report. Owner clients read `enabledProviderIds` too and stop re-deriving
+enablement from settings. No method, event, field or error code changes.
+
 Also within 18.1 (additive methods and capability; capability-gated, so no version
 bump): **repository creation** ([§5.27](./methods/integrations.md#creating-repositories),
 [§5.53](./methods/repository-checkout.md#creating-a-project)).
@@ -1884,7 +1896,8 @@ against current main when implementing; a numeric version alone is never proof o
   personal pairing URI also stays v1. See §5.49's mixed-version/race fixtures.
 - `host.executionContext.enabledProviderIds` always projects unique canonical registry
   IDs in deterministic order using the existing execution gate: only explicit false
-  disables a disableable provider. It is independent of installation, feature gates,
+  disabled a disableable provider (18.1 changes the rule for a saved map; see
+  [effective provider enablement](./methods/settings.md#effective-provider-enablement)). It is independent of installation, feature gates,
   authentication and readiness. Missing/malformed data withholds unsupported member
   provider choices without changing current agent/model display or owner/legacy setup.
 - `host.executionContext.gitCredentialPolicy` safely exposes the effective managed GitHub
