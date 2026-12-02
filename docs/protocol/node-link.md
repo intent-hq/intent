@@ -3362,9 +3362,10 @@ interface LaunchCommand {
    (`finalPush` reports that push) and removes only the sharing agent's own
    directory.
 6. **Owner's final stop.** Before step 1 of the
-   [final stop](#final-stop-nodeprotocol-9), the machine stops every agent that
-   shares the owner's checkout: their script runs, then their providers, as a
-   plain stop does (each journals `exited` and pushes at exit). Then the
+   [final stop](#final-stop-nodeprotocol-9), the machine stops the script runs
+   of every agent that shares the owner's checkout, running or already
+   stopped, then the providers of those still running, as a plain stop does
+   (each journals `exited` and pushes at exit). Then the
    owner's final stop goes on as usual and removes the checkout. The backend
    gets no stop acknowledgement for those agents; their sessions stay, and
    their next launch fails `node-checkout-failed` as in 1.
