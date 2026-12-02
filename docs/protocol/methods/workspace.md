@@ -3092,7 +3092,9 @@ rows they already hold; there is no children field.
   the workspace is created without a parent and no error is returned.
 
 The parent may be in any status and any repository, and may be a plain-folder workspace.
-An idempotent replay returns the stored workspace with its stored parent.
+An idempotent replay validates `parentWorkspaceId` again before it returns the stored
+workspace, so a replay whose parent is no longer visible fails with
+`parent-workspace-not-found`.
 
 **Proposals.** `ws.workspace.proposeSibling` puts the proposing workspace's id in the
 card's `payload.params.parentWorkspaceId`; its base ref rules are unchanged. Applying the

@@ -46,7 +46,9 @@ also accept the caller's own workspace (it can already read its own agents); `se
   workspace.
 
 A non-relative target, an agent that is not in the target workspace, or a target the
-caller cannot see fails with a not-found error naming the lineage rule. `ws.workspace.details()`
+caller cannot see fails with a not-found error naming the lineage rule. `send` to a deleted
+agent, or from a caller that is not an active agent of this workspace, is an invalid-params
+error. `ws.workspace.details()`
 adds `parent` (`{ id, title, status, link, markdownLink }` or `null`) and `children` (an
 array of the same shape, oldest first). Deleted relatives are left out.
 
