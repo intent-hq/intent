@@ -3084,10 +3084,12 @@ rows they already hold; there is no children field.
 `null` value creates a workspace without a parent. Validated before any side effect:
 
 - a value that is not a non-blank string is `-32602 { code: "invalid-params" }`;
-- an id that names no workspace, a deleted workspace, the virtual Assistant workspace, or a
+- an id that names no workspace, a deleted workspace, a hidden home record, or a
   workspace the caller is not a member of is
   `-32602 { code: "parent-workspace-not-found", parentWorkspaceId }` (one code for all
-  cases, so membership stays private, as for `workspace.get`).
+  cases, so membership stays private, as for `workspace.get`);
+- the virtual Assistant workspace id is ignored: the user never sees that workspace, so
+  the workspace is created without a parent and no error is returned.
 
 The parent may be in any status and any repository, and may be a plain-folder workspace.
 An idempotent replay returns the stored workspace with its stored parent.
