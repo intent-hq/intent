@@ -485,6 +485,7 @@ interface MachineLoad {
   cpuPercent?: number;              // whole host, 0-100, smoothed; absent when not reported
   memoryUsedBytes?: number;         // whole host; with memoryTotalBytes, absent when not reported
   memoryTotalBytes?: number;
+  loadAveragePercent?: number;      // whole host, 1-minute load average per logical CPU x 100; absent when not reported
 }
 
 interface CloudEntryModels {        // machineOrder: 1 only
@@ -545,8 +546,8 @@ interface MachineModels {
    `disabledProviders` names the others.
 4. **Load.** `load` is the machine-wide count from the report's `capacity`
    (`runningAgents`, `agentCap`; never its memory budget figures), plus the
-   host's `cpuPercent`, `memoryUsedBytes` and `memoryTotalBytes` from the
-   report's `resources`: every agent counted against the machine's cap, its
+   host's `cpuPercent`, `memoryUsedBytes`, `memoryTotalBytes` and
+   `loadAveragePercent` from the report's `resources`: every agent counted against the machine's cap, its
    own local agents and other backends' included, while the row's
    `runningAgents` counts only this backend's agents there. A machine that
    sends `resources` also pushes its report when the count changes
@@ -561,8 +562,10 @@ interface MachineModels {
    registry (every agent it runs, including any it runs for other backends)
    and its own host sample. It is absent in
    [orchestrator mode](#orchestrator-mode). Agents use these to pick the
-   least-loaded machine; placement itself still applies only the
-   [capacity check](../node-link.md#capabilities-report) at launch.
+   least-loaded machine; placement applies the
+   [capacity check](../node-link.md#capabilities-report) at launch, and ranks
+   by these same figures only under the
+   [`leastBusy` strategy](#machine-strategy).
 5. **Never exposed:** routes (`hosts`, `port`, `tcAddress`), fingerprints,
    credentials, `nodeProtocol`, the memory budget figures of `capacity` and other
    backends' identities.
@@ -1047,8 +1050,9 @@ type MachineOrderKey =
 
 | Method | Who | Params | Result |
 | --- | --- | --- | --- |
-| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[] }`, first row = most preferred; never routes, fingerprints, credentials or state |
-| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[] }`; `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
+| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[], strategy?: "order" \| "leastBusy" }` (`strategy` with `machineStrategy: 1`), first row = most preferred; never routes, fingerprints, credentials or state |
+| remoteMachines.setStrategy | Owner | strategy (req, `"order" \| "leastBusy"`) | `{ order: MachineOrderRow[], strategy }`; any other value is `-32602`. `machineStrategy: 1` only ([machine strategy](#machine-strategy)) |
+| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[], strategy? }` (`strategy` with `machineStrategy: 1`); `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
 
 - **Who.** *Owner* and *members* as for [`cloudMachines.list`](#cloud-machine-methods).
   Others get `-32003`. Agents read the list through their prompt, tool
@@ -1064,7 +1068,8 @@ type MachineOrderKey =
   saved while the daemon ran as an orchestrator) gets it back first. A revoked
   or unreachable machine keeps its row until it is removed.
 - **Event.** `remoteMachine:changed` carries `{ order: MachineOrderRow[] }`
-  after each change of the list: `setOrder`, an exposed machine added or
+  (plus `strategy` with [`machineStrategy: 1`](#machine-strategy))
+  after each change of the list: `setOrder`, `setStrategy`, an exposed machine added or
   removed, a cloud entry created, renamed or removed. For an add or remove the
   `{ machine }` / `{ machineId, removed: true }` (or `cloudMachine:changed`)
   event comes first, then the `{ order }` one. Like the other variants it goes
@@ -1125,6 +1130,61 @@ list order among its candidates (exposed machines only: "This computer" and
 cloud entries are skipped, as today). `nodeId`, `cloudMachineId` and
 `target: "local"` never fall back to another row. These rules apply on a
 regular backend too.
+
+##### Machine strategy
+
+*(Additive, docs first.)* `client.hello.server.capabilities.machineStrategy: 1`
+means the backend keeps a **strategy** beside the ordered list and implements
+`remoteMachines.setStrategy`. It is advertised only together with
+`machineOrder: 1`, on a regular daemon and on an orchestrator alike.
+
+| Strategy | The walk (precedence step 3) and `target: "remote"` without `nodeId` use |
+| --- | --- |
+| `order` (default) | The user's order, as above. |
+| `leastBusy` | The same rows, ranked by load at create time; ties keep the user's order. |
+
+The strategy changes only the **order** the rows are tried in. Admission of
+each row, the `nodeId`, `cloudMachineId`, `target: "local"` and parent rules,
+and the agent-facing lists (always in the user's order) do not change. When no
+row passes, the refusal reported is that of the **first row tried** that
+refused: the most preferred one under `order`, the least busy one under
+`leastBusy`. A backend that never saved a strategy uses `order`.
+`remoteMachines.order` and `setOrder` return it, and the
+`remoteMachine:changed` `{ order }` event carries it as `strategy` after each
+`setStrategy` and with every later list change.
+
+**Load of a row.** Each figure is a percentage; a missing one is left out:
+
+1. **Slots:** `(runningAgents − reclaimableAgents) × 100 / agentCap` (0 or less
+   counts as 0; an `agentCap` of 0 is 100).
+2. **Memory:** `memoryUsedBytes × 100 / memoryTotalBytes`.
+3. **CPU:** `loadAveragePercent`, else `cpuPercent`.
+
+The row's **pressure** is the largest of these, its bottleneck. A row is
+**busy** when its pressure is 90 or more, or its free memory
+(`memoryTotalBytes − memoryUsedBytes`) is below the smaller of 10 % of the total
+and 2 GiB.
+
+"This computer" uses its own registry and host sample (the `local` shape of
+[`remoteMachines.models`](#machine-model-lookup)). An exposed machine uses its
+cached report while it is connected and the report has `resources`
+(`MachineModels.load`), with `runningAgents` raised to this backend's attached
+agents. Otherwise its load is **unknown**.
+
+**Rank.** Rows go in four groups, each kept in the user's order on ties:
+
+1. known load, not busy, by pressure in steps of 10 points (0-9, 10-19, …),
+   so small swings do not reorder close rows, then by slots in use (so rows
+   with the same host figures spread agents);
+2. unknown load;
+3. cloud entries: each agent there gets a new, idle sandbox, so a cloud
+   entry goes before a machine that is already busy;
+4. busy, by pressure, then by slots in use.
+
+A user who wants cloud machines used only as a last resort keeps the
+`order` strategy with the entries at the bottom. A full "This computer" is
+busy, not skipped: it is still never refused for
+capacity, so it ends the walk when every row before it refuses.
 
 **Shown to models in order.** The agent-facing machine lists (system prompt,
 tool descriptions, `ws.help("agent")` and `remoteMachines.models` /

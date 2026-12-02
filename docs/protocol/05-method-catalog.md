@@ -121,6 +121,8 @@ adds a ninth, `remoteMachines.models`, gated by `remoteMachineModels: 1`; catalo
 backend, gated by `remoteMachineClaim: 1`.
 The [ordered machine list](./methods/nodes.md#ordered-machine-list) adds two more,
 `remoteMachines.order` and `remoteMachines.setOrder`, gated by `machineOrder: 1`.
+The [machine strategy](./methods/nodes.md#machine-strategy) adds one more,
+owner-only `remoteMachines.setStrategy`, gated by `machineStrategy: 1`.
 [Workspace homes](./methods/nodes.md#workspace-homes) add `workspace.setHome`
 (owner and managers), gated by `workspaceHomes: 1`.
 [Link traffic capture](./methods/nodes.md#link-traffic-capture) adds three
@@ -151,9 +153,9 @@ and seven library methods (`audit.list`, `pendingPermissions`, `respondPermissio
 `secrets.dismiss`, `secrets.forget`, `secrets.provide`, `session.grantPath`); `intentAppsPrivileged: 1`
 gates support.
 
-The documented surface reserves **549 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **550 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 493 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 494 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -162,7 +164,7 @@ Additionally, the protocol includes:
 - **Server→client notifications:** 7 notifications: `events.lost` ([loss contract](./event-stream-recovery.md)), `events.event` (§6.3) and the socket-private `workspace.repositoryContext.retired`, `workspace.repositorySelection.retired`, `accept-changes.retired`, `sourceControl.read.retired`, `sourceControl.read.invalidated` controls (§6.3), plus the `subscription.push` frames of the snapshot+delta channels (§6.9)
 - **Client-served reverse RPCs:** 6 methods total — 2 are **dual-role** and counted within the dispatchable names (`browser.exec`, `host.openInEditor`), and 4 are **daemon→client-only** reverse RPCs not in the dispatchable catalog (`host.openExternal`, `host.pickApplication`, `desktop.control`, `backends.relayCall`) — see §5.9, §5.14 and the reverse-RPC list below
 
-**Total:** 507 dispatchable names + 7 notifications. Of the 5 reverse-RPC names, 2 (`browser.exec`, `host.openInEditor`) are dual-role — dispatchable client→server methods that are also issued daemon→client as reverse RPCs on remote connections — and 3 (`host.openExternal`, `host.pickApplication`, `desktop.control`) are daemon→client-only reverse RPCs, never dispatched client→server.
+**Total:** 508 dispatchable names + 7 notifications. Of the 5 reverse-RPC names, 2 (`browser.exec`, `host.openInEditor`) are dual-role — dispatchable client→server methods that are also issued daemon→client as reverse RPCs on remote connections — and 3 (`host.openExternal`, `host.pickApplication`, `desktop.control`) are daemon→client-only reverse RPCs, never dispatched client→server.
 
 The method surface is enforced by the golden tests in `crates/intent-transport/src/catalog.rs`; the per-namespace subsections below (§5.1–§5.60) carry each method's parameter and result contract. The hyphenated `accept-changes` / `file-tracking` namespaces were previously omitted from this catalog because intentd's golden extractor ignored hyphenated method names; [intent-hq/intentd#1883](https://github.com/intent-hq/intentd/pull/1883) fixes the extractor and freezes them in `ROUTER_METHODS`.
 
@@ -174,7 +176,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (493 total)
+### Router methods by namespace (494 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -216,7 +218,7 @@ which desktop release contains the feature. All existing methods remain present.
 | providers | 7 | catalog, profiles.create, profiles.delete, profiles.list, profiles.reorder, profiles.update, profiles.updateDefault — `catalog` is the static provider registry served over the wire (§5.38; v2.6, daemon-global result; optional routing-only `workspaceId`); `profiles.*` manage named Codex/Claude Code profiles and the Default configuration's name and environment overrides (§5.54; prepared, administrator-only) |
 | push | 3 | createLink, revokeLink, status — push relay linking for iOS Live Activities and alerts (§5.58, prepared; no params, the caller's own link; owner and host members). `createLink` is `-32602` while `push.relayEnabled` is off |
 | remoteLinkTraffic | 3 | snapshot, start, stop — executor-link traffic capture (§5.50), owner-only, daemon-global |
-| remoteMachines | 9 | add, backendInfo, claim, list, models, order, refresh, remove, setOrder — daemon-to-daemon exposed machines (§5.50), owner-only, daemon-global; `models` is experimental and gated by `remoteMachineModels: 1`; `claim` is gated by `remoteMachineClaim: 1`; `order` (owner and members) and `setOrder` (owner) are the [ordered machine list](./methods/nodes.md#ordered-machine-list), gated by `machineOrder: 1` |
+| remoteMachines | 10 | add, backendInfo, claim, list, models, order, refresh, remove, setOrder, setStrategy — daemon-to-daemon exposed machines (§5.50), owner-only, daemon-global; `models` is experimental and gated by `remoteMachineModels: 1`; `claim` is gated by `remoteMachineClaim: 1`; `order` (owner and members) and `setOrder` (owner) are the [ordered machine list](./methods/nodes.md#ordered-machine-list), gated by `machineOrder: 1`; `setStrategy` (owner) is the [machine strategy](./methods/nodes.md#machine-strategy), gated by `machineStrategy: 1` |
 | repo | 3 | list, remove, warmCache — opportunistic background repo-cache refresh for one GitHub repo (§5.11; v6.10, daemon-global — no `workspaceId`) |
 | repoConfig | 4 | ensureDir, get, has, save |
 | rules | 3 | get, list, update |

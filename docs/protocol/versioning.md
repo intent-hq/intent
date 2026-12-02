@@ -26,6 +26,20 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive method, capability and report field; capability-gated,
+so no version bump): **machine strategy**. Owner-only `remoteMachines.setStrategy
+{ strategy }` saves `"order"` (default) or `"leastBusy"` beside the ordered machine
+list; `remoteMachines.order` and the `remoteMachine:changed` `{ order }` event add
+`strategy`. Under `leastBusy` the walk and `target: "remote"` without `nodeId` try
+the rows ranked by load (agent slots, host memory and load average) instead of the
+user's order; admission and refusals are unchanged
+([machine strategy](./methods/nodes.md#machine-strategy)). The capabilities
+report's `resources` and `MachineLoad` add optional `loadAveragePercent`
+([node link](./node-link.md#capabilities-report)); no nodeProtocol version. Support
+is detected by exact integer `machineStrategy: 1`; older daemons return `-32601`
+and clients hide the picker. No store migration; the router surface gains one
+method.
+
 Also within 18.1 (additive methods and capability; capability-gated, so no version
 bump): **repository creation** ([§5.27](./methods/integrations.md#creating-repositories),
 [§5.53](./methods/repository-checkout.md#creating-a-project)).
