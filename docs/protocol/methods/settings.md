@@ -237,6 +237,43 @@ accept profile references, with no inheritance from the base entry
 ([per-profile Fast mode](provider-profiles.md#per-profile-fast-mode)). Profile metadata and environment
 values are managed only through `providers.profiles.*`, never through `settings.*`.
 
+### Effective provider enablement
+
+The daemon owns whether a provider is turned on. One rule decides every launch
+(create, delegate, model switch, quota failover, session import, a machine's
+report and refusal) and the `host.executionContext.enabledProviderIds`
+projection:
+
+1. A registered provider that cannot be disabled (`canBeDisabled: false`) is
+   always on.
+2. With no saved `providers.enabled` map (absent or reset), every registered
+   provider is on. Headless machines, cloud sandboxes and a fresh install before
+   setup keep running every provider.
+3. With a saved map (even an empty one), an explicit entry wins: `true` is on,
+   `false` is off, also for the default provider.
+4. With a saved map, a provider without an entry is on only when it is the base
+   provider of the effective `model.defaultProvider`. Every other unset provider
+   is off.
+
+Unknown map keys never add a provider. Changing `model.defaultProvider` can turn
+an unset provider on or off, so it emits the complete
+`host:execution-context-changed` snapshot like a map change. The rule is
+separate from installation, feature/environment gates and authentication; an
+enabled provider can be unavailable.
+
+Clients never re-derive enablement from `providers.enabled`. Every surface that
+shows or offers providers (Settings toggles, model pickers, provider selectors,
+retry targets) reads `host.executionContext.enabledProviderIds` from the
+connected host, for owners as well as members. A client may show its own
+unconfirmed toggle optimistically until the next snapshot. When the projection
+is missing or malformed, members follow §5.49's conservative fallback; an owner on
+a host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off).
+When writing the map while none is saved, save every disableable provider as on
+together with the change, so the first toggle does not turn the unset ones off.
+Older daemons applied only rule 1 and "explicit `false` is off", so they ran
+unset providers that a newer daemon with a saved map turns off.
+
 **Provider Fast mode preference.**
 
 `providers.fastMode` is a non-sensitive, TOML-backed `object` setting in category
@@ -631,15 +668,15 @@ restarting through sitter never silently changes an assigned port.
 safe `host.executionContext` read and the existing provider/model/repository read
 surfaces, not a settings dump. Local client preferences remain local.
 
-Its always-present `enabledProviderIds` projects the host's existing execution
-gate: only explicit `providers.enabled[id] === false` excludes a registered
-disableable provider; absent entries are enabled, non-disableable providers remain
-included, and unknown keys add nothing. It is separate from installation,
-feature/environment gates and authentication/readiness; members never reconstruct
-it from those surfaces or local settings. Committed map changes, including entry
-removal or reset, emit the complete sanitized execution-context snapshot. Missing
-or malformed projections on older hosts use §5.49's conservative member fallback;
-the owner's existing setup/enablement policy stays unchanged.
+Its always-present `enabledProviderIds` projects the host's execution gate, the
+[effective provider enablement](#effective-provider-enablement) rule. It is
+separate from installation, feature/environment gates and authentication/readiness;
+clients never reconstruct it from those surfaces or local settings. Committed map
+changes, including entry removal or reset, and `model.defaultProvider` changes emit
+the complete sanitized execution-context snapshot. Missing
+or malformed projections use §5.49's conservative member fallback. An owner on a
+host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off), which is what it launches.
 
 Its `gitCredentialPolicy` projects only the effective managed-helper switch and
 the fixed setting name `sourceControl.github.exposeGitCredentialToChildren` for

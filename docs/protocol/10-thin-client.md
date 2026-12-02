@@ -339,7 +339,9 @@ reads and pairing requests must remain routed to that host when a different loca
 daemon exists. Reconcile live membership changes with a fresh bounded snapshot.
 
 Read `host.executionContext.enabledProviderIds` for the host's effective execution
-enablement policy and combine it with that host's catalog/discovery/readiness.
+enablement policy, as owner or member, and combine it with that host's
+catalog/discovery/readiness. Never re-derive it from `providers.enabled`
+([effective provider enablement](./methods/settings.md#effective-provider-enablement)).
 If this projection is missing or malformed, preserve the current agent/model
 display but withhold unsupported cross-provider choices. Never infer enablement
 from local settings, installation or all known providers. Refresh on committed

@@ -4911,19 +4911,20 @@ interface MachineCapabilities {
     modelLabels?: Record<string, string>;  // display names by model id; absent from older machines and when no model has a distinct name
     modelsStale: boolean;
   }[];
-  disabledProviders?: string[];  // provider ids switched off in the machine's own providers.enabled; absent from older machines
+  disabledProviders?: string[];  // provider ids turned off by the machine's own settings; absent from older machines
   observedAt: string;            // UTC RFC 3339
 }
 ```
 
 - **Enabled providers only.** `providers` lists only the providers enabled in
-  the machine's **own** settings: a provider whose `providers.enabled[id]` is
-  explicitly `false` there is left out of the report entirely (there is no
+  the machine's **own** settings under the
+  [effective provider enablement](./methods/settings.md#effective-provider-enablement)
+  rule: a provider turned off there is left out of the report entirely (there is no
   `enabled` flag), so the backend's placement, model picker and Machines list
   never offer it. A remote launch therefore needs the provider enabled on both
   the backend (its own selection rules) and the machine.
 - **Disabled providers.** `disabledProviders` names the providers the machine
-  left out of `providers` because its own `providers.enabled[id]` is `false`,
+  left out of `providers` because its own settings turn it off,
   so the backend can tell a provider switched off on the machine from one that
   is not installed there. An id never appears in both lists. The field is
   optional and additive (no nodeProtocol version): an older machine omits it,
@@ -4948,7 +4949,8 @@ interface MachineCapabilities {
   does a provider without model discovery. Clients show a stale empty list as
   not listed yet rather than leaving the provider out; the machine's
   background refresh replaces it.
-- **Pushed on change.** When the machine's `providers.enabled` changes, it
+- **Pushed on change.** When the machine's enabled set changes (its
+  `providers.enabled` or `model.defaultProvider`), it
   updates its cached report at once (moving newly disabled providers from
   `providers` to `disabledProviders` and newly enabled ones back, with their
   launch status and `modelsStale: true`)

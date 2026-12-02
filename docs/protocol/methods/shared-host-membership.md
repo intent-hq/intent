@@ -459,13 +459,17 @@ secret values; account changes and global repository administration remain owner
 
 `enabledProviderIds` is always present on supporting hosts. It contains unique,
 canonical IDs from the connected host's provider registry in deterministic order,
-derived from the host's existing execution enablement gate:
+derived from the host's execution enablement gate, the
+[effective provider enablement](./settings.md#effective-provider-enablement) rule:
 
-- A registered provider that can be disabled is excluded only when its effective
-  `providers.enabled[id]` entry is explicitly `false`. An absent map or absent
-  entry means enabled; an explicit `true` also means enabled.
-- Registered providers that cannot be disabled remain included, even if their
-  map entry is `false`. Unknown map keys never add a provider to the result.
+- Registered providers that cannot be disabled are always included.
+- With no saved `providers.enabled` map, every registered provider is included.
+- With a saved map, an explicit entry wins (`true` included, `false` excluded),
+  and an unset provider is included only when it is the base provider of the
+  effective `model.defaultProvider`. Unknown map keys never add a provider.
+
+The owner's own clients read the same projection: it is the one source of
+provider enablement for every caller, and no client re-derives it from settings.
 
 This projection reports execution enablement policy only. It does not report
 installation, environment or feature gates, authentication, or current readiness.
