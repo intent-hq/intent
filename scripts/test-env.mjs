@@ -23,6 +23,7 @@ export function cleanNodeEnv(overrides = {}) {
 // suites that run make on the monorepo Makefile, so a setting the caller
 // exported cannot steer the recipes under test (intent#10413). `forward` names
 // caller settings passed on purpose; overrides win and can set any name.
+// Unlike fixture_env it also sets the DD_TRACE_* opt-outs above (overridable).
 export const MAKE_FIXTURE_ENV_ALLOWED = Object.freeze([
   'PATH', 'HOME', 'TMPDIR', 'LANG', 'LANGUAGE',
   'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',

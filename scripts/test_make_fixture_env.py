@@ -162,7 +162,7 @@ recipe:
 PYTHON_MAKE = re.compile(r"""\[\s*['"](?:/usr/bin/)?make['"]""")
 SHELL_MAKE = re.compile(r'\$\{?(?:repo_root|ROOT)\}?/Makefile\b|-C "\$\{?(?:repo_root|ROOT)\}?"'
                         r'|cd "\$\{?(?:repo_root|ROOT)\}?" && "?\$?\{?make')
-NODE_MAKE = re.compile(r"""\(\s*['"](?:/usr/bin/)?make['"]\s*,""")
+NODE_MAKE = re.compile(r"""\(\s*['"`](?:/usr/bin/)?make(?:['"`]|\s)""")
 
 
 class AdoptionTests(unittest.TestCase):

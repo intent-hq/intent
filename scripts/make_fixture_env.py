@@ -86,7 +86,7 @@ def users(root=ROOT):
         if re.search(r"^\s*(?:\.|source) .*make-fixture-env\.sh", path.read_text(), re.M):
             found.append(("shell", path))
     for path in sorted(scripts.glob("*.test.mjs")):
-        if re.search(r"^import \{[^}]*\bmakeFixtureEnv\b[^}]*\} from '\./test-env\.mjs';", path.read_text(), re.M):
+        if re.search(r"""^import \{[^}]*\bmakeFixtureEnv\b[^}]*\} from ['"]\./test-env\.mjs['"]""", path.read_text(), re.M):
             found.append(("node", path))
     return found
 
