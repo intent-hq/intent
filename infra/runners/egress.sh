@@ -20,7 +20,6 @@ apply() {
   # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   ipt "$tool" -N "$chain" 2>/dev/null || ipt "$tool" -F "$chain"
   local net
-  # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   for net in "$@"; do ipt "$tool" -A "$chain" -d "$net" -j DROP; done
   # shellcheck disable=SC2310 # ipt is one command, so its status is the iptables status
   ipt "$tool" -C PREROUTING -i "$bridge" -j "$chain" 2>/dev/null || ipt "$tool" -I PREROUTING 1 -i "$bridge" -j "$chain"
