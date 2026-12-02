@@ -1052,7 +1052,7 @@ type MachineOrderKey =
 | --- | --- | --- | --- |
 | remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[], strategy?: "order" \| "leastBusy" }` (`strategy` with `machineStrategy: 1`), first row = most preferred; never routes, fingerprints, credentials or state |
 | remoteMachines.setStrategy | Owner | strategy (req, `"order" \| "leastBusy"`) | `{ order: MachineOrderRow[], strategy }`; any other value is `-32602`. `machineStrategy: 1` only ([machine strategy](#machine-strategy)) |
-| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[] }`; `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
+| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[], strategy? }` (`strategy` with `machineStrategy: 1`); `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
 
 - **Who.** *Owner* and *members* as for [`cloudMachines.list`](#cloud-machine-methods).
   Others get `-32003`. Agents read the list through their prompt, tool
@@ -1144,10 +1144,12 @@ means the backend keeps a **strategy** beside the ordered list and implements
 | `leastBusy` | The same rows, ranked by load at create time; ties keep the user's order. |
 
 The strategy changes only the **order** the rows are tried in. Admission of
-each row, the refusal reported when none passes, the `nodeId`,
-`cloudMachineId`, `target: "local"` and parent rules, and the agent-facing
-lists (always in the user's order) do not change. A backend that never saved a
-strategy uses `order`. `remoteMachines.order` returns it, and the
+each row, the `nodeId`, `cloudMachineId`, `target: "local"` and parent rules,
+and the agent-facing lists (always in the user's order) do not change. When no
+row passes, the refusal reported is that of the **first row tried** that
+refused: the most preferred one under `order`, the least busy one under
+`leastBusy`. A backend that never saved a strategy uses `order`.
+`remoteMachines.order` and `setOrder` return it, and the
 `remoteMachine:changed` `{ order }` event carries it as `strategy` after each
 `setStrategy` and with every later list change.
 
