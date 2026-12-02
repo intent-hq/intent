@@ -1227,11 +1227,39 @@ class Installer(Stubbed):
         self.log.write_text('')
         result = self.install('--no-build', '--replace-config')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--replace-config: could not install', result.stderr)
+        self.assertIn(f'could not install {HERE / "runners.env"} as {self.env_file}', result.stderr)
         self.assertEqual(self.env_file.read_text(), old)
         self.assertEqual(self.enabled(), before, 'no slot changes')
         self.assertFalse(any(a[0] == 'disable' for a in self.systemctl()))
         self.assertEqual(list(self.env_file.parent.glob('.runners.env*')), [], 'no temp file left behind')
+
+    def test_a_failed_copy_fails_the_install_before_any_slot_changes(self):
+        # A full or read-only disk must not leave a host running old code
+        # behind a successful install, whichever installed file it hits.
+        self.place_credential()
+        self.assertEqual(self.install('--no-build').returncode, 0)
+        before = self.enabled()
+        units = self.prefix / 'etc/systemd/system'
+        for dest in (self.prefix / 'etc/docker/daemon.json',
+                     self.prefix / 'etc/sysctl.d/90-github-runners.conf',
+                     self.prefix / 'usr/local/lib/github-runners/supervisor.sh',
+                     units / 'github-runner@.service',
+                     units / 'caddy.service.d/runners-priority.conf',
+                     units / 'runners.slice.d/memory.conf'):
+            with self.subTest(dest=dest.name):
+                dest.write_text('stale\n')
+                write_exe(self.bin / 'mv', f'#!/bin/sh\n[ "$3" = "{dest}" ] && exit 1\nexec {shutil.which("mv")} "$@"\n')
+                self.log.write_text('')
+                result = self.install('--no-build')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'as {dest}; kept the old file', result.stderr)
+                self.assertEqual(dest.read_text(), 'stale\n')
+                self.assertEqual(list(dest.parent.glob(f'.{dest.name}*')), [], 'no temp file left behind')
+                self.assertEqual(self.enabled(), before)
+                self.assertFalse([a for a in self.systemctl() if 'github-runner@' in ' '.join(a) or a[:2] == ['restart', 'docker']],
+                                 'no slot or docker changes')
+                (self.bin / 'mv').unlink()
+                self.assertEqual(self.install('--no-build').returncode, 0, 'the next run repairs the file')
 
     def test_replace_config_without_drift_changes_nothing(self):
         self.place_credential()
