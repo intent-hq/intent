@@ -554,7 +554,7 @@ FE_BUILD_HEAP_MB ?= 16384
 	update \
 	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
-	sweep sweep-all sweep-gates seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
+	sweep sweep-all sweep-gates sweep-build-disk seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
 	sandbox-status sandbox-stop sandbox-shot sandbox-seed \
 	live-rig live-rig-down live-rig-status live-rig-call live-rig-relay live-rig-smoke \
@@ -1408,6 +1408,11 @@ sweep-gates: ## Delete Rust gate build trees (intent-gates/<checkout-id>) idle $
 		--parent "$(or $(CARGO_TARGET_DIR),$(INTENTD_ABS)/target)/intent-gates" \
 		--idle-hours "$(GATE_SWEEP_IDLE_HOURS)" $(if $(FREE_GB),--free-gb "$(FREE_GB)") \
 		$(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+# Manual and opt-in: nothing runs it on a schedule (intent-hq/intent#10489).
+sweep-build-disk: ## Remove orphaned workspace mirrors from an external build disk (BUILD_ROOT=<dir> WORKTREES=<dir>; dry run unless APPLY=1; GRACE_HOURS=24)
+	@BUILD_ROOT="$(BUILD_ROOT)" WORKTREES="$(WORKTREES)" GRACE_HOURS="$(or $(GRACE_HOURS),24)" APPLY="$(APPLY)" \
+		bash scripts/sweep-build-disk.sh
 
 # Optional: inherit non-secret provider choices from the packaged seat into an
 # empty $(DEV_DATA_DIR). Existing contents always win; missing prod config is a
