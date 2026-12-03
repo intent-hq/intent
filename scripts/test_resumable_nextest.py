@@ -3651,17 +3651,52 @@ class FilterSelectionTests(unittest.TestCase):
         args = self.parse("--filterset", self.EXPRESSION)
         self.assertNotIn("--features", gate.split_plans(args.plan)[0])
 
-    def test_extra_filterset_runs_second_with_the_same_features(self):
+    def test_extra_filterset_runs_second_without_e_and_with_the_same_features(self):
         # make test-select's source lints run after E as their own selection, so
-        # an E that matches nothing still fails instead of passing on the lints.
+        # an E that matches nothing still fails instead of passing on the lints,
+        # and minus E, so lints E already selects do not run twice.
         lints = "binary_id(=intent-core::fixed_sleep_lint) | binary_id(=intentd::tmp_hygiene_lint)"
+        extra = f"({lints}) - ({self.EXPRESSION})"
         args = self.parse("--filterset", self.EXPRESSION, "--extra-filterset", lints)
         self.assertEqual(gate.split_plans(args.plan), [["--workspace", "-E", self.EXPRESSION],
-                                                       ["--workspace", "-E", lints]])
+                                                       ["--workspace", "-E", extra]])
         self.assertTrue(args.require_runnable)
+        self.assertEqual(args.optional_selections, {2})
         args = self.parse("--filterset", self.EXPRESSION, "--features", "a/b", "--extra-filterset", lints)
         self.assertEqual(gate.split_plans(args.plan), [["--workspace", "--features", "a/b", "-E", self.EXPRESSION],
-                                                       ["--workspace", "--features", "a/b", "-E", lints]])
+                                                       ["--workspace", "--features", "a/b", "-E", extra]])
+        self.assertFalse(hasattr(self.parse("--filterset", self.EXPRESSION), "optional_selections"))
+
+    def run_with_extra(self, root, runs):
+        plans = [gate.shlex.join(gate.filterset_selection("test(=e)")),
+                 gate.shlex.join(gate.filterset_selection("(lints) - (test(=e))"))]
+        harness = PlannedRunHarness(root, runs)
+        args = make_args(root, plan=plans, label="test-select", require_runnable=True,
+                         optional_selections={2})
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.fixtures(root):
+            status = harness.execute(args)
+        return status, harness, stderr.getvalue()
+
+    def test_an_empty_e_fails_before_the_extra_selection_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            status, harness, stderr = self.run_with_extra(
+                Path(temporary), [([], 4), ([event("ok", "intentd::tmp_hygiene_lint$scan")], 0)])
+            self.assertEqual(status, 4)
+            self.assertEqual(len(harness.run_commands), 1, "the lints ran after an empty E")
+            self.assertIn("selection 1 matched no tests", stderr)
+
+    def test_an_empty_extra_selection_passes_but_an_extra_failure_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            status, harness, _ = self.run_with_extra(
+                Path(temporary), [([event("ok", "alpha::one$passes")], 0), ([], 0)])
+            self.assertEqual(status, 0)
+            self.assertNotIn("--no-tests", harness.run_commands[0], "E itself must run something")
+            self.assertEqual(harness.run_commands[1][-2:], ["--no-tests", "pass"])
+        with tempfile.TemporaryDirectory() as temporary:
+            status, harness, _ = self.run_with_extra(
+                Path(temporary), [([event("ok", "alpha::one$passes")], 0),
+                                  ([event("failed", "intentd::tmp_hygiene_lint$scan")], 100)])
+            self.assertEqual(status, 100)
 
     def test_extra_filterset_needs_a_plain_filterset_run_and_an_expression(self):
         for argv, message in ((["--extra-filterset", "all()"], "--extra-filterset needs --filterset"),

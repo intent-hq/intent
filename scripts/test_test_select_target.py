@@ -258,13 +258,25 @@ class TestSelectTargetTests(unittest.TestCase):
 
     def test_a_failed_lint_listing_is_named_and_e_still_runs(self):
         # An intentd checkout without --print-lints exits 2; an unknown BASE 4.
-        result, calls = self.run_make("E=test(/one/)", env={"CHANGED_TESTS_EXIT": "2"})
+        for code in ("2", "4"):
+            with self.subTest(code=code):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_make("E=test(/one/)", env={"CHANGED_TESTS_EXIT": code,
+                                                                    "CHANGED_TESTS_LINTS": self.LINTS})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
+                notes = self.lint_notes(result)
+                self.assertEqual(len(notes), 1, result.stdout + result.stderr)
+                self.assertIn(f"exited {code}: Usage:", notes[0])
+                self.assertIn("make test-changed", notes[0])
+
+    def test_lints_run_inside_the_scratch_postgres_with_e(self):
+        result, calls = self.run_make("E=test(/one/)", "FEATURES=intent-store/postgres", "PG=1",
+                                      env={"CHANGED_TESTS_LINTS": self.LINTS})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
-        notes = self.lint_notes(result)
-        self.assertEqual(len(notes), 1, result.stdout + result.stderr)
-        self.assertIn("exited 2", notes[0])
-        self.assertIn("make test-changed", notes[0])
+        call = self.selection_call(calls)
+        self.assertEqual(call["pg"], "1")
+        self.assertEqual(call["runner"][call["runner"].index("--extra-filterset") + 1], self.LINT_FILTERSET)
 
     def test_lints_must_be_0_or_1(self):
         for value in ("yes", "0 1"):

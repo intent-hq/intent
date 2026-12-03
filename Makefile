@@ -1168,9 +1168,10 @@ endif
 # check job runs them all, but a filtered run skipped them: intentd#4018 failed
 # CI twice on lints after a passing test-select. When the intentd branch
 # changes crates/ (vs BASE, default origin/main), test-select runs every one
-# after E as a second selection, the set intentd's changed-tests.sh adds to
-# test-changed; E alone still fails when it matches nothing. LINTS=0 skips
-# them. Like PG, only a make-line LINTS counts.
+# after E as a second selection (minus E's tests), the set intentd's
+# changed-tests.sh --print-lints lists (also after a build-wide change); E alone
+# still fails when it matches nothing. LINTS=0 skips them. Like PG, only a
+# make-line LINTS counts.
 ifneq ($(findstring environment,$(origin LINTS)),)
 LINTS :=
 endif
