@@ -113,9 +113,10 @@ return { dispatch: false };`,
 ```
 
 Call `ws.browser.listTabs` and reuse a matching tab; otherwise open
-`http://daemon.localhost:<DEV_PORT>/`. A first tunneled open of a fresh, pre-warmed app
-takes roughly one to three minutes to hydrate depending on host load. Keep waiting if the
-splash remains; do not restart. Keep the tab open for HMR.
+`http://daemon.localhost:<DEV_PORT>/`. A first tunneled open of a fresh app loads about
+3,250 modules and takes one to three minutes on a slow link (`pnpm sandbox:load` in
+cloudlands-fe checks it). Keep waiting if the splash remains; do not restart. Keep the tab
+open for HMR.
 
 ### Prove
 
