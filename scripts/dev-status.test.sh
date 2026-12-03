@@ -473,6 +473,7 @@ assert monorepo["protocolDocsStale"] in {None, True, False}
 assert isinstance(monorepo["protocolDocsChanged"], list)
 assert bool(monorepo["protocolDocsChanged"]) is (monorepo["protocolDocsStale"] is True)
 for name, repo in report["repos"].items():
+    assert repo["overlappingPrs"] is None, (name, repo)
     if name == "monorepo":
         continue
     assert {"branch", "dirty", "ahead", "behind", "pin", "gitlinkDirty", "behindOriginMain"} <= set(repo)
@@ -819,5 +820,94 @@ rm "$fixture/$marker"
 after=$(fixture_setup)
 [[ "$after" == '{"markers": [], "running": false}' ]] || fail "setup fixture after marker removal reported $after"
 ! grep -q "$banner" <(fixture_human_status) || fail "human status kept the provisional banner after the marker was removed"
+
+# Overlapping open PRs: with gh signed in, each repo whose branch changes
+# files versus origin/main (commits, worktree edits, untracked files) lists the
+# other open PRs into main that edit one of them (cloudlands-fe#5331 was ejected
+# from the merge queue behind #5332, which edited the same files). The fixture's
+# intentd and monorepo have no origin/main and cloudlands-fe is uninitialized,
+# so they stay unchecked (null).
+gh_ready_bin="$temp_dir/gh-ready"
+export GH_PR_FIXTURES="$temp_dir/gh-prs" GH_READY_LOG="$temp_dir/gh-ready.log"
+mkdir -p "$gh_ready_bin" "$GH_PR_FIXTURES"
+cat >"$gh_ready_bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$(basename "$PWD")" "$*" >>"$GH_READY_LOG"
+case "$1 $2" in
+  "api user") printf 'HTTP/2.0 200 OK\n\n{"login":"fixture"}\n' ;;
+  "api graphql") printf 'HTTP/2.0 200 OK\n\n{"data":{"viewer":{"login":"fixture"}}}\n' ;;
+  "pr list")
+    if [[ " $* " == *" --head "* ]]; then
+      echo '[]'
+    else
+      cat "$GH_PR_FIXTURES/$(basename "$PWD").json" || exit 1
+    fi ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$gh_ready_bin/gh"
+overlap_status() {
+  PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" STATUS_JSON=1 \
+    bash "$fixture/scripts/dev-status.sh" | python3 -c '
+import json, sys
+repos = json.load(sys.stdin)["repos"]
+print(json.dumps({k: v["overlappingPrs"] for k, v in repos.items()}, sort_keys=True))'
+}
+overlap_human() {
+  PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" bash "$fixture/scripts/dev-status.sh"
+}
+cat >"$GH_PR_FIXTURES/intent-apps.json" <<'JSON'
+[{"number":12,"title":"lint once for ratchet suites","url":"https://example.invalid/12","headRefName":"ratchet","isCrossRepository":false,"files":[{"path":"shared.txt"},{"path":"other.txt"}]},
+ {"number":11,"title":"\u001b[31mwip\u001b[0m edits","url":"https://example.invalid/11","headRefName":"wip","isCrossRepository":false,"files":[{"path":"wip.txt"}]},
+ {"number":13,"title":"unrelated","url":"https://example.invalid/13","headRefName":"other","isCrossRepository":false,"files":[{"path":"unrelated.txt"}]},
+ {"number":14,"title":"this branch","url":"https://example.invalid/14","headRefName":"feature","isCrossRepository":false,"files":[{"path":"shared.txt"}]},
+ {"number":15,"title":"fork with the same branch name","url":"https://example.invalid/15","headRefName":"feature","isCrossRepository":true,"files":[{"path":"shared.txt"}]}]
+JSON
+printf '[{"number":20,"title":"elsewhere","url":"https://example.invalid/20","headRefName":"x","isCrossRepository":false,"files":[{"path":"elsewhere.txt"}]}]\n' \
+  >"$GH_PR_FIXTURES/intent-os.json"
+
+: >"$GH_READY_LOG"
+clean=$(overlap_status)
+[[ "$clean" == '{"cloudlands-fe": null, "intent-apps": [], "intent-os": [], "intentd": null, "monorepo": null}' ]] \
+  || fail "overlap fixture without changes reported $clean"
+! grep -q '|pr list --base ' "$GH_READY_LOG" || fail "overlap check called gh for a branch without changes: $(cat "$GH_READY_LOG")"
+! grep -q 'OVERLAP\|overlapping open PRs' <(overlap_human) || fail "human status printed an overlap without changes"
+
+git -C "$fixture/packages/intent-apps" switch -q -c feature
+printf 'shared\n' >"$fixture/packages/intent-apps/shared.txt"
+git -C "$fixture/packages/intent-apps" add shared.txt
+git -C "$fixture/packages/intent-apps" commit -q -m "edit shared"
+printf 'wip\n' >"$fixture/packages/intent-apps/wip.txt"
+printf 'solo\n' >"$fixture/packages/intent-os/solo.txt"
+overlapping=$(overlap_status)
+python3 - "$overlapping" <<'PY' || fail "overlap fixture reported $overlapping"
+import json, sys
+repos = json.loads(sys.argv[1])
+assert repos["intent-os"] == [], repos
+assert repos["intent-apps"] == [
+    {"number": 11, "title": "wip edits", "url": "https://example.invalid/11", "files": ["wip.txt"]},
+    {"number": 12, "title": "lint once for ratchet suites", "url": "https://example.invalid/12", "files": ["shared.txt"]},
+    {"number": 15, "title": "fork with the same branch name", "url": "https://example.invalid/15", "files": ["shared.txt"]},
+], repos["intent-apps"]
+PY
+grep -q '^intent-apps|pr list --base main ' "$GH_READY_LOG" || fail "overlap check did not list intent-apps PRs into main"
+overlap_human >"$temp_dir/overlap.txt"
+grep -A4 '^Repo *intent-apps: ' "$temp_dir/overlap.txt" >"$temp_dir/overlap-apps.txt"
+grep -q '^ *OVERLAP: 3 open PR(s) edit files this branch changes — rebase onto them, coordinate, or wait before enqueueing:$' "$temp_dir/overlap-apps.txt" \
+  || fail "human status did not print the overlap header under intent-apps: $(cat "$temp_dir/overlap.txt")"
+grep -q '^ *#12 lint once for ratchet suites (1 shared: shared.txt)$' "$temp_dir/overlap-apps.txt" \
+  || fail "human status did not list PR #12 with its shared file: $(cat "$temp_dir/overlap.txt")"
+! grep -q '#13\|#14' "$temp_dir/overlap.txt" || fail "human status listed a non-overlapping or own PR"
+[[ "$(grep -c 'OVERLAP' "$temp_dir/overlap.txt")" == 1 ]] || fail "overlap header was not printed exactly once"
+
+rm "$GH_PR_FIXTURES/intent-os.json"
+failed=$(overlap_status)
+python3 - "$failed" <<'PY' || fail "failed overlap check reported $failed"
+import json, sys
+repos = json.loads(sys.argv[1])
+assert repos["intent-os"] is None and len(repos["intent-apps"]) == 3, repos
+PY
+grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep -q '^ *overlapping open PRs: check failed' \
+  || fail "human status did not flag the failed overlap check under intent-os"
 
 echo "dev-status tests passed (no-gh ${elapsed_ms}ms)"
