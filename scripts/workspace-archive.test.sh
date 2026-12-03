@@ -127,6 +127,60 @@ run_archive || fail "symlinked target run exited non-zero"
 [[ -L "$fixture/target" && -d "$shared_target/debug" ]] || fail "symlinked target or its destination was removed"
 rm "$fixture/target"
 
+# A host can move each worktree's build output to a build disk that mirrors
+# the worktree path (intent-hq/intent#10489:
+# /srv/intent-builds/<...>/<workspace>/intent/packages/intentd/target). A link
+# whose destination ends in this checkout's own <workspace>/<repo>/<path> is
+# this workspace's output: it is emptied and the link kept usable. Any other
+# destination is shared and stays.
+builds="$temp_dir/builds"
+fixture_parent=$(cd "$fixture/.." && pwd -P)
+mirror="$builds${fixture_parent}/repo"
+mkdir -p "$mirror/target/debug/deps" "$mirror/packages/sub/node_modules/pkg" \
+  "$builds/other space/repo/target/debug" "$builds/elsewhere/target/debug"
+echo x >"$mirror/target/debug/deps/f"
+echo x >"$mirror/packages/sub/node_modules/pkg/f"
+ln -s "$mirror/target" "$fixture/target"
+ln -s "$mirror/packages/sub/node_modules" "$fixture/packages/sub/node_modules"
+run_archive || fail "mirrored build dir run exited non-zero"
+[[ ! -e "$mirror/target/debug" ]] || fail "this workspace's external target was not emptied"
+[[ ! -e "$mirror/packages/sub/node_modules/pkg" ]] || fail "this workspace's external submodule artifact was not emptied"
+[[ -L "$fixture/target" && -d "$fixture/target" ]] || fail "the target link no longer resolves to a directory"
+grep -q "$mirror/target" "$output" || fail "output does not name the external directory"
+rm "$fixture/target" "$fixture/packages/sub/node_modules"
+# Another workspace's mirror, or one that does not mirror this path, stays.
+for other in "$builds/other space/repo/target" "$builds/elsewhere/target"; do
+  ln -s "$other" "$fixture/target"
+  run_archive || fail "foreign external target run exited non-zero"
+  [[ -d "$other/debug" ]] || fail "external target $other of another checkout was removed"
+  rm "$fixture/target"
+done
+# A same-named checkout under another root is someone's in-tree target, not a
+# build disk mirror.
+twin="$temp_dir/elsewhere/work space/repo"
+mkdir -p "$twin/target/debug"
+git_quiet init -q "$twin"
+ln -s "$twin/target" "$fixture/target"
+run_archive || fail "same-named checkout run exited non-zero"
+[[ -d "$twin/target/debug" ]] || fail "another checkout's in-tree target was removed"
+rm "$fixture/target"
+# The destination keeps its own mode while it is emptied.
+chmod 2775 "$mirror/target"
+mkdir -p "$mirror/target/debug" && touch "$mirror/target/.rustc_info.json"
+ln -s "$mirror/target" "$fixture/target"
+run_archive || fail "mode run exited non-zero"
+[[ -z "$(ls -A "$mirror/target")" ]] || fail "the external target was not emptied"
+[[ -g "$mirror/target" ]] || fail "emptying the external target reset its mode"
+rm "$fixture/target"
+# The destination is resolved fully: a mirror reached through another link
+# still counts.
+ln -s "$mirror" "$builds/alias"
+mkdir -p "$mirror/target/debug"
+ln -s "$builds/alias/target" "$fixture/target"
+run_archive || fail "aliased mirror run exited non-zero"
+[[ ! -e "$mirror/target/debug" ]] || fail "a mirror reached through a link was not emptied"
+rm "$fixture/target"
+
 # A directory that cannot be removed fails the run so the card shows it.
 if [[ "$(id -u)" != 0 ]]; then
   mk target/locked
