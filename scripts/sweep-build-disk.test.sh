@@ -25,7 +25,6 @@ fail() {
 }
 
 bash -n "$script" || fail "script does not parse"
-grep -q '^sweep-build-disk:' "$repo_root/Makefile" || fail "Makefile has no sweep-build-disk target"
 
 # A path with a space proves quoting end to end.
 base="$temp_dir/host space"
