@@ -8,15 +8,20 @@
 #  "gitErrors":[{"probe":string,"detail":string}],"branch":string|null,
 #  "dirty":bool|null,"ahead":int|null,"behind":int|null,
 #  "behindOriginMain":int|null,"protocolDocsStale":bool|null,
-#  "protocolDocsChanged":[string]},
+#  "protocolDocsChanged":[string],"overlappingPrs":[OVERLAP]|null},
 #  "name":{"gitState":"absent"|"readable"|"error",
 #  "gitErrors":[{"probe":string,"detail":string}],"initialized":bool|null,
 #  "branch":string|null,"dirty":bool|null,"ahead":int|null,
 #  "behind":int|null,"pin":string|null,"gitlinkDirty":bool|null,
-#  "behindOriginMain":int|null,
+#  "behindOriginMain":int|null,"overlappingPrs":[OVERLAP]|null,
 #  "pr?":{"number":int,"url":string,"state":string,
 #  "checks":{"total":int,"passing":int,"failing":int,"pending":int}}}},
 #  "docs":{"remoteHost":"AGENTS.md#developing-on-a-remote-host"}}
+# OVERLAP = {"number":int,"title":string,"url":string,"files":[string]}: an
+# open PR into main, other than this branch's, editing a file this branch
+# changes versus origin/main (commits, worktree edits and untracked files).
+# overlappingPrs is null when not checked (gh not ready, no origin/main, or the
+# gh call failed) and [] when checked with no overlap.
 # Knobs: STATUS_JSON=1 (or --json) emits JSON; DEV_STATUS_PORT_TIMEOUT=<seconds>
 # bounds the scripts/dev-ports.sh probe behind "ports" (default 10, fractional ok);
 # DEV_STATUS_PROBE_TIMEOUT=<seconds> bounds every other probe (doctor, sandbox
@@ -314,6 +319,90 @@ def branch_pr(path, branch):
     }
 
 
+# Two sibling PRs edited the same eslint-rules files and the merge queue
+# rejected the second (cloudlands-fe#5331 behind #5332, ~77 min to recover), so
+# the report lists open PRs sharing a changed file while a rebase is still
+# cheap. gh returns at most the first 100 files of each PR.
+OVERLAP_PR_LIMIT = "100"
+OVERLAP_FILE_EXAMPLES = 3
+
+
+def changed_files(path):
+    base = git_output(path, "merge-base", "HEAD", "refs/remotes/origin/main")
+    if not base:
+        return None
+    # Gitlinks are reported by gitlinkDirty; auto-bump PRs touch them all.
+    diff = git_output(path, "-c", "core.quotePath=false", "diff", "--name-only",
+                      "--no-ext-diff", "--ignore-submodules=all", "--no-renames", base)
+    untracked = git_output(path, "-c", "core.quotePath=false", "ls-files", "--others",
+                           "--exclude-standard")
+    if diff is None or untracked is None:
+        return None
+    return {line for line in (diff + "\n" + untracked).splitlines() if line.strip()}
+
+
+def overlapping_prs(path, branch):
+    changed = changed_files(path)
+    if changed is None:
+        return None
+    if not changed:
+        return []
+    result = run(
+        ["gh", "pr", "list", "--base", "main", "--state", "open", "--limit", OVERLAP_PR_LIMIT,
+         "--json", "number,title,url,headRefName,isCrossRepository,files"],
+        cwd=path,
+    )
+    if result is None or result.returncode != 0:
+        return None
+    try:
+        rows = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    overlaps = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("number"), int):
+            continue
+        if branch and row.get("headRefName") == branch and not row.get("isCrossRepository"):
+            continue
+        files = row.get("files")
+        paths = {item.get("path") for item in files if isinstance(item, dict)} \
+            if isinstance(files, list) else set()
+        shared = sorted(changed & paths)
+        if shared:
+            overlaps.append({
+                "number": row["number"],
+                "title": printable(str(row.get("title") or "")),
+                "url": str(row.get("url") or ""),
+                "files": [printable(name) for name in shared],
+            })
+    return sorted(overlaps, key=lambda overlap: overlap["number"])
+
+
+def print_overlaps(repo, gh_ready):
+    overlaps = repo.get("overlappingPrs")
+    if overlaps is None:
+        if gh_ready and repo.get("behindOriginMain") is not None:
+            print("           overlapping open PRs: check failed (no merge-base with origin/main, or gh pr list failed)")
+        return
+    if not overlaps:
+        return
+    print(
+        f"           OVERLAP: {len(overlaps)} open PR(s) edit files this branch changes — "
+        "rebase onto them, coordinate, or wait before enqueueing:"
+    )
+    for overlap in overlaps:
+        files = overlap["files"]
+        examples = ", ".join(files[:OVERLAP_FILE_EXAMPLES])
+        if len(files) > OVERLAP_FILE_EXAMPLES:
+            examples += f", +{len(files) - OVERLAP_FILE_EXAMPLES} more"
+        title = overlap["title"]
+        if len(title) > 80:
+            title = title[:77] + "..."
+        print(f"             #{overlap['number']} {title} ({len(files)} shared: {examples})")
+
+
 def recorded_pin(relative_path, errors):
     entry = git_output(root, "ls-tree", "HEAD", "--", relative_path, errors=errors, probe="pin")
     if not entry:
@@ -361,6 +450,7 @@ def repo_status(relative_path, gh_ready):
         "pin": pin[:7] if pin else None,
         "gitlinkDirty": False if pin_known else None,
         "behindOriginMain": None,
+        "overlappingPrs": None,
     }
     git_marker = os.path.join(path, ".git")
     try:
@@ -403,6 +493,8 @@ def repo_status(relative_path, gh_ready):
             pr = branch_pr(path, branch)
             if pr is not None:
                 repo["pr"] = pr
+        if gh_ready and repo["behindOriginMain"] is not None:
+            repo["overlappingPrs"] = overlapping_prs(path, branch)
     if errors:
         repo["gitState"] = "error"
     return repo
@@ -416,7 +508,7 @@ def repo_status(relative_path, gh_ready):
 PROTOCOL_DOCS = "docs/protocol"
 
 
-def monorepo_status():
+def monorepo_status(gh_ready):
     errors = []
     repo = {
         "gitState": "readable",
@@ -428,6 +520,7 @@ def monorepo_status():
         "behindOriginMain": None,
         "protocolDocsStale": None,
         "protocolDocsChanged": [],
+        "overlappingPrs": None,
     }
     branch = git_output(root, "branch", "--show-current", errors=errors, probe="branch")
     repo["branch"] = branch or None
@@ -455,6 +548,8 @@ def monorepo_status():
             paths = [printable(line) for line in changed.splitlines() if line.strip()]
             repo["protocolDocsStale"] = bool(paths)
             repo["protocolDocsChanged"] = paths
+    if gh_ready and lag is not None:
+        repo["overlappingPrs"] = overlapping_prs(root, branch)
     if errors:
         repo["gitState"] = "error"
     return repo
@@ -495,6 +590,7 @@ def print_monorepo(repo):
             f"           monorepo checkout is {lag} commit(s) behind origin/main — read docs "
             "from origin/main ('git show origin/main:<path>') or update the branch"
         )
+    print_overlaps(repo, gh_ready)
 
 
 github = readiness(timeout=probe_timeout())
@@ -505,7 +601,7 @@ report = {
     "ports": port_status(),
     "sandboxes": sandbox_status(),
     "repos": {
-        "monorepo": monorepo_status(),
+        "monorepo": monorepo_status(gh_ready),
         "intentd": repo_status("packages/intentd", gh_ready),
         "cloudlands-fe": repo_status("packages/cloudlands-fe", gh_ready),
         "intent-apps": repo_status("packages/intent-apps", gh_ready),
@@ -585,5 +681,6 @@ for name, repo in report["repos"].items():
             f"           checked-out HEAD is {lag} commit(s) behind origin/main — branch component "
             "work from origin/main; auto-bump-submodules will advance the pin"
         )
+    print_overlaps(repo, gh_ready)
 print(f"Docs       {report['docs']['remoteHost']}")
 PY

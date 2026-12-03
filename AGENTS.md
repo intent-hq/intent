@@ -286,6 +286,9 @@ with no rollback.
     permission, `gh pr merge --squash --auto` enqueues once pending checks pass (its
     "merge strategy … is set by the merge queue" output is informational). A red gate
     cannot enter, and the queue reruns CI on the merged tree (`merge_group`).
+    Before enqueueing, read `repos.<name>.overlappingPrs` in `STATUS_JSON=1 make status`
+    (open PRs editing files your branch changes): rebase onto them, coordinate, or wait
+    (cloudlands-fe#5331 was ejected behind #5332 over shared eslint-rules files, ~77 min).
   - A monorepo PR with any unresolved review thread stays BLOCKED outside the queue
     ([intent-hq/intent#4959](https://github.com/intent-hq/intent/issues/4959)): confirm
     `ws.pr.snapshot(N).requirements.threads.unresolved` is 0 before enqueueing.
