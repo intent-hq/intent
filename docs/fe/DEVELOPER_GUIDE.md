@@ -669,7 +669,9 @@ revision. Local selected-head success does not establish that earlier live pins 
 
 ### What verify:changed selects
 
-The command runs scoped Prettier and ESLint,
+The command runs scoped Prettier and ESLint (plus, on a `src/` source or main/preload
+tsconfig change, type-aware ESLint over every main and preload file, since a changed import
+can fail an unchanged caller under `no-floating-promises`; cloudlands-fe#5306),
 related Vitest tests, component tests that reach the changed file through their static and
 dynamic imports at any depth (more than `CT_RELATED_CAP` such specs, or a change to a helper
 the `src/test/ct-test.ts` harness imports, select the full component suite instead), and
