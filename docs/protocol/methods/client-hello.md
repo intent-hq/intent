@@ -512,10 +512,14 @@ and never as from another workspace.
 
 *(Additive.)* A `"lineage_message"` the daemon composes also carries
 `messageMetadata.senderVerified: true`, which the daemon drops from every other send like
-`fromWorkspaceId`. A connection capability cannot vouch for messages stored before the
-daemon reserved these fields, so clients show a cross-workspace sender only for a
-`"lineage_message"` with `senderVerified` exactly `true`, and present any other one,
-including every one stored by an older daemon, as a plain agent message.
+`fromWorkspaceId`. Before an older daemon reserved these fields, an agent send could store
+any metadata key, so a stored message may carry a forged `senderVerified`. The daemon that
+first stamps `senderVerified` therefore removes every stored and queued copy once, in a
+store migration, before it serves any message, and drops it from every message and queued
+send a workspace import brings in. A `senderVerified` the daemon serves was written by that
+daemon. Clients show a cross-workspace sender only for a `"lineage_message"` with
+`senderVerified` exactly `true`, and present any other one, including every one stored
+before the migration, as a plain agent message.
 
 #### Repository creation capability
 
