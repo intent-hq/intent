@@ -174,8 +174,10 @@ removes the file and clears its `error` → `{ deleted }`, `true` when there was
 or a download. Deleting the selected model is allowed; transcription then fails with
 `voice-whisper-model-missing` until it is downloaded again.
 
-For all three: a missing `model` or one outside the catalog → `-32602`; owner-only
-(guests and agents are refused like `voice.transcribe`).
+For all three: a missing `model` or one outside the catalog → `-32602`. They are
+administrator-only: any per-principal caller (a host member, a guest, an agent) is
+refused with `-32003` `forbidden`, because they write and delete files on the daemon
+host.
 
 ```json
 // → request
