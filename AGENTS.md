@@ -201,8 +201,8 @@ target, a documented method) merges only once the auto-bump pins that change
 <component> <merge-sha>` (`make pin-includes`) exits 0 once main's pin includes the
 component's merge commit, 3 until then and 4 on a transient GitHub error; wait with the
 snippet below. Its first run only arms the hook: `ws.hook.schedule` runs the code at once
-inside the 30 s call limit, and a slow script there times the call out with no hook
-registered (`ws.hook.list()` empty; the shipped-in wait on 2026-12-02):
+inside the 30 s `workspace_api` call limit, and a slow script there times the call out
+with no hook registered (`ws.hook.list()` empty; the shipped-in wait on 2026-12-02):
 
 ```javascript
 await ws.hook.schedule({
@@ -211,10 +211,10 @@ await ws.hook.schedule({
   ttlMs: 14_400_000,
   code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
 const run = await ws.host.exec({
-  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 60_000,
+  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 50_000,
 });
 if (run.exitCode === 0) return { dispatch: true, message: "Pinned: " + run.stdout.trim() };
-if (run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
+if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
 throw new Error("pin-includes failed (exit " + run.exitCode + "): " + run.stderr.trim());`,
 });
 ```
@@ -383,12 +383,12 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
     ttlMs: 21_600_000,
     code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
   const run = await ws.host.exec({
-    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 120_000,
+    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 50_000,
   });
   if (run.exitCode === 0) return { dispatch: true, message: "Shipped in cloudlands-fe " + run.stdout.trim() };
   if (run.exitCode === 5) return { dispatch: true, message: "Release pipeline stuck — a person must act as this says (re-run the named run, or fix a repeated failure): " + run.stderr.trim() };
   if (run.exitCode === 6) return { dispatch: true, message: "No intentd release coming — the change rides the next intentd release: " + run.stderr.trim() };
-  if (run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
+  if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
   throw new Error("shipped-in failed (exit " + run.exitCode + "): " + run.stderr.trim());`,
   });
   ```
