@@ -32,7 +32,7 @@ unchanged. Host-administration virtual workspaces retain their existing boundary
 | workspace.cancelDelete *(v6.7)* | workspaceId (req) | { cancelled: boolean } — cancels a pending (grace-window) deletion scheduled by `workspace.delete` with `undoDelayMs`. `true` clears the pending deletion, emits `workspace:delete-cancelled { workspaceId }` (§6.5), and drops `pendingDeleteAt` from the row; `false` is the race-safe non-error when no deletion is pending (never scheduled, already cancelled, or already committed) |
 | workspace.archive | workspaceId (req) | { workspace: Workspace } — returns the refreshed record with `archived: true` / `status: "Archived"` / `archivedAt` set, so callers do not need to follow up with `workspace.get`. Emits `workspace:updated` with the full applied delta `changes: { archived: true, status: "Archived", archivedAt: <ts> }` where `<ts>` is the same ISO timestamp persisted on the row (§6.5). **Archive stops active work** ([intent-hq/intentd#896](https://github.com/intent-hq/intentd/pull/896); PR monitors: [intent-hq/intentd#1067](https://github.com/intent-hq/intentd/pull/1067)): in-flight agent turns are gracefully interrupted, ACTIVE background hooks and ACTIVE PR monitors (§5.42) are cancelled, running scripts are stopped, and queued messages/wakes park while the workspace stays archived — see the archive active-work teardown block below. **Archive removes guests** ([intent-hq/intentd#2066](https://github.com/intent-hq/intentd/pull/2066)): the archived flip, the detach of every `collaborator` membership and the revocation of every open invite commit in **one** store transaction — atomic, so a store failure fails the call with the workspace still active — and are announced before the `archived` delta: one `workspace:updated { changes: { members: true, removedPrincipalId, memberCount } }` per detached collaborator (its queued messages dropped, as for `workspace.members.remove`), then one `{ invites: true }` when at least one invite was revoked (§5.48). The returned record's `memberCount` / `openInviteCount` are the post-sweep values. -32602 if not found. |
 | workspace.unarchive | workspaceId (req) | { workspace: Workspace } — mirror of `workspace.archive`; returns the refreshed record with `archived: false` / `status: "Active"` and `archivedAt` cleared. Emits `workspace:updated` with `changes: { archived: false, status: "Active", archivedAt: null }` — an explicit JSON `null` so clients clear the field (§6.5). Re-kicks the queue drains parked by the archived gates so parked messages deliver without a manual kick; cancelled hooks and PR monitors are NOT resurrected, and neither are the collaborators and open invites the archive removed — the owner is the sole member afterwards and brings a guest back explicitly, via `workspace.members.add` or a fresh invite (see the archive active-work teardown block below). The same delta shape is also emitted by the turn-start **auto-unarchive** (see the auto-unarchive block below), which additionally stamps the additive `autoUnarchive` field into `changes` — the stamp is never present on this manual path (or `workspace.restore`). -32602 if not found. **On a `Retired` workspace** this call (and `workspace.restore`) is the manual **revive** — see [Retired workspaces](#retired-workspaces). |
-| workspace.retire | workspaceId (req) | { workspace: Workspace } — moves an `Active` or `Archived` workspace to `status: "Retired"`: the workspace folder on disk is deleted while every database row (agents, conversations, notes, tasks, assets) is kept and stays readable. An `Active` workspace first runs the full `workspace.archive` teardown and gains `archivedAt`. The git branch is kept (a `worktree` checkout's in the source repository; a standalone `cow` / `direct` checkout retires only when every commit is on a remote); `skipIsolation`, plain-folder, remote and checkout-less workspaces, and folders the daemon does not own, get `-32602 { code: "retire-unsupported" }`. A standalone checkout holding work no remote has gets `-32602 { code: "invalid-params" }`. Returns the refreshed record with `status: "Retired"`, `archived: true` and `retiredAt` set; emits one `workspace:updated` delta (§6.5). Idempotent on an already-retired workspace (returns the row, emits nothing). Owner/manager only (`-32003` for a collaborator, §5.48); `-32602 { code: "not-found" }` if absent. Details: [Retired workspaces](#retired-workspaces). |
+| workspace.retire | workspaceId (req) | { workspace: Workspace } — moves an `Active` or `Archived` workspace to `status: "Retired"`: the workspace folder on disk is deleted while every database row (agents, conversations, notes, tasks, assets) is kept and stays readable. An `Active` workspace first runs the full `workspace.archive` teardown and gains `archivedAt`. The git branch is kept (a `worktree` checkout's in the source repository; a standalone `cow` / `direct` checkout retires only when every commit is on a remote); `skipIsolation`, plain-folder, remote and checkout-less workspaces, and folders the daemon does not own, get `-32602 { code: "retire-unsupported" }`. A standalone checkout refused for now (work no remote has, or remote agents whose machines have not confirmed their final stop) gets `-32602 { code: "retire-refused", reason, ... }` ([Retired workspaces](#retired-workspaces)). Returns the refreshed record with `status: "Retired"`, `archived: true` and `retiredAt` set; emits one `workspace:updated` delta (§6.5). Idempotent on an already-retired workspace (returns the row, emits nothing). Owner/manager only (`-32003` for a collaborator, §5.48); `-32602 { code: "not-found" }` if absent. Details: [Retired workspaces](#retired-workspaces). |
 | workspace.dismissAttention | workspaceId (req), reasons?: AttentionReminderReason[] | { workspace: Workspace } — with `reasons`, acknowledges only matching current reason identity/revision pairs for the bound person and returns their fresh reminder projection; preserves pending questions, requests and raw workspace state. Omitted `reasons` retains the legacy shared `attention` clear. -32602 if not found; supplied reasons require a bound wire principal and membership. See `attentionReminder` below |
 | workspace.markSeen | workspaceId (req) | { workspace: Workspace } — marks the workspace seen: advances **every top-level (no parent, non-background, non-deleted) session's per-conversation seen marker** to its `lastMessageId` through the `agent.markSeen` op (§5.5; same monotonic CAS, each advanced session emits its own `agent:updated` marker event; background/child sessions are untouched), which settles the **derived workspace `unread`** (see the `attention` bullet below) to `none` and emits ONE `workspace:attention-changed { none }` on the transition; also clears the stored legacy flag (guarded on `unread` — a persistent `review_required` survives; the clear re-checks the derivation atomically inside the guarded write, so an assistant message landing mid-call is never retired). **Marker advances are the call's contract, so failures propagate**: a failed pending-list read or per-session marker write is the call's error — the caller never sees success while a session stays unread; the one tolerated per-session failure is a racing `agent.delete` (a deleted session no longer feeds the derivation, so it is skipped). Idempotent: a re-call with nothing unseen writes and emits nothing. `updated_at` stays untouched (looking is not "activity", monorepo#1466) |
 | workspace.getContext | workspaceId (req) | { items: ContextItem[] } — persisted chat-context attachments for the workspace; empty array before the first save. -32602 if the workspace is absent. |
@@ -2575,19 +2575,46 @@ stateDiagram-v2
   reachable from `HEAD` or any local ref — branches, tags, a remote agent's
   `refs/intent/...` work refs — that no remote-tracking ref reaches, including in a
   deinitialized submodule's repository under `.git/modules`; a stash; a linked worktree
-  outside the folder; or a repository it cannot evaluate. It also refuses while the
-  workspace has a remote agent, or a remote agent's final stop is still pending (kept
-  after the agent is deleted until its machine's last push lands): that machine pushes
-  work refs into this folder. A refused retire still leaves the workspace's terminals
-  closed. A changed submodule entry is not itself a change: the
+  outside the folder; or a repository it cannot evaluate. Remote agents push their work
+  refs into this folder, so before the re-check under the archive fence (below) the
+  daemon gives each remote agent of the workspace a `workspace-retired` [final stop](../node-link.md#final-stop-nodeprotocol-9)
+  (agents of a removed machine or placed under an ended lease are skipped, and so are
+  final stops recorded there: nothing can push for them any more)
+  and waits, per machine, within the `remoteMachines.remove` budget (90 s on
+  nodeProtocol 9) for the acknowledgements, which come after each machine's last push.
+  The scan then sees the refs that push saved. A final stop still pending afterwards
+  (the machine is offline or slow, or an earlier `agent.delete`'s stop has not landed)
+  refuses the retire with `reason: "remote-agents"` (below); the stops stay recorded and keep being resent. A later
+  retire stops the agents again; a machine that already removed their checkouts
+  acknowledges that at once. The automatic purge skips such a workspace until its
+  next sweep (its summary log counts it as `remote agents`). The first check, before
+  the archive teardown, refuses without side effects: no final stop is sent and the
+  terminals stay open. A retire refused under the fence (the drain, or the re-check
+  after it) leaves the workspace's terminals closed and its remote agents' final stops
+  sent. A remote agent of the workspace cannot retire it (`-32602 { code: "invalid-params" }`,
+  before anything changes): its own machine pushes into the folder. A changed submodule entry is not itself a change: the
   submodule's own checkout is scanned, and a staged gitlink must name a commit the
   submodule's remotes reach. A merged PR the daemon already knows covering a repository's
   `HEAD` (the automatic archive's **Merged PRs** evidence) lifts the commits `HEAD`
   reaches, never commits only another ref reaches. The check runs again under the
   archive fence once the workspace's scripts are stopped and its terminals are killed,
-  right before the folder goes. A refused manual retire is
-  `-32602 { code: "invalid-params" }` and the folder is kept; a workspace that was
-  `Active` stays `Archived` when work appeared after the archive teardown.
+  right before the folder goes. A refused manual retire keeps the folder; a workspace
+  that was `Active` stays `Archived` when work appeared after the archive teardown. It
+  is `-32602` with a message for logs and `error.data`:
+
+  ```ts
+  type RetireRefused =
+    | { code: "retire-refused"; reason: "local-work";
+        work: "uncommitted" | "unpushed" | "stash" | "external-worktree" | "unknown" }
+    | { code: "retire-refused"; reason: "remote-agents";
+        machines: { machineId: string; name: string; online: boolean; agents: number }[] };
+  ```
+
+  `work` names the first blocking work the scan found (`unknown`: the folder could not
+  be evaluated). `machines` lists each machine with final stops still pending, its
+  display name, whether a link to it was up, and how many of the workspace's agents
+  wait on it. Clients render their own text from these fields; daemons before this
+  code refused with `{ code: "invalid-params" }` and an English message.
 - Retire is refused with `-32602 { code: "retire-unsupported", checkoutMode? }`, and
   nothing changes, when the folder is not one the daemon owns: `skipIsolation` workspaces
   (the folder is the user's repository), plain-folder workspaces (the folder is the
@@ -2618,7 +2645,7 @@ root's `HEAD`, with the same evidence and coverage test as the automatic archive
 checkout gets the stricter folder scan described under **Retire** above, re-run right
 before the folder is removed. Skipped workspaces are retried on the next sweep, and the
 daemon's sweep summary log counts skips per reason (unsupported, local work, shared,
-pending delete, undated, no longer due). Manual `workspace.retire` of a `worktree`
+pending delete, undated, no longer due, remote agents). Manual `workspace.retire` of a `worktree`
 checkout does not apply this check; clients confirm with the user first. Manual retire of
 a standalone checkout applies the folder scan.
 
