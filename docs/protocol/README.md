@@ -130,7 +130,7 @@ The owner can record its frames with
 | §5.38 Provider catalog — `providers.catalog` | [methods/models-providers.md](./methods/models-providers.md) |
 | §5.39 Token-rate history — `stats.getRateHistory` | [methods/system-observability.md](./methods/system-observability.md) |
 | §5.40 Background hooks — `hook.*` | [methods/hooks.md](./methods/hooks.md) |
-| §5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary` | [methods/voice.md](./methods/voice.md) |
+| §5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary` / `voice.whisperModels.*` | [methods/voice.md](./methods/voice.md) |
 | §5.42 Centralized PR monitoring — `prMonitor.*` | [methods/pr.md](./methods/pr.md) |
 | §5.43 Daemon stack sampling — `debug.sampleStacks` | [methods/system-observability.md](./methods/system-observability.md) |
 | §5.44 Guided Antigravity setup — `providers.setup.*` (retired in 18.0) | [methods/models-providers.md](./methods/models-providers.md#544-guided-antigravity-setup) |

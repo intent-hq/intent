@@ -121,6 +121,23 @@ adds the `setupRetry` / `setupRetryReply` frames
 `{ min: 7, max: 22 }`. Older daemons answer `-32601`. No store migration; the
 router surface gains one method. The documented surface is **511 / 456 / 55**.
 
+Also within 18.1 (additive methods, setting and capability; capability-gated, so
+no version bump): **local Whisper transcription**
+([§5.41](./methods/voice.md), [§5.12](./methods/settings.md)).
+`server.capabilities.localWhisper: 1`, sent only by a regular daemon built with the
+in-process whisper.cpp engine, gates the `whisper` value of `voice.provider` and of
+the `voice.transcribe` `provider` param (WAV audio only; result
+`provider: "whisper"`), the TOML-backed setting `voice.whisper.model` (`tiny` |
+`base` | `base.en` | `small` | `small.en` | `large-v3-turbo-q5_0`, default `base`)
+and the owner-only router methods `voice.whisperModels.list` →
+`{ models, selected }`, `voice.whisperModels.download { model }` → `{ state }` and
+`voice.whisperModels.delete { model }` → `{ deleted }`. A model that is not
+downloaded fails `voice.transcribe` with `-32603`
+`data.code: "voice-whisper-model-missing"`; node and orchestrator daemons refuse
+with `-32003`. Older daemons answer the methods with `-32601` and reject
+`provider: "whisper"` with `-32602`. No store migration; the router surface gains
+three methods.
+
 Also within 18.1 (node link only, no router change): **home agents push to
 GitHub**. **nodeProtocol 23** lets a top-level agent in a workspace home's
 checkout carry `launch.forge`: the home checkout goes to `intent/home/<homeId>`,

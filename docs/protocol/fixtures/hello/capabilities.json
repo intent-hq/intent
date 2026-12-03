@@ -41,6 +41,7 @@
         "invitationAccountSearch": 1,
         "lineageSenderVerified": 1,
         "liveState": true,
+        "localWhisper": 1,
         "machineOrder": 1,
         "machineStrategy": 1,
         "messageBlockPages": 1,

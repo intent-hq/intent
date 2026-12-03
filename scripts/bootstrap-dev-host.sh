@@ -460,8 +460,10 @@ pnpm_ready() {
   [[ "$PROBE_OUTPUT" == "$PNPM_VERSION" ]]
 }
 
-openssl_dev_ready() {
-  command -v pkg-config >/dev/null 2>&1 && pkg-config --exists openssl
+# CMake builds whisper.cpp for intentd's local voice transcription.
+native_build_deps_ready() {
+  command -v pkg-config >/dev/null 2>&1 && pkg-config --exists openssl &&
+    command -v cmake >/dev/null 2>&1
 }
 
 gh_version() {
@@ -747,7 +749,7 @@ installable_gap_exists() {
   command -v rustup >/dev/null 2>&1 || return 0
   command -v cargo >/dev/null 2>&1 || return 0
   python_ready || return 0
-  openssl_dev_ready || return 0
+  native_build_deps_ready || return 0
   rust_toolchain_ready || return 0
   active_toolchain_ready || return 0
   nextest_ready || return 0
@@ -883,10 +885,10 @@ check_all() {
     fi
   fi
 
-  if openssl_dev_ready; then
-    ok "pkg-config + OpenSSL development headers"
+  if native_build_deps_ready; then
+    ok "pkg-config + OpenSSL development headers + CMake"
   else
-    missing "pkg-config + OpenSSL development headers: Debian/Ubuntu run sudo apt-get install -y libssl-dev pkg-config"
+    missing "pkg-config + OpenSSL development headers + CMake: Debian/Ubuntu run sudo apt-get install -y libssl-dev pkg-config cmake; macOS run brew install cmake"
   fi
 
   if rust_toolchain_ready; then
@@ -1067,18 +1069,24 @@ install_python() {
 }
 
 install_native_build_dependencies() {
-  if openssl_dev_ready; then
-    echo "[skip] pkg-config and OpenSSL development headers already installed"
+  if native_build_deps_ready; then
+    echo "[skip] pkg-config, OpenSSL development headers and CMake already installed"
     return
   fi
   if [[ $(uname -s) == Linux ]] && command -v apt-get >/dev/null 2>&1; then
     # build-essential supplies make and a C/C++ toolchain: node-gyp needs them
-    # to build node-pty, and cargo needs cc as its linker.
-    echo "[install] pkg-config, OpenSSL development headers and build-essential"
-    as_root apt-get install -y libssl-dev pkg-config build-essential || exit 1
+    # to build node-pty, and cargo needs cc as its linker. CMake builds
+    # whisper.cpp.
+    echo "[install] pkg-config, OpenSSL development headers, CMake and build-essential"
+    as_root apt-get install -y libssl-dev pkg-config cmake build-essential || exit 1
     return
   fi
-  echo "[manual] install pkg-config and OpenSSL development headers for your platform, then re-run make doctor"
+  if [[ $(uname -s) == Darwin ]] && command -v brew >/dev/null 2>&1 && ! command -v cmake >/dev/null 2>&1; then
+    echo "[install] CMake"
+    brew install cmake || exit 1
+    native_build_deps_ready && return
+  fi
+  echo "[manual] install pkg-config, OpenSSL development headers and CMake for your platform, then re-run make doctor"
 }
 
 install_submodules() {
