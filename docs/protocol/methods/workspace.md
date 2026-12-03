@@ -2592,7 +2592,7 @@ stateDiagram-v2
   terminals stay open. A retire refused under the fence (the drain, or the re-check
   after it) leaves the workspace's terminals closed and its remote agents' final stops
   sent. A remote agent of the workspace cannot retire it (`-32602 { code: "invalid-params" }`,
-  before any agent is stopped): its own machine pushes into the folder. A changed submodule entry is not itself a change: the
+  before anything changes): its own machine pushes into the folder. A changed submodule entry is not itself a change: the
   submodule's own checkout is scanned, and a staged gitlink must name a commit the
   submodule's remotes reach. A merged PR the daemon already knows covering a repository's
   `HEAD` (the automatic archive's **Merged PRs** evidence) lifts the commits `HEAD`
