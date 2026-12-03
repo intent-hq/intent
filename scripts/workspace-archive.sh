@@ -113,8 +113,8 @@ clean_repo() {
 # (intent-hq/intent#10489: .../<workspace>/intent/packages/intentd/target
 # under /srv/intent-builds). Removing the worktree removes only the link, so
 # empty the resolved destination when its path ends in this checkout's own
-# <workspace>/<repo>/<path>, and keep it as a directory so the link still works
-# after unarchive. Any other destination may be shared and stays.
+# <workspace>/<repo>/<path> and is in no git checkout, keeping the directory so
+# the link still works after unarchive. Any other destination may be shared.
 clean_mirrored() {
   local link=$1 rel dest
   rel=${link#"$ROOT_DIR"/}
@@ -122,8 +122,20 @@ clean_mirrored() {
   dest=$(cd -P -- "$link" 2>/dev/null && pwd -P) || return 0
   case "$dest" in "$ROOT_DIR" | "$ROOT_DIR"/*) return 0 ;; esac
   case "$dest" in */"$CHECKOUT_SUFFIX/$rel") ;; *) return 0 ;; esac
-  remove "$dest"
-  [ -e "$dest" ] || mkdir -- "$dest" || fail "could not recreate $dest"
+  # A same-named checkout under another root is not a build disk.
+  if git -C "$(dirname -- "$dest")" rev-parse --git-dir >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -e "$dest/.git" ]; then
+    say "kept $dest: it is a git checkout"
+    return 0
+  fi
+  # Empty it in place: the directory keeps its owner, mode and ACLs.
+  local child
+  for child in "$dest"/* "$dest"/.[!.]* "$dest"/..?*; do
+    [ -e "$child" ] || [ -L "$child" ] || continue
+    remove "$child"
+  done
 }
 
 # The Rust gates build into <target dir>/intent-gates/<sha256 of the resolved

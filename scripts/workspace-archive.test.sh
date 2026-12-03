@@ -155,6 +155,23 @@ for other in "$builds/other space/repo/target" "$builds/elsewhere/target"; do
   [[ -d "$other/debug" ]] || fail "external target $other of another checkout was removed"
   rm "$fixture/target"
 done
+# A same-named checkout under another root is someone's in-tree target, not a
+# build disk mirror.
+twin="$temp_dir/elsewhere/work space/repo"
+mkdir -p "$twin/target/debug"
+git_quiet init -q "$twin"
+ln -s "$twin/target" "$fixture/target"
+run_archive || fail "same-named checkout run exited non-zero"
+[[ -d "$twin/target/debug" ]] || fail "another checkout's in-tree target was removed"
+rm "$fixture/target"
+# The destination keeps its own mode while it is emptied.
+chmod 2775 "$mirror/target"
+mkdir -p "$mirror/target/debug" && touch "$mirror/target/.rustc_info.json"
+ln -s "$mirror/target" "$fixture/target"
+run_archive || fail "mode run exited non-zero"
+[[ -z "$(ls -A "$mirror/target")" ]] || fail "the external target was not emptied"
+[[ -g "$mirror/target" ]] || fail "emptying the external target reset its mode"
+rm "$fixture/target"
 # The destination is resolved fully: a mirror reached through another link
 # still counts.
 ln -s "$mirror" "$builds/alias"
