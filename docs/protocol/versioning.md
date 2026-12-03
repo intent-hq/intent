@@ -26,6 +26,16 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive error discriminator and behavior change; no version bump):
+**purge drains remote agents**. `workspace.retire` of a standalone `cow` / `direct`
+checkout first gives the workspace's remote agents `workspace-retired` final stops and
+waits a bounded time for their machines' acknowledgements, instead of refusing while
+any remote agent exists. A refusal of such a checkout is now
+`-32602 { code: "retire-refused", reason: "local-work" | "remote-agents", ... }`
+([Retired workspaces](./methods/workspace.md#retired-workspaces)); older daemons
+answer `{ code: "invalid-params" }` with an English message, so clients fall back to
+their generic text. No store migration.
+
 Also within 18.1 (additive send priority, queue mode, row field and capability;
 capability-gated, so no version bump): **agent steer**
 ([§5.5](./methods/agents.md#steering-a-running-turn)).

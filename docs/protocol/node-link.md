@@ -2323,7 +2323,10 @@ and also after a backend restart, right after the next `welcome`.
 `agent.delete`, `agent.retire`, `workspace.retire` and `workspace.delete`
 return once the row is written (after the [lease end](#saved-scripts-nodeprotocol-8)'s
 script-stop wait, for a delete); they never wait for the final stop's
-acknowledgement.
+acknowledgement. The one exception is `workspace.retire` of a standalone `cow` /
+`direct` checkout, whose folder is the repository the push targets: it sends the
+final stops before it scans and removes the folder, and waits a bounded time for the
+acknowledgements ([Retired workspaces](./methods/workspace.md#retired-workspaces)).
 
 A final stop takes over a plain stop already queued for the same agent: it is
 sent with the row's `stopId`, and the plain stop's id leaves the queue. A later
