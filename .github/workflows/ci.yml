@@ -182,7 +182,7 @@ jobs:
           if [ "$EVENT" != pull_request ]; then
             selected=false
           elif git rev-parse -q --verify HEAD^2 >/dev/null; then
-            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
+            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/source_lint_selection.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
             if [ -z "$changed" ]; then selected=false; fi
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
