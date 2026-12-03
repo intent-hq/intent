@@ -55,6 +55,10 @@ No later invocation repairs unfinished receipts; only tree expiry removes them.
 `--filterset` selection with those Cargo features, e.g. `intent-store/postgres`
 for the feature-gated Postgres store tests; without it they compile to empty
 binaries and the filter matches nothing, which fails the run.
+`--extra-filterset EXPR` adds a second workspace selection run after it, with
+the same features, minus the --filterset tests: make test-select's source lints,
+kept apart so an E that matches nothing still fails, and not run twice when E
+already selects them (that selection may then match nothing and pass).
 
 `--stress-count N` (make test-stress) hands one `--filterset` to
 scripts/nextest_stress.py: the same fixtures and Cargo outputs, N iterations with
@@ -1004,6 +1008,10 @@ def runnable(members: dict) -> set:
     return {identity for identity, meta in members.items() if meta["active"] and not meta["skipped"]}
 
 
+# --extra-filterset's selection: what E already ran may leave it empty.
+OPTIONAL_NO_TESTS = ["--no-tests", "pass"]
+
+
 def no_tests_args(resumed: set, members: dict) -> list[str]:
     """nextest's empty-run policy for one selection.
 
@@ -1090,7 +1098,8 @@ def validate_result_config(directory: Path, receipt: dict, result: dict, resumed
         command.append("--no-fail-fast")
     # An older receipt for a skipped-only selection carries no flag and fails
     # here; that run exited 4, so at most its sibling selections' passes rerun.
-    command.extend(no_tests_args(resumed, members))
+    command.extend(OPTIONAL_NO_TESTS if index in receipt.get("optional_selections", ())
+                   else no_tests_args(resumed, members))
     if result["command"] != command or result["plan"] != " ".join(receipt["selections"][index - 1]):
         raise ValueError("saved command disagrees with receipt")
 
@@ -2062,6 +2071,8 @@ def run_nextest(args: argparse.Namespace) -> int:
         "selections": selections, "results": results,
         "skipped_resumed": 0, "passed": 0, "failed": 0, "ignored": 0,
     }
+    if getattr(args, "optional_selections", None):
+        run_record["optional_selections"] = sorted(args.optional_selections)
 
     def save_receipt() -> None:
         write_atomic(record_dir / "run.json", json.dumps(run_record, indent=2) + "\n")
@@ -2271,7 +2282,9 @@ def run_nextest(args: argparse.Namespace) -> int:
                     if no_fail_fast:
                         command.append("--no-fail-fast")
                     policy = no_tests_args(resumed, inventories[index - 1])
-                    if getattr(args, "require_runnable", False) and policy == ["--no-tests", "warn"]:
+                    if index in getattr(args, "optional_selections", ()):
+                        policy = OPTIONAL_NO_TESTS
+                    elif getattr(args, "require_runnable", False) and policy == ["--no-tests", "warn"]:
                         # test-select/test-stress name what to run: a filter that
                         # selects only #[ignore] tests ran nothing and fails.
                         policy = []
@@ -2475,6 +2488,13 @@ def main() -> int:
         "the same as --plan '--workspace -E EXPR', so it cannot be combined with --plan",
     )
     parser.add_argument(
+        "--extra-filterset",
+        metavar="EXPR",
+        help="a second workspace selection run after --filterset, minus its tests and with its "
+        "--features (make test-select's source lints); it may match nothing; needs --filterset, "
+        "not with --stress-count",
+    )
+    parser.add_argument(
         "--features",
         type=cargo_features,
         metavar="LIST",
@@ -2509,6 +2529,13 @@ def main() -> int:
     load_options = args.load != "0" or args.load_cpus is not None or args.load_cores is not None
     if args.features is not None and args.filterset is None:
         parser.error("--features needs --filterset")
+    if args.extra_filterset is not None:
+        if args.filterset is None:
+            parser.error("--extra-filterset needs --filterset")
+        if args.stress_count is not None:
+            parser.error("--extra-filterset cannot be combined with --stress-count")
+        if not args.extra_filterset.strip():
+            parser.error("--extra-filterset needs a nextest filterset expression")
     if args.stress_count is None and (load_options or stall_options):
         parser.error("--load, --load-cpus, --load-cores and the --stall options need --stress-count")
     if args.stress_count is not None:
@@ -2537,6 +2564,12 @@ def main() -> int:
             parser.error("--filterset needs a nextest filterset expression, e.g. 'test(/name/)'")
         # Quote into the one plan string so split_plans() restores it exactly.
         args.plan = [shlex.join(filterset_selection(args.filterset, args.features))]
+        # Its own selection, so a filterset that matches nothing still fails;
+        # without E's tests, so none runs twice, and allowed to come out empty.
+        if args.extra_filterset is not None:
+            extra = f"({args.extra_filterset}) - ({args.filterset})"
+            args.plan.append(shlex.join(filterset_selection(extra, args.features)))
+            args.optional_selections = {len(args.plan)}
     # Only a named selection (test-select) must run something; test-changed
     # plans may legitimately map to a crate whose tests are all #[ignore].
     args.require_runnable = args.filterset is not None

@@ -69,7 +69,8 @@ class UpdateMethodGoldensTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 2)
         self.assertEqual((calls[0]["goldens"], calls[0]["hello"]), ("1", None))
-        for arg in ("test-select", "RESUME=0", "NO_FAIL_FAST=1"):
+        # LINTS=0: a source lint failure must not block refreshing the goldens.
+        for arg in ("test-select", "RESUME=0", "NO_FAIL_FAST=1", "LINTS=0"):
             self.assertIn(arg, calls[0]["argv"])
         self.assertEqual(self.selection(calls[0]), umg.filterset(umg.GOLDEN_TESTS))
         self.assertNotIn(umg.HELLO_TEST, self.selection(calls[0]))
