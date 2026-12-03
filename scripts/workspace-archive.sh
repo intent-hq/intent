@@ -10,6 +10,8 @@
 # What goes, in the monorepo and every initialized submodule:
 #   * whole directories that git ignores and whose name is a known artifact
 #     (is_artifact): Rust target/, node_modules/, dist/, .svelte-kit/, ...
+#   * the contents of an artifact symlink's destination on a build disk that
+#     mirrors worktree paths (clean_mirrored); the link and directory stay
 #   * this checkout's Rust gate trees (intent-gates/<sha256 of packages/intentd>,
 #     also under parallel-t*/) when Cargo's target or build dir is outside the
 #     worktree. Cargo resolves it from its config files; the daemon's
@@ -28,6 +30,7 @@ set -u
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$ROOT_DIR" || exit 1
+CHECKOUT_SUFFIX="$(basename -- "$(dirname -- "$ROOT_DIR")")/$(basename -- "$ROOT_DIR")"
 
 CARGO_HOME_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
 CARGO_INSTALL_BIN="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
@@ -86,13 +89,41 @@ clean_repo() {
     return 0
   fi
   while IFS= read -r -d '' entry; do
-    case "$entry" in */) ;; *) continue ;; esac
-    entry=${entry%/}
-    case "/$entry/" in */../* | //*) continue ;; esac
-    is_artifact "${entry##*/}" || continue
-    git -C "$repo" check-ignore -q -- "$entry/" || continue
-    remove "$repo/$entry"
+    case "/${entry%/}/" in */../* | //*) continue ;; esac
+    case "$entry" in
+      */)
+        entry=${entry%/}
+        is_artifact "${entry##*/}" || continue
+        git -C "$repo" check-ignore -q -- "$entry/" || continue
+        remove "$repo/$entry"
+        ;;
+      *)
+        # git lists a symlink as a file.
+        [ -L "$repo/$entry" ] || continue
+        is_artifact "${entry##*/}" || continue
+        git -C "$repo" check-ignore -q -- "$entry" || continue
+        clean_mirrored "$repo/$entry"
+        ;;
+    esac
   done <"$list"
+}
+
+# clean_mirrored LINK: a host can keep each worktree's build output on a build
+# disk that mirrors worktree paths, with an artifact symlink pointing there
+# (intent-hq/intent#10489: .../<workspace>/intent/packages/intentd/target
+# under /srv/intent-builds). Removing the worktree removes only the link, so
+# empty the resolved destination when its path ends in this checkout's own
+# <workspace>/<repo>/<path>, and keep it as a directory so the link still works
+# after unarchive. Any other destination may be shared and stays.
+clean_mirrored() {
+  local link=$1 rel dest
+  rel=${link#"$ROOT_DIR"/}
+  [ "$rel" != "$link" ] || return 0
+  dest=$(cd -P -- "$link" 2>/dev/null && pwd -P) || return 0
+  case "$dest" in "$ROOT_DIR" | "$ROOT_DIR"/*) return 0 ;; esac
+  case "$dest" in */"$CHECKOUT_SUFFIX/$rel") ;; *) return 0 ;; esac
+  remove "$dest"
+  [ -e "$dest" ] || mkdir -- "$dest" || fail "could not recreate $dest"
 }
 
 # The Rust gates build into <target dir>/intent-gates/<sha256 of the resolved
