@@ -9,26 +9,34 @@ The intent link handler enables internal navigation using `intent://` protocol l
 ```
 intent://local/note/{note-id}
 intent://local/task/{note-id}
+intent://local/file/{path}
+intent://local/agent/{agent-id}
+intent://local/agent/{agent-id}/message/{message-id}
 intent://local/workspace/{workspace-id}
 intent://local/{workspace-id}/note/{note-id}
 intent://local/{workspace-id}/task/{note-id}
+intent://local/{workspace-id}/file/{path}
+intent://local/{workspace-id}/agent/{agent-id}
+intent://local/{workspace-id}/agent/{agent-id}/message/{message-id}
 ```
 
 ### Components
 
 - **Protocol**: `intent://`
 - **Org ID**: `local` (placeholder for future organization support)
-- **Workspace Segment**: Optional. When present (and the second segment is `note` or `task`), the link targets a specific workspace
-- **Resource Type**: `note`, `task`, or `workspace`
-- **Resource ID**: The backing note ID for `note`/`task` links (e.g., `spec`, task UUIDs, other note IDs), or the workspace ID for `workspace` links
+- **Workspace Segment**: Optional. When present before `note`, `task`, `file`, or `agent`, the link targets a specific workspace (`__chief__` is valid for `agent` and `message` links; `new` is rejected)
+- **Resource Type**: `note`, `task`, `file`, `agent`, `message`, or `workspace`
+- **Resource ID**: The backing note ID for `note`/`task`, workspace-relative path (optional `#L...` / `:line`) for `file`, agent ID for `agent`, message ID for `message`, or workspace ID for `workspace`
 
 ### Examples
 
 ```markdown
 [Spec Note](intent://local/note/spec)
 [Task Note](intent://local/task/550e8400-e29b-41d4-a716-446655440000)
-[Meeting Notes](intent://local/note/meeting-2024-01-15)
-[UUID Note](intent://local/note/550e8400-e29b-41d4-a716-446655440000)
+[Source File](intent://local/file/src/main.ts#L12)
+[Backend Developer](intent://local/agent/agent-123)
+[Cross-Workspace Agent](intent://local/workspace-123/agent/agent-123)
+[Agent Message](intent://local/workspace-123/agent/agent-123/message/msg-456)
 [Workspace](intent://local/workspace/my-workspace-id)
 [Cross-Workspace Note](intent://local/workspace-123/note/spec)
 [Cross-Workspace Task](intent://local/workspace-123/task/550e8400-e29b-41d4-a716-446655440000)
@@ -36,9 +44,11 @@ intent://local/{workspace-id}/task/{note-id}
 
 ## Implementation
 
-### Core Module
+### Core Modules
 
-**File**: `src/lib/utils/workspaces-link-handler.ts`
+**Files**:
+- `src/shared/utils/intent-link-parser.ts` — pure URL parser (`parseIntentLink`) shared across navigation, Assistant panels, Discussions, and `NavLink` target validation (`isResolvableNavTarget`)
+- `src/lib/utils/workspaces-link-handler.ts` — navigation handler and re-exports
 
 **Exports**:
 
@@ -47,10 +57,12 @@ intent://local/{workspace-id}/task/{note-id}
 - `handleIntentLink(url: string)` - Navigate to an intent:// URL
 - `createIntentLinkClickHandler()` - Create a Tiptap click handler
 
-**Preferred helpers**:
+**Preferred helpers** (`$shared/constants/intent-links`):
 
-- `noteUrl(noteId, workspaceId?)` from `$shared/constants/intent-links`
-- `taskNoteUrl(noteId)` from `$shared/constants/intent-links` for current-workspace task links
+- `noteUrl(noteId, workspaceId?)` / `noteLink(text, noteId, workspaceId?)`
+- `taskNoteUrl(noteId)`
+- `agentUrl(agentId, workspaceId?)` / `agentLink(text, agentId, workspaceId?)`
+- `conversationMessageUrl(workspaceId, agentId, messageId)` (or short-form `conversationMessageUrl(agentId, messageId)`)
 
 ### Integration Points
 
@@ -79,13 +91,24 @@ When a valid intent:// link is clicked:
 A `workspace` link (`intent://local/workspace/{id}`, optional trailing slash, ID decoded once)
 checks that the workspace exists and then navigates to `/workspace/{id}`, which opens its tab.
 In Assistant chat it opens beside the conversation instead. The reserved `__chief__` and `new`
-IDs are invalid links.
+IDs are invalid workspace links.
+
+An `agent` link (`intent://local/agent/{agent-id}` or `intent://local/{workspace-id}/agent/{agent-id}`,
+optional trailing slash, IDs decoded once) verifies the target agent exists via the daemon and is not
+deleted (completed and retired transcripts remain openable). In the same workspace it opens or focuses
+the agent tab (supporting `Cmd+Click` for adjacent panel); across workspaces it navigates to
+`/workspace/{workspace-id}?agent={agent-id}`; for `__chief__` it focuses the Assistant thread; in
+Assistant chat it opens beside the conversation. Message links (`.../message/{message-id}`, short or
+long form) perform the same existence check before seeking and highlighting the target message.
+Discussions accept same-workspace `agent`, `message`, and `file` links while preserving
+workspace isolation.
 
 ### Error Handling
 
-- **Invalid URL format**: Shows toast with error message
+- **Invalid URL format**: Shows toast with error message (and `NavLink` blocks render malformed `intent://` URLs as plain text)
 - **Note not found**: Shows "Note not found in current workspace" toast
 - **Cross-workspace note not found**: Shows which workspace ID was checked
+- **Agent not found**: Shows "Agent not found" toast when missing, wrong-workspace, or deleted, with no navigation
 - **Workspace not found**: Shows the "workspace not found" toast, with no navigation
 - **No workspace open for short-form links**: Shows "No space is currently open" toast
 - **Unknown resource type**: Shows "Cannot handle {type} links yet" toast
@@ -94,9 +117,15 @@ IDs are invalid links.
 
 - Current-workspace notes: `intent://local/note/{note-id}`
 - Current-workspace task notes: `intent://local/task/{note-id}`
+- Current-workspace files: `intent://local/file/{path}`
+- Current-workspace agents: `intent://local/agent/{agent-id}`
+- Current-workspace agent messages: `intent://local/agent/{agent-id}/message/{message-id}`
 - Workspace links: `intent://local/workspace/{workspace-id}`
 - Cross-workspace notes: `intent://local/{workspace-id}/note/{note-id}`
 - Cross-workspace task notes: `intent://local/{workspace-id}/task/{note-id}`
+- Cross-workspace files: `intent://local/{workspace-id}/file/{path}`
+- Cross-workspace / Assistant agents: `intent://local/{workspace-id}/agent/{agent-id}`
+- Cross-workspace / Assistant messages: `intent://local/{workspace-id}/agent/{agent-id}/message/{message-id}`
 
 ## Testing
 
@@ -145,19 +174,19 @@ const taskLink = taskNoteUrl('550e8400-e29b-41d4-a716-446655440000');
 const markdown = `See the [spec note](${noteLink}) or [task](${taskLink}).`;
 ```
 
-Workspace agents get a ready-made workspace link from the daemon: `ws.crossWorkspace.listSiblings`
-rows and the `ws.workspace.applyProposal` result carry `markdownLink`
-(`[My Workspace](intent://local/workspace/my-workspace-id)`), and harness 3.4 tells agents to share
-it instead of the workspace's internal ID.
+Workspace agents get ready-made canonical links (`link` and `markdownLink`) from the daemon:
+- Workspaces: `ws.crossWorkspace.listSiblings`, `ws.crossWorkspace.search`, `ws.workspace.details` (`parent`/`children`), `ws.workspace.applyProposal`, and `ws.app.workspaces.search` (`[My Workspace](intent://local/workspace/my-workspace-id)`). Harness 3.4 tells agents to share workspace links instead of bare IDs.
+- Agents & messages: `ws.agent.list`, `status`, `create`, `delegate`, `wakeOrCreate`, `ws.crossWorkspace.listAgents`, `ws.app.agents.list`, `ws.app.chats.list`, and `ws.search` message rows (`[Backend Developer](intent://local/{workspaceId}/agent/{agentId})`). Harness 3.20 tells agents to share agent links instead of bare agent IDs.
+- Notes & tasks: `ws.note.create`, `ws.note.list`, `ws.note.listTasks` (for linked task notes), `ws.crossWorkspace.listNotes`, `ws.task.createPrerequisite`, and `ws.search` note rows.
 
 For chat-side rendering, prefer the fenced ` ```workspace ` block (handled by `ChatWorkspaceCard`) so the user sees a live, clickable workspace card with title, repo, branch, and status. Use the workspace markdown link only when you must reference a workspace inline in a sentence.
 
 ### For Users
 
-Users can manually create links in markdown:
+Users can manually create links in markdown or copy a canonical agent link from an agent tab's context menu (**Copy link**):
 
 ```markdown
-Check out the [spec](intent://local/note/spec) for requirements.
+Check out the [spec](intent://local/note/spec) or ask [Backend Developer](intent://local/agent/agent-123).
 ```
 
 ## Future Enhancements
@@ -165,7 +194,7 @@ Check out the [spec](intent://local/note/spec) for requirements.
 ### Planned
 
 1. **Organization Support**: Replace `local` placeholder with actual org-id
-2. **Additional Resource Types**: Support for files, agents, etc.
+2. **Additional Resource Types**: Support for terminals, scripts, discussions, etc.
 3. **Deep Linking**: Link to specific sections within notes
 
 ### URL Format Evolution
