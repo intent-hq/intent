@@ -129,9 +129,10 @@ present; older daemons answer `voice.whisperModels.*` with `-32601` and reject
 `provider: "whisper"` with `-32602`.
 
 - **Audio.** WAV only (RIFF/WAVE: integer PCM 8/16/24/32-bit, IEEE float 32/64-bit,
-  or `WAVE_FORMAT_EXTENSIBLE` wrapping either; any channel count and sample rate —
-  the daemon downmixes to mono and resamples to 16 kHz). Other containers →
-  `-32602` (`"local Whisper needs WAV audio (audio/wav)"`). The desktop client
+  or `WAVE_FORMAT_EXTENSIBLE` wrapping either; any channel count and a sample rate
+  from 4 kHz to 384 kHz — the daemon downmixes to mono and resamples to 16 kHz; at
+  most 30 minutes). Other containers, other sample rates and longer clips →
+  `-32602` (e.g. `"local Whisper needs WAV audio (audio/wav)"`). The desktop client
   converts its webm/opus recording to 16 kHz mono WAV before sending.
 - **Models.** `voice.whisper.model` (§5.12) picks one of a fixed catalog of ggml
   models, downloaded from the public `ggerganov/whisper.cpp` model repository and
