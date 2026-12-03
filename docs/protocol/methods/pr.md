@@ -133,7 +133,7 @@ the existing GitHub behavior.
 > sharedFileCount, files }], total, complete }`. Forge data only, from one listing per repository
 > (GitHub: the 100 most recently updated open PRs with the first 100 files of each, one GraphQL
 > quota point) that every snapshot and monitor poll of a PR in that repository reuses for five
-> minutes. Overlap is exact path equality, so a rename on one side is not detected. `prs` holds at
+> minutes (a failed read is reused for one minute, so an outage costs one retry per minute). Overlap is exact path equality, so a rename on one side is not detected. `prs` holds at
 > most 10 entries, most shared files first, then the lowest number; `files` lists at most 10 shared
 > paths, sorted, with `sharedFileCount` the full count; `title` is cut to 200 characters; `total`
 > counts every overlapping PR found. `complete: false` means a listing page or a file list was cut
@@ -407,7 +407,8 @@ The monitor loop's diff compares `latestReviews` only when **both** the emit bas
 `isInMergeQueue` is additive and presence-detected per the protocol's additive-field convention: `true` exactly when the host reports the PR queued in its merge queue (GitHub GraphQL `isInMergeQueue`), and the key is omitted (never null) when not queued or unknown;
 `mergeQueue` *(additive, presence-detected under the same convention; docs-first)* is the PR's place in the queue as the `MergeQueueEntry` of §5.27 (`{ position, queueSize?, state?, enqueuedAt?, estimatedTimeToMerge?, failedCheck? }`), present only alongside `isInMergeQueue: true` when the host reported the entry (GitHub GraphQL `PullRequest.mergeQueueEntry`), rides the same per-poll read at no extra forge cost (a cached cheap poll refreshes it with `isInMergeQueue`), and is **informational** except for one state: a position, queue-size, estimate or ordinary state change never yields a change line, a pending change or a wake, and the wake's rendered checklist does not print it — agents read it on request from `ws.pr.snapshot` / `ws.pr.monitors`.
 Overlapping open PRs *(additive; docs lead the intentd change)* — the snapshot's `overlappingPrs` (§5.7) — feed the monitor too.
-Each poll of an open PR reads the repository's shared open-PR listing (no extra forge call within its five-minute reuse window; skipped while the rate-limit pause is closed) and keeps the numbers and shared-file counts of every overlapping PR as internal baseline evidence, never in the `lastSnapshot` summary.
+Each poll of an open PR reads the repository's shared open-PR listing (at most once per repository per sweep, bounded to 15 seconds; no extra forge call within its reuse window; skipped while the rate-limit pause is closed) and keeps the numbers and shared-file counts of every overlapping PR as internal baseline evidence, never in the `lastSnapshot` summary.
+A known overlap the read cannot rule out — a PR past a cut listing page, or one listed with a cut file list — stays in that set, so an overlap that drops off the page and returns is not reported again.
 A PR that newly overlaps against a known set yields one change line, most shared files first: `new overlapping open PR #<n> also edits <k> file(s) this PR edits — rebase onto it, coordinate, or wait before enqueueing`; past three new PRs the rest fold into `+<m> more new overlapping open PRs`.
 An overlap that ends, a changed shared-file count, an unreadable listing (the last known set is kept) and the first known set (at registration, after an upgrade, or after the listing was unavailable) are silent.
 While any PR overlaps, the wake's rendered checklist adds `overlapping open PRs: #<n> (<k> file(s)), …` (at most three, then `+<m> more`).
