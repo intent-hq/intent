@@ -322,7 +322,8 @@ def branch_pr(path, branch):
 # Two sibling PRs edited the same eslint-rules files and the merge queue
 # rejected the second (cloudlands-fe#5331 behind #5332, ~77 min to recover), so
 # the report lists open PRs sharing a changed file while a rebase is still
-# cheap. gh returns at most the first 100 files of each PR.
+# cheap. Only the 100 most recent open PRs are read, and gh returns at most
+# the first 100 files of each.
 OVERLAP_PR_LIMIT = "100"
 OVERLAP_FILE_EXAMPLES = 3
 
