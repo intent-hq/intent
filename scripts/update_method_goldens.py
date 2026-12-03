@@ -52,7 +52,7 @@ def digests(root):
 def test_select(root, tests, **env):
     make = os.environ.get("MAKE", "make")
     command = [make, "--no-print-directory", "-C", str(root), "test-select",
-               "RESUME=0", "NO_FAIL_FAST=1", f"E={filterset(tests)}"]
+               "RESUME=0", "NO_FAIL_FAST=1", "LINTS=0", f"E={filterset(tests)}"]
     base = {k: v for k, v in os.environ.items() if k not in UPDATE_VARS}
     return subprocess.run(command, env={**base, **env}, check=False).returncode
 

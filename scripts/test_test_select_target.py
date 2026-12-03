@@ -3,6 +3,8 @@
 The recipe must hand E to scripts/resumable_nextest.py byte-for-byte (regex
 anchors, spaces, parens, apostrophes) through the caller-policy wrapper, with
 the same knobs as `make test`, and refuse a missing E before anything runs.
+When the intentd branch changes crates/, every source lint runs after E as its
+own selection unless LINTS=0 (intentd#4018 failed CI twice on skipped lints).
 """
 import json
 from pathlib import Path
@@ -40,6 +42,15 @@ with open(os.environ["HINT_LOG"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit(int(os.environ.get("HINT_STUB_EXIT", "0")))
 """
+# Stands in for intentd's changed-tests.sh --print-lints: logs its argv and
+# prints CHANGED_TESTS_LINTS ("<crate>\\t<target>" lines), then exits
+# CHANGED_TESTS_EXIT.
+CHANGED_TESTS_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$CHANGED_TESTS_LOG"
+printf '%b' "${CHANGED_TESTS_LINTS-}"
+[[ -z "${CHANGED_TESTS_EXIT-}" ]] || echo "Usage: changed-tests.sh ..." >&2
+exit "${CHANGED_TESTS_EXIT:-0}"
+"""
 CARGO_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$TEST_SELECT_CARGO_LOG"
 """
@@ -62,6 +73,8 @@ class TestSelectTargetTests(unittest.TestCase):
         (scripts / "postgres_store_hint.py").write_text(HINT_STUB)
         (scripts / "scratch_postgres.py").write_text(SCRATCH_PG_STUB)
         shutil.copy(ROOT / "scripts/intentd_tree_preflight.py", scripts)
+        shutil.copy(ROOT / "scripts/source_lint_selection.py", scripts)
+        (intentd_scripts / "changed-tests.sh").write_text(CHANGED_TESTS_STUB)
         policy = intentd_scripts / "with-test-policy.sh"
         policy.write_text(POLICY_STUB)
         self.bin = Path(temporary.name) / "bin"
@@ -73,12 +86,14 @@ class TestSelectTargetTests(unittest.TestCase):
         self.cargo_log = Path(temporary.name) / "cargo.log"
         self.hint_log = Path(temporary.name) / "hint.jsonl"
         self.scratch_log = Path(temporary.name) / "scratch.jsonl"
+        self.changed_log = Path(temporary.name) / "changed-tests.log"
 
     def run_make(self, *arguments, env=None):
         # HERMETIC defaults from the host (Linux + working bwrap); pin the
         # unwrapped mode so the runner argv is the same on every host.
         environment = fixture_env(HERMETIC="0", TEST_SELECT_LOG=str(self.log), HINT_LOG=str(self.hint_log),
                                   TEST_SELECT_CARGO_LOG=str(self.cargo_log), SCRATCH_PG_LOG=str(self.scratch_log),
+                                  CHANGED_TESTS_LOG=str(self.changed_log),
                                   **(env or {}))
         result = subprocess.run(
             ["make", "--no-print-directory", "test-select", *arguments,
@@ -195,6 +210,69 @@ class TestSelectTargetTests(unittest.TestCase):
                 self.assertIn(reason, result.stderr)
                 self.assertEqual(calls, [])
                 self.assertFalse(self.cargo_log.exists(), "cargo ran before the usage error")
+
+    LINTS = "intent-core\\tfixed_sleep_lint\\nintent-core\\tqueue_entry_egress_lint\\nintentd\\ttmp_hygiene_lint\\n"
+    LINT_FILTERSET = ("binary_id(=intent-core::fixed_sleep_lint) | binary_id(=intent-core::queue_entry_egress_lint)"
+                      " | binary_id(=intentd::tmp_hygiene_lint)")
+
+    def lint_notes(self, result):
+        return [line for line in (result.stdout + result.stderr).splitlines() if "source lint" in line]
+
+    def test_a_crates_change_runs_every_source_lint_after_e(self):
+        expression = "test(/it's/)"
+        for arguments, base in (((), "origin/main"), (("BASE=feature base", "LINTS=1"), "feature base")):
+            with self.subTest(arguments=arguments):
+                self.log.unlink(missing_ok=True)
+                self.changed_log.unlink(missing_ok=True)
+                result, calls = self.run_make(f"E={expression}", "FEATURES=a/b", *arguments,
+                                              env={"CHANGED_TESTS_LINTS": self.LINTS})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.changed_log.read_text(), f"--print-lints --base {base}\n")
+                argv = self.selection_call(calls)["runner"]
+                self.assertEqual(argv[argv.index("--filterset") + 1], expression, "E itself is unchanged")
+                self.assertEqual(argv[argv.index("--extra-filterset") + 1], self.LINT_FILTERSET)
+                self.assertEqual(argv[argv.index("--features") + 1], "a/b")
+                notes = self.lint_notes(result)
+                self.assertEqual(len(notes), 1, result.stdout + result.stderr)
+                self.assertIn("3 source lints", notes[0])
+                self.assertIn("LINTS=0", notes[0])
+
+    def test_lints_0_skips_the_source_lints(self):
+        result, calls = self.run_make("E=test(/one/)", "LINTS=0", env={"CHANGED_TESTS_LINTS": self.LINTS})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.changed_log.exists(), "LINTS=0 still listed the lints")
+        self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
+        self.assertEqual(self.lint_notes(result), [])
+
+    def test_an_exported_lints_0_is_ignored(self):
+        result, calls = self.run_make("E=test(/one/)", env={"CHANGED_TESTS_LINTS": self.LINTS, "LINTS": "0"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--extra-filterset", self.selection_call(calls)["runner"])
+
+    def test_no_crates_change_adds_nothing(self):
+        result, calls = self.run_make("E=test(/one/)")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.changed_log.exists())
+        self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
+        self.assertEqual(self.lint_notes(result), [])
+
+    def test_a_failed_lint_listing_is_named_and_e_still_runs(self):
+        # An intentd checkout without --print-lints exits 2; an unknown BASE 4.
+        result, calls = self.run_make("E=test(/one/)", env={"CHANGED_TESTS_EXIT": "2"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
+        notes = self.lint_notes(result)
+        self.assertEqual(len(notes), 1, result.stdout + result.stderr)
+        self.assertIn("exited 2", notes[0])
+        self.assertIn("make test-changed", notes[0])
+
+    def test_lints_must_be_0_or_1(self):
+        for value in ("yes", "0 1"):
+            with self.subTest(value=value):
+                result, calls = self.run_make("E=test(/one/)", f"LINTS={value}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("LINTS=0 or LINTS=1", result.stderr)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

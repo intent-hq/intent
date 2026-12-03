@@ -1023,7 +1023,7 @@ test-intentd: ensure-intentd-submodule | check-transfer-fixture
 # the full `make test` (skipped under DRY_RUN=1, which only prints the plan).
 # make test takes no FEATURES, so with FEATURES that fallback is instead the
 # whole workspace through `make test-select E='all()' FEATURES=...` (same
-# runner and fixtures, built with the features), not a run without them.
+# runner and fixtures, built with the features; LINTS=0, as all() has them), not a run without them.
 # The runner line names its paths as "$VAR" references that the script's eval
 # expands, so apostrophes or spaces in CURDIR/GATE_CACHE_DIR never reach a
 # nested quote; the script execs the runner from this directory, so the
@@ -1053,7 +1053,7 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 			echo "[test-changed] DRY_RUN: would fall back to the full suite with FEATURES='$(TEST_CHANGED_FEATURES_SHOWN)': make test-select E='all()'"; exit 0; \
 		fi; \
 		echo "[test-changed] falling back to the full suite with FEATURES='$(TEST_CHANGED_FEATURES_SHOWN)': make test-select E='all()'"; \
-		$(INTENTD_TREE_CHECKED_ENV) exec $(MAKE) --no-print-directory test-select E='all()' FEATURES='$(TEST_CHANGED_FEATURES)'; \
+		$(INTENTD_TREE_CHECKED_ENV) exec $(MAKE) --no-print-directory test-select E='all()' FEATURES='$(TEST_CHANGED_FEATURES)' LINTS=0; \
 	fi; \
 	if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
 		echo "[test-changed] DRY_RUN: would fall back to the full 'make test'"; exit 0; \
@@ -1164,6 +1164,26 @@ $(error PG=1 starts Postgres for the postgres-feature tests, which build only wi
 endif
 endif
 endif
+# The source lints (crates/*/tests/*_lint.rs) scan other crates' source and CI's
+# check job runs them all, but a filtered run skipped them: intentd#4018 failed
+# CI twice on lints after a passing test-select. When the intentd branch
+# changes crates/ (vs BASE, default origin/main), test-select runs every one
+# after E as a second selection, the set intentd's changed-tests.sh adds to
+# test-changed; E alone still fails when it matches nothing. LINTS=0 skips
+# them. Like PG, only a make-line LINTS counts.
+ifneq ($(findstring environment,$(origin LINTS)),)
+LINTS :=
+endif
+unexport LINTS
+SOURCE_LINT_SELECTION = python3 scripts/source_lint_selection.py --label '$@' \
+	--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --base '$(subst ','\'',$(or $(BASE),origin/main))'
+ifneq ($(filter test-select,$(MAKECMDGOALS)),)
+ifneq ($(strip $(LINTS)),)
+ifneq ($(words $(LINTS))$(filter 0 1,$(LINTS)),1$(strip $(LINTS)))
+$(error make test-select needs LINTS=0 or LINTS=1, got '$(LINTS)')
+endif
+endif
+endif
 ifneq ($(filter test-select test-stress,$(MAKECMDGOALS)),)
 ifneq ($(origin E),command line)
 $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) needs E='<nextest filterset>' on the make command line, e.g. make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) E='test(/repository_selection/)')
@@ -1173,7 +1193,7 @@ $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) need
 endif
 endif
 
-test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
+test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; a crates/ change also runs every source lint, LINTS=0 skips them; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-select] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
@@ -1181,7 +1201,9 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	}
 	@$(HERMETIC_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
-	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES)
+	@lints=; $(if $(filter 0,$(strip $(LINTS))),,lints=$$($(SOURCE_LINT_SELECTION)) || exit $$?;) \
+	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
+		$${lints:+--extra-filterset "$$lints"}
 
 # Adding a daemon method changes several reviewed snapshots; each surfaced as
 # its own failed run (intentd#3972 took four ~25-minute changed-tests rounds).

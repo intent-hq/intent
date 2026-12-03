@@ -3651,6 +3651,30 @@ class FilterSelectionTests(unittest.TestCase):
         args = self.parse("--filterset", self.EXPRESSION)
         self.assertNotIn("--features", gate.split_plans(args.plan)[0])
 
+    def test_extra_filterset_runs_second_with_the_same_features(self):
+        # make test-select's source lints run after E as their own selection, so
+        # an E that matches nothing still fails instead of passing on the lints.
+        lints = "binary_id(=intent-core::fixed_sleep_lint) | binary_id(=intentd::tmp_hygiene_lint)"
+        args = self.parse("--filterset", self.EXPRESSION, "--extra-filterset", lints)
+        self.assertEqual(gate.split_plans(args.plan), [["--workspace", "-E", self.EXPRESSION],
+                                                       ["--workspace", "-E", lints]])
+        self.assertTrue(args.require_runnable)
+        args = self.parse("--filterset", self.EXPRESSION, "--features", "a/b", "--extra-filterset", lints)
+        self.assertEqual(gate.split_plans(args.plan), [["--workspace", "--features", "a/b", "-E", self.EXPRESSION],
+                                                       ["--workspace", "--features", "a/b", "-E", lints]])
+
+    def test_extra_filterset_needs_a_plain_filterset_run_and_an_expression(self):
+        for argv, message in ((["--extra-filterset", "all()"], "--extra-filterset needs --filterset"),
+                              (["--plan", "-p a", "--extra-filterset", "all()"], "--extra-filterset needs --filterset"),
+                              (["--filterset", "all()", "--extra-filterset", " "], "--extra-filterset needs"),
+                              (["--filterset", "all()", "--stress-count", "2", "--extra-filterset", "all()"],
+                               "--extra-filterset")):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as refused:
+                    self.parse(*argv)
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+
     def test_features_need_a_filterset_and_valid_names(self):
         for argv, message in ((["--features", "intent-store/postgres"], "--features needs --filterset"),
                               (["--filterset", "all()", "--features", "x'; touch pwned"], "Cargo features"),

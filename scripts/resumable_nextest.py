@@ -55,6 +55,9 @@ No later invocation repairs unfinished receipts; only tree expiry removes them.
 `--filterset` selection with those Cargo features, e.g. `intent-store/postgres`
 for the feature-gated Postgres store tests; without it they compile to empty
 binaries and the filter matches nothing, which fails the run.
+`--extra-filterset EXPR` adds a second workspace selection run after it, with
+the same features: make test-select's source lints, kept apart so an E that
+matches nothing still fails.
 
 `--stress-count N` (make test-stress) hands one `--filterset` to
 scripts/nextest_stress.py: the same fixtures and Cargo outputs, N iterations with
@@ -2475,6 +2478,12 @@ def main() -> int:
         "the same as --plan '--workspace -E EXPR', so it cannot be combined with --plan",
     )
     parser.add_argument(
+        "--extra-filterset",
+        metavar="EXPR",
+        help="a second workspace selection run after --filterset, with its --features "
+        "(make test-select's source lints); needs --filterset, not with --stress-count",
+    )
+    parser.add_argument(
         "--features",
         type=cargo_features,
         metavar="LIST",
@@ -2509,6 +2518,13 @@ def main() -> int:
     load_options = args.load != "0" or args.load_cpus is not None or args.load_cores is not None
     if args.features is not None and args.filterset is None:
         parser.error("--features needs --filterset")
+    if args.extra_filterset is not None:
+        if args.filterset is None:
+            parser.error("--extra-filterset needs --filterset")
+        if args.stress_count is not None:
+            parser.error("--extra-filterset cannot be combined with --stress-count")
+        if not args.extra_filterset.strip():
+            parser.error("--extra-filterset needs a nextest filterset expression")
     if args.stress_count is None and (load_options or stall_options):
         parser.error("--load, --load-cpus, --load-cores and the --stall options need --stress-count")
     if args.stress_count is not None:
@@ -2537,6 +2553,9 @@ def main() -> int:
             parser.error("--filterset needs a nextest filterset expression, e.g. 'test(/name/)'")
         # Quote into the one plan string so split_plans() restores it exactly.
         args.plan = [shlex.join(filterset_selection(args.filterset, args.features))]
+        # Its own selection, so a filterset that matches nothing still fails.
+        if args.extra_filterset is not None:
+            args.plan.append(shlex.join(filterset_selection(args.extra_filterset, args.features)))
     # Only a named selection (test-select) must run something; test-changed
     # plans may legitimately map to a crate whose tests are all #[ignore].
     args.require_runnable = args.filterset is not None
