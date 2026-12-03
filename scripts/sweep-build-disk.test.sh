@@ -50,15 +50,14 @@ sweep() {
     "$sweep_bash" "$script" >"$output" 2>&1
 }
 
+# ctime cannot be set back, so removal runs pass GRACE_HOURS=0 and the grace
+# cases use entries changed just now.
 workspace live
 mirror live
 mirror orphan
 # A recreated workspace: same path, mirror untouched for a long time.
 workspace recreated
 mirror recreated
-# Deleted, but its mirror changed recently (an in-progress create).
-mirror fresh
-touch "$builds/fresh/intent/packages/intentd/target/debug/intentd"
 # Shared caches and stray entries next to the mirrors.
 mkdir -p "$builds/sccache/a1" && echo c >"$builds/sccache/a1/obj" && old "$builds/sccache"
 mkdir -p "$builds/odd/intent" && echo f >"$builds/odd/loose-file" && old "$builds/odd"
@@ -68,71 +67,124 @@ mirror escapee
 ln -s "$outside" "$builds/escapee/intent/packages/intentd/target/out"
 old "$builds/escapee"
 
+# Default grace: every orphan was just written (ctime is now), even though
+# mtimes are old as after cp -a, so nothing goes.
+sweep APPLY=1 || fail "default-grace run exited non-zero"
+grep -q "kept $builds/orphan: changed in the last 24h" "$output" || fail "an orphan with old mtimes but a fresh ctime was not kept"
+[[ -d "$builds/orphan" && -d "$builds/escapee" ]] || fail "the default grace period did not keep fresh orphans"
+sweep APPLY=1 GRACE_HOURS=010 || fail "GRACE_HOURS=010 run exited non-zero"
+grep -q "changed in the last 10h" "$output" || fail "GRACE_HOURS=010 was not read as 10 hours"
+sweep APPLY=1 GRACE_HOURS=08 || fail "GRACE_HOURS=08 run exited non-zero"
+[[ -d "$builds/orphan" ]] || fail "GRACE_HOURS=08 removed a fresh orphan"
+
+# An unreadable part of an orphan keeps it: its age cannot be proven.
+if [[ "$(id -u)" != 0 ]]; then
+  mkdir -p "$builds/orphan/intent/sealed" && echo n >"$builds/orphan/intent/sealed/new"
+  chmod 000 "$builds/orphan/intent/sealed"
+  sweep APPLY=1 GRACE_HOURS=1 || fail "unreadable-orphan run exited non-zero"
+  grep -q "kept $builds/orphan: not all of it could be read" "$output" || fail "an unreadable orphan was not kept"
+  chmod 755 "$builds/orphan/intent/sealed"
+  rm -rf "$builds/orphan/intent/sealed"
+fi
+
 # Dry run: lists, totals, removes nothing.
-sweep || fail "dry run exited non-zero"
+sweep GRACE_HOURS=0 || fail "dry run exited non-zero"
 grep -q "would remove $builds/orphan " "$output" || fail "dry run does not list the orphan"
 grep -q "would remove $builds/escapee " "$output" || fail "dry run does not list the escapee"
 grep -q 'would free about [0-9]* MiB in 2 orphaned mirror(s)' "$output" || fail "dry run has no total"
 [[ -d "$builds/orphan" ]] || fail "dry run removed the orphan"
 
-APPLY_OUT=$(sweep APPLY=1 && cat "$output") || fail "apply run exited non-zero"
+APPLY_OUT=$(sweep APPLY=1 GRACE_HOURS=0 && cat "$output") || fail "apply run exited non-zero"
 [[ ! -e "$builds/orphan" ]] || fail "APPLY=1 kept the orphan"
 [[ ! -e "$builds/escapee" ]] || fail "APPLY=1 kept the escapee"
 [[ -f "$outside/precious" ]] || fail "a symlink out of the build disk was followed"
 [[ -f "$builds/live/intent/packages/intentd/target/debug/intentd" ]] || fail "a live mirror was removed"
 [[ -f "$builds/recreated/intent/packages/intentd/target/debug/intentd" ]] || fail "a recreated workspace's mirror was removed"
-[[ -f "$builds/fresh/intent/packages/intentd/target/debug/intentd" ]] || fail "a mirror inside the grace period was removed"
 [[ -f "$builds/sccache/a1/obj" ]] || fail "a shared cache was removed"
 [[ -f "$builds/odd/loose-file" ]] || fail "a non-mirror entry was removed"
 [[ -L "$builds/linked-out" ]] || fail "a symlinked entry was removed"
 grep -q 'freed about [0-9]* MiB in 2 orphaned mirror(s)' <<<"$APPLY_OUT" || fail "apply run has no total"
 
-# GRACE_HOURS is configurable: a 0-hour grace removes the fresh orphan.
-sweep APPLY=1 GRACE_HOURS=0 || fail "GRACE_HOURS=0 run exited non-zero"
-[[ ! -e "$builds/fresh" ]] || fail "GRACE_HOURS=0 kept the fresh orphan"
-[[ -d "$builds/live" ]] || fail "GRACE_HOURS=0 removed a live mirror"
-
-# Refusals exit 2 and remove nothing.
+# Refusals exit 2 and remove nothing. keep: ':'-separated paths that must
+# survive.
 mirror orphan
 refused() {
-  local why=$1
-  shift
+  local why=$1 path keep
+  IFS=: read -r -a keep <<<"$2"
+  shift 2
   set +e
-  env -u APPLY -u GRACE_HOURS -u BUILD_ROOT -u WORKTREES APPLY=1 "$@" "$sweep_bash" "$script" >"$output" 2>&1
+  env -u APPLY -u GRACE_HOURS -u BUILD_ROOT -u WORKTREES APPLY=1 GRACE_HOURS=0 "$@" "$sweep_bash" "$script" >"$output" 2>&1
   local code=$?
   set -e
   [[ "$code" == 2 ]] || fail "$why: exit $code, want 2"
   grep -q 'REFUSED' "$output" || fail "$why: no refusal message"
-  [[ -d "$builds/orphan" ]] || fail "$why: the orphan was removed"
+  for path in "$builds/orphan" ${keep[@]+"${keep[@]}"}; do
+    [[ -e "$path" ]] || fail "$why: $path was removed"
+  done
 }
-refused "unset BUILD_ROOT" WORKTREES="$worktrees"
-refused "unset WORKTREES" BUILD_ROOT="$builds"
-refused "empty BUILD_ROOT" BUILD_ROOT= WORKTREES="$worktrees"
-refused "missing BUILD_ROOT" BUILD_ROOT="$base/nope" WORKTREES="$worktrees"
-refused "missing WORKTREES" BUILD_ROOT="$builds" WORKTREES="$base/nope"
+refused "unset BUILD_ROOT" "" WORKTREES="$worktrees"
+refused "unset WORKTREES" "" BUILD_ROOT="$builds"
+refused "empty BUILD_ROOT" "" BUILD_ROOT= WORKTREES="$worktrees"
+refused "missing BUILD_ROOT" "" BUILD_ROOT="$base/nope" WORKTREES="$worktrees"
+refused "missing WORKTREES" "" BUILD_ROOT="$builds" WORKTREES="$base/nope"
 mkdir -p "$base/empty-worktrees/ws-without-repo"
-refused "no workspace checkouts" BUILD_ROOT="$builds" WORKTREES="$base/empty-worktrees"
-refused "BUILD_ROOT is /" BUILD_ROOT=/ WORKTREES="$worktrees"
-refused "BUILD_ROOT is HOME" HOME="$builds" BUILD_ROOT="$builds" WORKTREES="$worktrees"
-refused "BUILD_ROOT inside WORKTREES" BUILD_ROOT="$worktrees/live" WORKTREES="$worktrees"
-refused "WORKTREES inside BUILD_ROOT" BUILD_ROOT="$base" WORKTREES="$worktrees"
-refused "bad GRACE_HOURS" BUILD_ROOT="$builds" WORKTREES="$worktrees" GRACE_HOURS=1h
-refused "bad APPLY" BUILD_ROOT="$builds" WORKTREES="$worktrees" APPLY=yes
+refused "no workspace checkouts" "" BUILD_ROOT="$builds" WORKTREES="$base/empty-worktrees"
+refused "BUILD_ROOT is /" "" BUILD_ROOT=/ WORKTREES="$worktrees"
+refused "BUILD_ROOT is HOME" "" HOME="$builds" BUILD_ROOT="$builds" WORKTREES="$worktrees"
+refused "BUILD_ROOT inside WORKTREES" "" BUILD_ROOT="$worktrees/live" WORKTREES="$worktrees"
+refused "WORKTREES inside BUILD_ROOT" "" BUILD_ROOT="$base" WORKTREES="$worktrees"
+refused "bad GRACE_HOURS" "" BUILD_ROOT="$builds" WORKTREES="$worktrees" GRACE_HOURS=1h
+refused "huge GRACE_HOURS" "" BUILD_ROOT="$builds" WORKTREES="$worktrees" GRACE_HOURS=153722867280912931
+refused "GRACE_HOURS over the cap" "" BUILD_ROOT="$builds" WORKTREES="$worktrees" GRACE_HOURS=100001
+refused "bad APPLY" "" BUILD_ROOT="$builds" WORKTREES="$worktrees" APPLY=yes
 git -c init.defaultBranch=main init -q "$base/checkout"
 mkdir -p "$base/checkout/builds/orphan/intent" && old "$base/checkout/builds"
-refused "BUILD_ROOT in a git checkout" BUILD_ROOT="$base/checkout/builds" WORKTREES="$worktrees"
-[[ -d "$base/checkout/builds/orphan" ]] || fail "a build root in a checkout was swept"
+refused "BUILD_ROOT in a git checkout" "$base/checkout/builds/orphan" BUILD_ROOT="$base/checkout/builds" WORKTREES="$worktrees"
+
+# WORKTREES that does not match BUILD_ROOT (no live mirror) refuses.
+other="$base/other-workspaces"
+mkdir -p "$other/elsewhere/intent/.git"
+refused "unmatched WORKTREES" "$builds/live" BUILD_ROOT="$builds" WORKTREES="$other"
+
+# A BUILD_ROOT holding checkouts, not build output, refuses the whole run on
+# a dry run and with APPLY=1, before removing even the real orphan.
+ckroot="$base/checkouts"
+mkdir -p "$ckroot/live" "$ckroot/gone-dir" "$ckroot/gone-file" "$ckroot/gone-deep/intent/a/b/c"
+git -c init.defaultBranch=main init -q "$ckroot/live/intent"
+git -c init.defaultBranch=main init -q "$ckroot/gone-dir/intent"
+mkdir -p "$ckroot/gone-file/intent" && echo 'gitdir: /nowhere' >"$ckroot/gone-file/intent/.git"
+mkdir -p "$ckroot/gone-deep/intent/a/b/c/.git"
+mkdir -p "$ckroot/orphan/intent/target"
+old "$ckroot"
+for case_dir in gone-dir gone-file gone-deep; do mv "$ckroot/$case_dir" "$base/parked-$case_dir"; done
+for case_dir in gone-dir gone-file gone-deep; do
+  mv "$base/parked-$case_dir" "$ckroot/$case_dir"
+  must_keep="$ckroot/orphan:$ckroot/$case_dir/intent"
+  refused "dry run: .git in $case_dir" "$must_keep" APPLY= BUILD_ROOT="$ckroot" WORKTREES="$worktrees"
+  grep -q "$ckroot/$case_dir/intent.*/.git is a git checkout" "$output" || fail "$case_dir: refusal does not name the .git"
+  refused "APPLY=1: .git in $case_dir" "$must_keep" BUILD_ROOT="$ckroot" WORKTREES="$worktrees"
+  mv "$ckroot/$case_dir" "$base/parked-$case_dir"
+done
 
 # A removal that fails exits 1 and names the mirror.
 if [[ "$(id -u)" != 0 ]]; then
   chmod 555 "$builds/orphan/intent/packages/intentd/target"
-  if sweep APPLY=1; then
+  if sweep APPLY=1 GRACE_HOURS=0; then
     fail "an unremovable mirror did not fail the run"
   fi
   grep -q "could not fully remove $builds/orphan" "$output" || fail "the failure does not name the mirror"
   chmod 755 "$builds/orphan/intent/packages/intentd/target"
 fi
-rm -rf "$builds/orphan"
+# A workspace recreated after the scan keeps its mirror: the worktree is
+# checked again right before the removal (a du stub recreates it mid-run).
+stub="$temp_dir/stub"
+mkdir -p "$stub"
+printf '#!/bin/sh\nmkdir -p "%s/orphan"\necho 4\n' "$worktrees" >"$stub/du"
+chmod +x "$stub/du"
+sweep APPLY=1 GRACE_HOURS=0 PATH="$stub:$PATH" || fail "recreated-mid-run sweep exited non-zero"
+[[ -d "$builds/orphan" ]] || fail "a workspace recreated during the sweep lost its mirror"
+grep -q "kept $builds/orphan: its workspace was recreated" "$output" || fail "the recheck was not reported"
+rm -rf "$worktrees/orphan" "$builds/orphan"
 
 # End to end: a real Cargo build into an external target, then delete.
 if command -v cargo >/dev/null 2>&1 && [[ -z "${SWEEP_BUILD_DISK_TEST_BASH:-}" ]]; then
@@ -162,8 +214,7 @@ if command -v cargo >/dev/null 2>&1 && [[ -z "${SWEEP_BUILD_DISK_TEST_BASH:-}" ]
   state "after worktree delete" >>"$artifact"
   sweep APPLY=1 || fail "e2e sweep within grace exited non-zero"
   [[ -e "$ext/debug/sweep-e2e" ]] || fail "e2e: a just-built mirror was removed inside the grace period"
-  old "$builds/e2e"
-  sweep APPLY=1 || fail "e2e sweep exited non-zero"
+  sweep APPLY=1 GRACE_HOURS=0 || fail "e2e sweep exited non-zero"
   { state "after sweep"; echo "== sweep output"; sed "s#$builds#<BUILD_ROOT>#g" "$output"; } >>"$artifact"
   [[ ! -e "$builds/e2e" ]] || fail "e2e: the deleted workspace's build output survived the sweep"
   [[ -d "$builds/live" && -f "$builds/sccache/a1/obj" ]] || fail "e2e: the sweep touched a live mirror or shared cache"
