@@ -4,7 +4,7 @@
 
 Daemon-owned speech-to-text behind a pluggable provider seam: the client records audio
 (e.g. the desktop push-to-talk flow), ships it base64-encoded, and the daemon calls the
-configured transcription provider — **ElevenLabs Scribe** (`scribe_v2`), **OpenAI**
+configured transcription provider — **ElevenLabs Scribe** (`scribe_v2`), **fal.ai** (model selected by `voice.fal.model`), **OpenAI**
 (the configured `voice.openai.model`, default `gpt-4o-transcribe`; `whisper-1`
 fallback), or **local Whisper** (whisper.cpp running inside the daemon, no API key;
 see "Local Whisper" below) — and returns the transcript. Daemon-owned so the provider API keys live in
@@ -39,7 +39,7 @@ and the companion read RPC `voice.getWorkspaceVocabulary` is workspace-scoped
 - `language?` — optional language hint, forwarded to the provider. When absent or
   blank, the `voice.language` setting (§5.12) fills the gap — see "Language
   resolution" below.
-- `provider?` — per-call provider override: `"elevenlabs" | "openai" | "whisper"` (the
+- `provider?` — per-call provider override: `"elevenlabs" | "openai" | "whisper" | "fal"` (the
   same enum as the `voice.provider` setting); any other value → `-32602`. Send
   `"whisper"` only to a daemon that advertises `localWhisper: 1`. Absent → the
   `voice.provider` setting (§5.12) selects the provider.
@@ -60,7 +60,7 @@ and the companion read RPC `voice.getWorkspaceVocabulary` is workspace-scoped
 
 - `text` — the transcript.
 - `provider` — the provider that actually served the request (`"elevenlabs"`,
-  `"openai"` or `"whisper"`), so clients can attribute the result when the setting
+  `"openai"`, `"whisper"`, or `"fal"`), so clients can attribute the result when the setting
   (not a per-call override) chose it.
 - `durationMs` — the transcribed **audio duration** in milliseconds as reported by the
   provider (ElevenLabs: the last word's `end` timestamp; OpenAI: the response
@@ -199,7 +199,7 @@ blank stored setting is treated as unset. The setting is an optional ISO-639-1 s
 with no default, TOML-backed under `[voice]` like `voice.provider`.
 
 **Settings & secrets (§5.12).** `voice.provider` (enum: `elevenlabs` | `openai` |
-`whisper`, default `elevenlabs`; an invalid stored value silently falls back to the default) selects the
+`whisper` | `fal`, default `elevenlabs`; an invalid stored value silently falls back to the default) selects the
 provider when the call carries no override — selection order: per-call `provider` →
 `voice.provider` setting → `elevenlabs`. `voice.language` supplies the default
 transcription language hint (see "Language resolution" above). `voice.openai.model`
@@ -209,7 +209,7 @@ caps the auto-derived workspace vocabulary (v5.1; see "Workspace vocabulary" abo
 `voice.whisper.model` selects the local Whisper model (see "Local Whisper" above);
 local Whisper has no key.
 The API keys are the **sensitive** catalog
-entries `voice.elevenlabs.apiKey` / `voice.openai.apiKey`, persisted to the daemon's
+entries `voice.elevenlabs.apiKey`, `voice.openai.apiKey`, or `voice.fal.apiKey`, persisted to the daemon's
 file-backed secret store (`~/intent/.secrets.json`, `0600`) and settable via
 `settings.update` — the FE "connect" flow, exactly like `linear.token`. Key resolution
 is **secret store first, then env fallback** (`ELEVENLABS_API_KEY` / `OPENAI_API_KEY`);
