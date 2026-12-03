@@ -163,7 +163,10 @@ verification** ([§5.17](./methods/client-hello.md#lineage-sender-capability)).
 `server.capabilities.lineageSenderVerified: 1` announces that `messageMetadata.type`
 `"lineage_message"` / `"chief_message"` and `fromWorkspaceId` are daemon-stamped only;
 caller-supplied copies are dropped from agent and unattributed sends. Clients show a
-cross-workspace sender only with it.
+cross-workspace sender only with it. A composed `"lineage_message"` also carries the
+daemon-only `senderVerified: true` (additive), and clients require it per message. A
+store migration removes every copy stored before the reservation, and workspace import
+drops it, so older messages show as plain agent messages.
 
 Also within 18.1 (additive row field, create option and capability; capability-gated,
 so no version bump): **workspace lineage**

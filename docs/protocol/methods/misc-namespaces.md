@@ -55,9 +55,10 @@ agents); `send` accepts neither:
   cancelled by an eval timeout, and the result carries a `messageId`. The
   recipient sees an agent-origin message attributed to the sending agent and its
   workspace: `messageMetadata` `{ type: "lineage_message", fromAgentId,
-  fromAgentName: "<agent>, workspace <workspaceId> \"<title>\"", fromWorkspaceId }`.
-  With `server.capabilities.lineageSenderVerified: 1` only the daemon can stamp this
-  type and `fromWorkspaceId` ([lineage sender capability](client-hello.md#lineage-sender-capability)).
+  fromAgentName: "<agent>, workspace <workspaceId> \"<title>\"", fromWorkspaceId,
+  senderVerified: true }`. With `server.capabilities.lineageSenderVerified: 1` only the
+  daemon can stamp this type, `fromWorkspaceId` and `senderVerified`
+  ([lineage sender capability](client-hello.md#lineage-sender-capability)).
 
 A non-relative target (for `send`, a sibling too), an agent that is not in the target
 workspace, or a target the caller cannot see fails with a not-found error naming the
