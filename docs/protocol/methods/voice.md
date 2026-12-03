@@ -1,12 +1,13 @@
-> Part of the [Intent JSON-RPC protocol docs](../README.md) — §5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary`.
+> Part of the [Intent JSON-RPC protocol docs](../README.md) — §5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary` / `voice.whisperModels.*`.
 
-### 5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary` *(v4.3; workspace vocabulary v5.1)*
+### 5.41 Voice transcription — `voice.transcribe` / `voice.getWorkspaceVocabulary` / `voice.whisperModels.*` *(v4.3; workspace vocabulary v5.1; local Whisper gated by `localWhisper: 1`)*
 
 Daemon-owned speech-to-text behind a pluggable provider seam: the client records audio
 (e.g. the desktop push-to-talk flow), ships it base64-encoded, and the daemon calls the
-configured transcription provider — **ElevenLabs Scribe** (`scribe_v2`) or **OpenAI**
+configured transcription provider — **ElevenLabs Scribe** (`scribe_v2`), **OpenAI**
 (the configured `voice.openai.model`, default `gpt-4o-transcribe`; `whisper-1`
-fallback) — and returns the transcript. Daemon-owned so the provider API keys live in
+fallback), or **local Whisper** (whisper.cpp running inside the daemon, no API key;
+see "Local Whisper" below) — and returns the transcript. Daemon-owned so the provider API keys live in
 the daemon's file-backed secret store and **never reach clients** (the same 🔒 secret
 guardrail as `linear.token`, §5.28: keys are never logged, echoed, or returned over the
 wire). **Daemon-global**: no required `workspaceId` (like `stats.getRateHistory`,
@@ -19,12 +20,16 @@ and the companion read RPC `voice.getWorkspaceVocabulary` is workspace-scoped
 | --- | --- | --- |
 | voice.transcribe | audio (req), mimeType?, language?, provider?, context?, workspaceId? *(v5.1)* | `{ text, provider, durationMs }` — `durationMs` always present, `null` when unknown |
 | voice.getWorkspaceVocabulary *(v5.1)* | workspaceId (req) | `{ terms: string[] }` — the auto-derived workspace vocabulary, derived terms only (the user's `voice.vocabulary` is not merged in) |
+| voice.whisperModels.list *(`localWhisper`)* | — | `{ models: WhisperModel[], selected }` — the local Whisper catalog with download state |
+| voice.whisperModels.download *(`localWhisper`)* | model (req) | `{ state: "downloading" \| "ready" }` — starts a background download |
+| voice.whisperModels.delete *(`localWhisper`)* | model (req) | `{ deleted: boolean }` — cancels a running download and removes the file |
 
 **Params:**
 
 - `audio` (req) — the recorded audio bytes, **base64-encoded** (standard alphabet,
   padded). Typically webm/opus (the FE `MediaRecorder` default) or wav; the daemon
-  forwards the bytes to the provider unchanged. Missing, blank, invalid base64, or a
+  forwards the bytes to a cloud provider unchanged. **Local Whisper accepts WAV
+  only** (see "Local Whisper" below). Missing, blank, invalid base64, or a
   payload that decodes to zero bytes → `-32602`. Capped at **25 MB decoded**
   (`26,214,400` bytes), enforced twice — pre-decode on the base64 text length and
   post-decode on the byte length — so an over-cap payload is rejected before any
@@ -34,8 +39,9 @@ and the companion read RPC `voice.getWorkspaceVocabulary` is workspace-scoped
 - `language?` — optional language hint, forwarded to the provider. When absent or
   blank, the `voice.language` setting (§5.12) fills the gap — see "Language
   resolution" below.
-- `provider?` — per-call provider override: `"elevenlabs" | "openai"` (the same enum as
-  the `voice.provider` setting); any other value → `-32602`. Absent → the
+- `provider?` — per-call provider override: `"elevenlabs" | "openai" | "whisper"` (the
+  same enum as the `voice.provider` setting); any other value → `-32602`. Send
+  `"whisper"` only to a daemon that advertises `localWhisper: 1`. Absent → the
   `voice.provider` setting (§5.12) selects the provider.
 - `context?` — `{ prompt?: string, keyterms?: string[] }` — optional domain-vocabulary
   hints for transcription accuracy (e.g. workspace title, branch name, agent names).
@@ -53,12 +59,12 @@ and the companion read RPC `voice.getWorkspaceVocabulary` is workspace-scoped
 **Result:**
 
 - `text` — the transcript.
-- `provider` — the provider that actually served the request (`"elevenlabs"` or
-  `"openai"`), so clients can attribute the result when the setting (not a per-call
-  override) chose it.
+- `provider` — the provider that actually served the request (`"elevenlabs"`,
+  `"openai"` or `"whisper"`), so clients can attribute the result when the setting
+  (not a per-call override) chose it.
 - `durationMs` — the transcribed **audio duration** in milliseconds as reported by the
   provider (ElevenLabs: the last word's `end` timestamp; OpenAI: the response
-  `duration` field — not request latency). **Always present, `null` when the provider
+  `duration` field; local Whisper: the decoded audio length — not request latency). **Always present, `null` when the provider
   does not report it** (unlike the §5.39-style omitted-when-unset convention).
 
 **Context mapping (per provider).** The daemon biases every transcription with the
@@ -82,6 +88,8 @@ auto-terms → `context.keyterms`:
   case-insensitive dedup (first
   spelling wins); blank and > 50-char terms skipped; hard cap of 100 total.
   `context.prompt` has no ElevenLabs equivalent and is **ignored** for this provider.
+- **Local Whisper** — the same composed prompt as OpenAI, passed to whisper.cpp as
+  its initial prompt (Whisper keeps roughly the last 224 tokens of it).
 
 **Workspace vocabulary (v5.1).** When `voice.transcribe` carries a `workspaceId`, the
 daemon injects that workspace's **auto-derived vocabulary** — unique/non-dictionary
@@ -110,6 +118,79 @@ param above, a stale or unknown id degrades to no injection — never an error.
   `whisper-1` fallback when the selected model is unavailable on the account (404 /
   model-not-found) — skipped when `whisper-1` itself is the selected model.
 
+**Local Whisper (`localWhisper: 1`).** The daemon runs
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) in-process: no API key, and
+the audio never leaves the daemon host. Hello advertises
+`server.capabilities.localWhisper: 1` only on a regular daemon built with the engine
+(macOS and Linux builds; Windows builds do not include it);
+node and orchestrator daemons never advertise it and refuse `voice.whisperModels.*`
+and `provider: "whisper"` with `-32003` (`data.code: "node-mode"` /
+`"orchestrator-mode"`). Clients show the provider only when the capability is
+present; older daemons answer `voice.whisperModels.*` with `-32601` and reject
+`provider: "whisper"` with `-32602`.
+
+- **Audio.** WAV only (RIFF/WAVE: integer PCM 8/16/24/32-bit, IEEE float 32/64-bit,
+  or `WAVE_FORMAT_EXTENSIBLE` wrapping either; any channel count and a sample rate
+  from 4 kHz to 384 kHz — the daemon downmixes to mono and resamples to 16 kHz; at
+  most 30 minutes). Other containers, other sample rates and longer clips →
+  `-32602` (e.g. `"local Whisper needs WAV audio (audio/wav)"`). The desktop client
+  converts its webm/opus recording to 16 kHz mono WAV before sending.
+- **Models.** `voice.whisper.model` (§5.12) picks one of a fixed catalog of ggml
+  models, downloaded from the public `ggerganov/whisper.cpp` model repository and
+  stored under `~/.intent/models/whisper/` on the daemon host. A download is kept
+  only when both its size and its SHA-256 match the catalog.
+
+  | `id` | `sizeBytes` | `englishOnly` |
+  | --- | --- | --- |
+  | `tiny` | 77,691,713 | false |
+  | `base` *(default)* | 147,951,465 | false |
+  | `base.en` | 147,964,211 | true |
+  | `small` | 487,601,967 | false |
+  | `small.en` | 487,614,201 | true |
+  | `large-v3-turbo-q5_0` | 574,041,195 | false |
+
+  English-only models ignore the language hint. The daemon keeps the last-used
+  model loaded and runs one local transcription at a time.
+
+**`voice.whisperModels.list`** → `{ models, selected }`: `selected` is the
+`voice.whisper.model` value; `models` lists the catalog in the order above, each
+`{ id, sizeBytes, englishOnly, state, downloadedBytes, error }`:
+
+- `state` — `"absent"` (not on disk), `"downloading"`, or `"ready"`.
+- `downloadedBytes` — bytes received while downloading, `sizeBytes` when ready,
+  `0` when absent.
+- `error` — why the last download of this model failed (network, HTTP status,
+  size or SHA-256 mismatch), else `null`; cleared by the next download or a delete.
+
+There is no progress notification: clients poll `list` while a model downloads.
+
+**`voice.whisperModels.download { model }`** starts a background download and
+returns at once with `{ state }`: `"ready"` when the model is already on disk (no
+request is made), else `"downloading"` (a second call while one runs joins it).
+It does not change `voice.whisper.model`.
+
+**`voice.whisperModels.delete { model }`** cancels a running download of `model`,
+removes the file and clears its `error` → `{ deleted }`, `true` when there was a file
+or a download. Deleting the selected model is allowed; transcription then fails with
+`voice-whisper-model-missing` until it is downloaded again.
+
+For all three: a missing `model` or one outside the catalog → `-32602`. They are
+administrator-only: any per-principal caller (a host member, a guest, an agent) is
+refused with `-32003` `forbidden`, because they write and delete files on the daemon
+host.
+
+```json
+// → request
+{ "jsonrpc":"2.0","id":99,"method":"voice.whisperModels.list","params":{} }
+// ← response
+{ "jsonrpc":"2.0","id":99,"result":{ "selected":"base", "models":[
+  { "id":"tiny","sizeBytes":77691713,"englishOnly":false,"state":"absent","downloadedBytes":0,"error":null },
+  { "id":"base","sizeBytes":147951465,"englishOnly":false,"state":"downloading","downloadedBytes":52428800,"error":null },
+  { "id":"base.en","sizeBytes":147964211,"englishOnly":true,"state":"ready","downloadedBytes":147964211,"error":null } ] } }
+```
+
+(The example shows three of the six rows.)
+
 **Language resolution.** The language hint the daemon forwards to the provider is
 resolved as: per-call `language` → the `voice.language` setting (§5.12) → none
 (provider auto-detection). Both rungs are trimmed and a blank value behaves like
@@ -117,14 +198,16 @@ omitted — a whitespace-only per-call `language` falls through to the setting, 
 blank stored setting is treated as unset. The setting is an optional ISO-639-1 string
 with no default, TOML-backed under `[voice]` like `voice.provider`.
 
-**Settings & secrets (§5.12).** `voice.provider` (enum: `elevenlabs` | `openai`, default
-`elevenlabs`; an invalid stored value silently falls back to the default) selects the
+**Settings & secrets (§5.12).** `voice.provider` (enum: `elevenlabs` | `openai` |
+`whisper`, default `elevenlabs`; an invalid stored value silently falls back to the default) selects the
 provider when the call carries no override — selection order: per-call `provider` →
 `voice.provider` setting → `elevenlabs`. `voice.language` supplies the default
 transcription language hint (see "Language resolution" above). `voice.openai.model`
 selects the OpenAI
 transcription model (see "Providers" above). `voice.workspaceVocabulary.maxTerms`
 caps the auto-derived workspace vocabulary (v5.1; see "Workspace vocabulary" above).
+`voice.whisper.model` selects the local Whisper model (see "Local Whisper" above);
+local Whisper has no key.
 The API keys are the **sensitive** catalog
 entries `voice.elevenlabs.apiKey` / `voice.openai.apiKey`, persisted to the daemon's
 file-backed secret store (`~/intent/.secrets.json`, `0600`) and settable via
@@ -156,8 +239,15 @@ empty/whitespace-only values are treated as absent at both levels.
       "detail": "voice not configured: voice: no API key found for elevenlabs (set voice.elevenlabs.apiKey or ELEVENLABS_API_KEY)" } }
   ```
 
-  This is the **only** voice-specific data code; no other `voice.transcribe` failure
-  carries one.
+- **Local Whisper model not downloaded** (the selected `voice.whisper.model` is
+  absent or still downloading) → the same `-32603` / `"Internal error"` envelope with
+  `error.data = { "code": "voice-whisper-model-missing", "detail": "<descriptive
+  message>" }`, so clients offer the model download instead of a key prompt.
+
+  These two are the only voice-specific data codes; no other `voice.transcribe`
+  failure carries one.
+- **Local Whisper audio** that is not WAV → `-32602`; a model load or inference
+  failure → `-32603` with a plain-string `error.data`.
 - **Provider HTTP failure** (auth rejection, rate limit, 5xx, decode errors) →
   `-32603` with the provider's error detail in `error.data` (a plain string,
   unchanged in 4.4 — e.g.

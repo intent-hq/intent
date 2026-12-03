@@ -65,6 +65,15 @@ with `remoteMachines: 1`, advertises
 on an older link still refuses with `machine-update-required`. Missing, malformed or
 unknown values show no retry action.
 
+**Local Whisper.** Exact integer `server.capabilities.localWhisper: 1`, sent only by a
+regular daemon built with the in-process Whisper engine (macOS and Linux builds;
+never Windows), advertises the
+[local Whisper contract](./voice.md) (§5.41 "Local Whisper"):
+the `whisper` value of `voice.provider` and the `voice.transcribe` `provider` param,
+the `voice.whisper.model` setting and `voice.whisperModels.*`. Clients offer Local
+Whisper only when it is present; node and orchestrator daemons never send it.
+Missing, malformed or unknown values hide the option.
+
 **Conversation goal.** Exact integer `server.capabilities.conversationGoal: 1`, also
 returned by `system.capabilities`, advertises the complete
 [conversation goal contract](./agents.md#conversation-goal): the `goal` session field,
