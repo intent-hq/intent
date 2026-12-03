@@ -121,7 +121,8 @@ param above, a stale or unknown id degrades to no injection — never an error.
 **Local Whisper (`localWhisper: 1`).** The daemon runs
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in-process: no API key, and
 the audio never leaves the daemon host. Hello advertises
-`server.capabilities.localWhisper: 1` only on a regular daemon built with the engine;
+`server.capabilities.localWhisper: 1` only on a regular daemon built with the engine
+(macOS and Linux builds; Windows builds do not include it);
 node and orchestrator daemons never advertise it and refuse `voice.whisperModels.*`
 and `provider: "whisper"` with `-32003` (`data.code: "node-mode"` /
 `"orchestrator-mode"`). Clients show the provider only when the capability is
