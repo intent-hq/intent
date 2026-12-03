@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+#
+# Hermetic suite for scripts/workspace-archive.sh (the .intent/config.json
+# archiveScript). A fixture repo with a submodule holds ignored artifact
+# directories next to tracked, untracked and ignored-but-precious paths; the
+# script must delete only the first kind, in every initialized repo, plus this
+# checkout's Rust gate tree when Cargo builds outside the worktree.
+
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+script="$repo_root/scripts/workspace-archive.sh"
+archive_bash="${WORKSPACE_ARCHIVE_TEST_BASH:-$(command -v bash)}"
+temp_dir=$(mktemp -d)
+trap 'rm -rf "$temp_dir"' EXIT
+output="$temp_dir/archive.out"
+
+fail() {
+  echo "workspace-archive test failed: $*" >&2
+  if [[ -f "$output" ]]; then
+    echo "--- archive output ---" >&2
+    cat "$output" >&2
+  fi
+  exit 1
+}
+
+bash -n "$script" || fail "script does not parse"
+
+grep -q '"archiveScript": *"[^"]*scripts/workspace-archive.sh' "$repo_root/.intent/config.json" \
+  || fail ".intent/config.json archiveScript does not run scripts/workspace-archive.sh"
+
+git_quiet() { git -c user.name=t -c user.email=t@t -c protocol.file.allow=always "$@" >/dev/null 2>&1; }
+
+# A path with a space proves quoting end to end.
+work="$temp_dir/work space"
+upstream="$work/upstream-sub"
+fixture="$work/repo"
+shared_target="$work/shared-target"
+mkdir -p "$upstream" "$fixture/scripts"
+
+git_quiet init -q "$upstream"
+printf 'node_modules\ndist\n.env\n' >"$upstream/.gitignore"
+git_quiet -C "$upstream" add .gitignore
+git_quiet -C "$upstream" commit -qm init
+
+git_quiet init -q "$fixture"
+cp "$script" "$fixture/scripts/"
+printf '/target\n__pycache__/\n.dev/\n.intent/\n.env\n*.log\n.cache/\n' >"$fixture/.gitignore"
+mkdir -p "$fixture/build"
+echo tracked >"$fixture/build/icon.txt"
+git_quiet -C "$fixture" add .gitignore scripts build
+git_quiet -C "$fixture" submodule add -q "$upstream" packages/sub
+git_quiet -C "$fixture" submodule add -q "$upstream" packages/uninitialized
+git_quiet -C "$fixture" commit -qm init
+git_quiet -C "$fixture" submodule deinit -q -f packages/uninitialized
+
+mk() { mkdir -p "$fixture/$1" && echo x >"$fixture/$1/f"; }
+# Removed: ignored, artifact-named.
+mk target/debug/deps
+mk scripts/__pycache__
+mk packages/sub/node_modules/pkg
+mk packages/sub/src/nested/node_modules
+mk packages/sub/dist
+# Kept: ignored but not an artifact, tracked, or untracked user work.
+mk .dev/state
+mk .intent/attachments
+echo secret >"$fixture/.env"
+echo secret >"$fixture/packages/sub/.env"
+mk notes/dist
+# git lists an untracked directory holding only ignored files as if it were
+# ignored; this user folder is not, so its secret must survive.
+mkdir -p "$fixture/dist/sub"
+echo secret >"$fixture/dist/.env"
+echo log >"$fixture/dist/sub/a.log"
+# An ignored artifact directory that is itself a clone is someone's work.
+mkdir -p "$fixture/.cache/.git"
+
+# Cargo resolves its target dir outside the worktree: only this checkout's
+# gate tree (sha256 of the resolved packages/intentd path) belongs to it.
+mkdir -p "$fixture/packages/intentd"
+touch "$fixture/packages/intentd/Cargo.toml"
+owner=$(cd "$fixture/packages/intentd" && pwd -P | tr -d '\n' | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+shared_build="$work/shared-build"
+mkdir -p "$shared_target/intent-gates/$owner/debug" "$shared_target/intent-gates/$(printf '%064d' 0)" "$shared_target/debug" \
+  "$shared_target/parallel-t4/intent-gates/$owner" "$shared_build/intent-gates/$owner"
+stub_bin="$work/bin"
+mkdir -p "$stub_bin"
+cat >"$stub_bin/cargo" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = metadata ] || exit 1
+printf '{"packages":[],"target_directory":"%s","build_directory":"%s","workspace_root":"x"}\n' "$shared_target" "$shared_build"
+EOF
+chmod +x "$stub_bin/cargo"
+
+run_archive() {
+  (cd "$fixture" && PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1
+}
+
+run_archive || fail "script exited non-zero"
+
+for gone in target scripts/__pycache__ packages/sub/node_modules packages/sub/src/nested/node_modules packages/sub/dist; do
+  [[ ! -e "$fixture/$gone" ]] || fail "artifact $gone was not removed"
+done
+for gone in "$shared_target/intent-gates/$owner" "$shared_target/parallel-t4/intent-gates/$owner" "$shared_build/intent-gates/$owner"; do
+  [[ ! -e "$gone" ]] || fail "this checkout's external gate tree $gone was not removed"
+done
+
+for kept in build/icon.txt .dev/state/f .intent/attachments/f .env packages/sub/.env notes/dist/f dist/.env dist/sub/a.log .cache/.git scripts/workspace-archive.sh; do
+  [[ -e "$fixture/$kept" ]] || fail "$kept was removed"
+done
+[[ -d "$shared_target/intent-gates/$(printf '%064d' 0)" ]] || fail "another checkout's gate tree was removed"
+[[ -d "$shared_target/debug" ]] || fail "the shared target dir was removed"
+grep -q 'target' "$output" || fail "output does not name removed paths"
+
+# Idempotent: nothing left to remove is still a success.
+run_archive || fail "second run exited non-zero"
+
+# Without a working cargo the repo is still cleaned.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$stub_bin/cargo"
+mk target/debug
+run_archive || fail "a failing cargo made the script exit non-zero"
+[[ ! -e "$fixture/target" ]] || fail "target was not removed when cargo failed"
+
+# A symlinked target is a file to git: neither the link nor its target goes.
+ln -s "$shared_target" "$fixture/target"
+run_archive || fail "symlinked target run exited non-zero"
+[[ -L "$fixture/target" && -d "$shared_target/debug" ]] || fail "symlinked target or its destination was removed"
+rm "$fixture/target"
+
+# A directory that cannot be removed fails the run so the card shows it.
+if [[ "$(id -u)" != 0 ]]; then
+  mk target/locked
+  chmod 555 "$fixture/target/locked"
+  if run_archive; then
+    chmod 755 "$fixture/target/locked"
+    fail "an unremovable directory did not fail the run"
+  fi
+  chmod 755 "$fixture/target/locked"
+  grep -q 'could not remove' "$output" || fail "the failure does not name the path"
+  rm -rf "$fixture/target"
+fi
+
+# A git failure is a failure, not a silent "freed 0".
+echo junk >"$fixture/.git/index"
+if run_archive; then
+  fail "a broken git index did not fail the run"
+fi
+
+echo "workspace-archive tests passed${WORKSPACE_ARCHIVE_TEST_BASH:+ under $WORKSPACE_ARCHIVE_TEST_BASH}"
+[[ -z "${WORKSPACE_ARCHIVE_TEST_BASH:-}" ]] || exit 0
+
+# Stock macOS /bin/bash is 3.2 and runs the archiveScript there, so rerun the
+# cases under a real Bash 3 when one can be found; REQUIRE_BASH3 (CI) makes a
+# missing one a failure.
+# shellcheck source=scripts/find-bash3.sh
+source "$repo_root/scripts/find-bash3.sh"
+if [[ "${BASH_VERSINFO[0]}" -eq 3 ]]; then
+  :
+elif bash3=$(find_bash3); then
+  WORKSPACE_ARCHIVE_TEST_BASH="$bash3" bash "${BASH_SOURCE[0]}"
+elif [[ -n "${REQUIRE_BASH3:-}" ]]; then
+  fail "no Bash 3 interpreter found and REQUIRE_BASH3 is set ($(bash3_missing_hint))"
+else
+  echo "workspace-archive tests: no Bash 3 interpreter found ($(bash3_missing_hint)); real 3.2 run skipped"
+fi
