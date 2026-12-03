@@ -148,6 +148,13 @@ metadata (capped at 100, oldest evicted), served as `AgentLite`
 merged with the same user's queued messages. No store migration. Daemons without it
 omit the field, and clients fall back to the transcript notice.
 
+Also within 18.1 (additive capability; no version bump): **lineage sender
+verification** ([§5.17](./methods/client-hello.md#lineage-sender-capability)).
+`server.capabilities.lineageSenderVerified: 1` announces that `messageMetadata.type`
+`"lineage_message"` / `"chief_message"` and `fromWorkspaceId` are daemon-stamped only;
+caller-supplied copies are dropped from agent and unattributed sends. Clients show a
+cross-workspace sender only with it.
+
 Also within 18.1 (additive row field, create option and capability; capability-gated,
 so no version bump): **workspace lineage**
 ([§5.1](./methods/workspace.md#workspace-lineage)). `server.capabilities.workspaceLineage: 1`
