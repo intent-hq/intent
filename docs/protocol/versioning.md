@@ -38,6 +38,12 @@ capability-gated, so no version bump): **agent steer**
 omit the capability and field, and treat `"steer"` as queue-if-busy. No store
 migration.
 
+Also within 18.1 (additive refusal `data.code`; no version bump): **replica
+refusal** ([§9](./09-error-codes.md)). An orchestrator replica refuses a method it
+does not serve with `-32003` `{ code: "owner-required", method, leaseHolder,
+retryable }`. Desktop daemons and lease-holding orchestrators never return it.
+Clients treat an unknown `data.code` on `-32003` as a refusal, as before.
+
 Also within 18.1 (placement behavior; no new field, so no version bump): **open
 placements follow the strategy**. A create whose placement is open (none, or only
 `os`, `arch`, `target: "remote"`) tries the creating agent's own place first when it

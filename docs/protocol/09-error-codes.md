@@ -209,6 +209,18 @@ adopt a folder on an orchestrator — see
 [local folders on an orchestrator](./methods/workspace.md#local-folders-on-an-orchestrator)).
 No new numeric error is introduced.
 
+An orchestrator started as a **replica** (`INTENTD_ORCHESTRATOR_REPLICA=1`; off by
+default, test deployments only) serves a tenant whose lease another instance holds.
+It runs only the methods proven safe there and refuses every other method, router and
+fast path alike, before any handler runs, with `-32003` and
+`error.data = { code: "owner-required", method, leaseHolder, retryable: true }`.
+`method` is the canonical method name. `leaseHolder` is the instance id of the process
+that holds the tenant lease, or `null` when no live lease exists (the holder stopped
+and no instance has claimed the tenant yet). Nothing was run or written, so the same
+request is safe to send again to the lease holder. A non-administrator connection
+still gets the collaborator allowlist's `-32003` without `data` first. No new numeric
+error is introduced.
+
 [Repository creation](./methods/integrations.md#creating-repositories) adds `-32602`
 `repo-name-taken` (`github.repos.create`), `-32003`
 `{ code: "forbidden", detail: "repo-create-owner-only" }` (a host Member calling
