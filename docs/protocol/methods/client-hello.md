@@ -498,6 +498,18 @@ row field, the `workspace.create { parentWorkspaceId }` option and the lineage a
 rule of `ws.crossWorkspace.*`. Accept exactly integer `1`. Without it, clients hide
 "start from this workspace" lineage and send no `parentWorkspaceId`.
 
+#### Lineage sender capability
+
+*(Additive.)* `server.capabilities.lineageSenderVerified: 1` announces that only the
+daemon stamps the [cross-workspace sender](misc-namespaces.md#lineage-access) of an
+agent-origin message: `messageMetadata.type` `"lineage_message"` or `"chief_message"` and
+`messageMetadata.fromWorkspaceId` appear only on messages the daemon composed itself
+(`ws.crossWorkspace.send`, the Assistant's agent send). The daemon drops
+`fromWorkspaceId` from any other send and turns a caller-supplied composed `type` into
+`"agent_message"` (agent sends) or removes it (unattributed sends). Accept exactly
+integer `1`. Without it, clients present a `"lineage_message"` as a plain agent message
+and never as from another workspace.
+
 #### Repository creation capability
 
 *(Additive.)* `server.capabilities.repoCreate: 1` announces
