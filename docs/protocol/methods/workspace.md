@@ -2576,17 +2576,23 @@ stateDiagram-v2
   `refs/intent/...` work refs — that no remote-tracking ref reaches, including in a
   deinitialized submodule's repository under `.git/modules`; a stash; a linked worktree
   outside the folder; or a repository it cannot evaluate. Remote agents push their work
-  refs into this folder, so before the scan the daemon gives each remote agent of the
-  workspace a `workspace-retired` [final stop](../node-link.md#final-stop-nodeprotocol-9)
-  (agents placed under an ended lease are skipped: their machine can no longer push)
+  refs into this folder, so before the re-check under the archive fence (below) the
+  daemon gives each remote agent of the workspace a `workspace-retired` [final stop](../node-link.md#final-stop-nodeprotocol-9)
+  (agents of a removed machine or placed under an ended lease are skipped, and so are
+  final stops recorded there: nothing can push for them any more)
   and waits, per machine, within the `remoteMachines.remove` budget (90 s on
   nodeProtocol 9) for the acknowledgements, which come after each machine's last push.
   The scan then sees the refs that push saved. A final stop still pending afterwards
   (the machine is offline or slow, or an earlier `agent.delete`'s stop has not landed)
-  refuses the retire with `reason: "remote-agents"` (below); the stops stay recorded and keep being resent, so a later
-  retire finds them acknowledged. The automatic purge skips such a workspace until its
-  next sweep (its summary log counts it as `remote agents`). A refused retire still
-  leaves the workspace's terminals closed, and its remote agents' final stops sent. A changed submodule entry is not itself a change: the
+  refuses the retire with `reason: "remote-agents"` (below); the stops stay recorded and keep being resent. A later
+  retire stops the agents again; a machine that already removed their checkouts
+  acknowledges that at once. The automatic purge skips such a workspace until its
+  next sweep (its summary log counts it as `remote agents`). The first check, before
+  the archive teardown, refuses without side effects: no final stop is sent and the
+  terminals stay open. A retire refused under the fence (the drain, or the re-check
+  after it) leaves the workspace's terminals closed and its remote agents' final stops
+  sent. A remote agent of the workspace cannot retire it (`-32602 { code: "invalid-params" }`,
+  before any agent is stopped): its own machine pushes into the folder. A changed submodule entry is not itself a change: the
   submodule's own checkout is scanned, and a staged gitlink must name a commit the
   submodule's remotes reach. A merged PR the daemon already knows covering a repository's
   `HEAD` (the automatic archive's **Merged PRs** evidence) lifts the commits `HEAD`
