@@ -1356,6 +1356,7 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Settings and GitLab pair in the store | [intentd#3780](https://github.com/intent-hq/intentd/pull/3780) | `intent-services/src/settings_registry.rs`, `settings_store_follower.rs`, `intent-store/src/postgres/tenant_config.rs` |
 | Agent queues from the store | [intentd#3782](https://github.com/intent-hq/intentd/pull/3782) | `intent-store/src/agent_queue_merge.rs`, `agent_queue_repo.rs`, `intent-services/src/agent_ops.rs` |
 | Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-orchestrator/tests/request_write_scope.rs` |
+| Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064) | `intentd-orchestrator/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`), `intentd-orchestrator/tests/replica_two_process_e2e.rs` |
 
 ### Event fabric
 
@@ -1660,15 +1661,19 @@ Open items:
 
 ## Owner work vs request writes (orchestrator mode)
 
-**Status:** request writes run in the owner process, behind a switch. The
-write role ([intentd#3859](https://github.com/intent-hq/intentd/pull/3859)),
-the gate conversions in the table below and the
-[request-write scope](#request-write-scope) are merged. With
-`INTENTD_ORCHESTRATOR_REQUEST_WRITES=1`, the orchestrator runs 46
-allow-listed RPCs inside the request-write scope. The switch is off by
-default, and then every RPC runs as the tenant owner. No process runs as a
-replica yet. It applies only to the Postgres store (`intentd-orchestrator`).
-The desktop daemon (SQLite, one process per database) does not change.
+**Status:** replica mode works behind two switches, for test deployments
+only. The write role ([intentd#3859](https://github.com/intent-hq/intentd/pull/3859)),
+the gate conversions in the table below, the
+[request-write scope](#request-write-scope) and [replica mode](#replica-mode)
+are merged. With `INTENTD_ORCHESTRATOR_REQUEST_WRITES=1`, the orchestrator
+runs 46 allow-listed RPCs inside the request-write scope. With
+`INTENTD_ORCHESTRATOR_REPLICA=1` as well, a process serves a tenant whose
+lease another process holds, runs none of its owned work, and refuses what it
+cannot serve. Both switches are off by default, and then every RPC runs in
+the tenant owner. There is no router yet, so no client is sent to a replica
+in production. It applies only to the Postgres store
+(`intentd-orchestrator`). The desktop daemon (SQLite, one process per
+database) does not change.
 
 Today one process owns a tenant. It holds the tenant lease (scope
 `"tenant"`; `intent-store/src/postgres/lease.rs`: `Store::claim_tenant`,
@@ -1838,42 +1843,193 @@ Linear, Sentry). `app.fs.list`, `read`, `stat` and `app.secrets.list` are
 owner work because each call writes an audit row.
 
 Accepted process-local state. A scoped request may read these
-(`ACCEPTED_OWNER_LOCAL`); each is correct while the request runs in the owner.
+(`ACCEPTED_OWNER_LOCAL`). On the owner each is correct, because every agent
+runs and every home setup opens there. A [replica](#replica-mode) does what
+the table says. Its rerun of every request-safe fixture
+(`request_safe_methods_run_on_a_replica`) allows only `event_writer`,
+`event_fanout` and `line_attribution_recompute`.
 
-| Gate | What a replica needs |
+| Gate | On a replica |
 |---|---|
-| `event_writer` | The event appended in the request's own write. `agent.markSeen`'s `agent:updated` still goes through the writer |
-| `event_fanout` | A cross-process event fabric, so other processes' clients see the event |
-| `agent_activity` | Live agent activity shared, or read from the process that runs the agents |
-| `display_status_cache` | A shared baseline for display-status transition events |
-| `agent_attention` | Deferred attention and secret-request waiters shared |
-| `line_attribution_recompute` | The replica schedules its own recompute, or one process recomputes from `note:updated` |
-| `settings_snapshot` | The guest cap read from the settings document inside the write, or the follower lag accepted |
-| `home_setup_status` | Home setup status shared |
-| `app_session` | Uninstall, revoke or bundle update ends the app's sessions in every process |
+| `event_writer` | Accepted with a limit. The writer task appends the event as a request write of that process, after the domain write commits, so events from two processes can reach the log out of row order. Moving the append into the request's own write waits for the event fabric |
+| `event_fanout` | Accepted with a limit: a replica's clients see that replica's events; other clients read the durable rows. Transient events are not replayed |
+| `agent_activity` | Not read. Replies derive `activity` from the stored session state that the owner's runtime writes at each turn's start and end (`Services::reply_activity`): no idle grace window, and it lags by that write |
+| `display_status_cache` | Not kept. A replica records no baseline and emits no `displayStatus`, `waiting` or running-flag transition; the owner's next compute catches up. Its rows reply `scriptsRunning` and `backgroundTasksRunning` false |
+| `agent_attention` | Not read. The display-status derivation leaves out deferred attention and secret-request waiters; stored attention rows and question markers still count |
+| `line_attribution_recompute` | Replica-local. The replica recomputes after its own writes; the write is guarded by the note content the recompute read (`upsert_note_line_attribution_if_content`), so an older recompute never replaces a newer edit's attribution |
+| `settings_snapshot` | Not reached. `workspace.members.add` reads the guest cap from the tenant settings document inside its write, under the writer lock a settings write also takes |
+| `home_setup_status` | Not read. A replica opens no home, so its rows carry no setup in progress; the owner's events carry it |
+| `app_session` | `app.storage.set` and `delete` are refused on a replica. Ending sessions in every process waits until replicas open sessions |
 
-Before a replica serves clients:
+A context or UI-context write (`workspace.updateContext`,
+`workspace.updateUiContext`) reads the workspace's existence inside its write,
+so one that commits after another process deleted the workspace is
+`NotFound`, not a foreign-key `Internal`.
 
-1. **ReadOnly is not replica-safe.** 55 `ReadOnly` methods read owner-local
-   live state (`READ_ONLY_OWNER_LOCAL_READS`; for example `workspace.get`,
-   `agent.list`, `settings.get`), and 14 hand work to the owner
-   (`READ_ONLY_HANDOFFS`; for example `repo.list` syncs the registry). Each
-   needs a shared source or must go to the owner.
-2. **Methods outside `dispatch` stay with the owner:** the `conn.rs` fast
-   paths (`FASTPATH_METHODS`), `dispatch_desktop`, reverse methods and
-   streams.
-3. **OwnerOnly forwarding.** A replica forwards an `OwnerOnly` method to the
-   lease holder, or refuses it with a typed error.
-4. **Events.** Without a networked fabric, a replica's clients see only that
-   process's events, and transient events are not replayed. Clients do not
-   read `agent:queue:updated.data.queueVersion` yet.
-5. **Owner-only rows to move:** settings writes (mutation in a spawned
+**Unversioned note writes retry across processes.** Every note write on a
+Postgres tenant compares the `rev` its writer read, and a note's write lane
+(`NoteWriteLanes`) orders the writers of one process only. So the metadata
+writers (task status and its redirects, `task.markAsTask`,
+`task.setRelations`, `task.assignAgent`, `task.removeAgentFromAllTasks`, and
+the title and tag writes of `note.update` and `note.updateMetadata`),
+`note.restoreVersion` and `note.update` content without `expectedVersion`
+re-read the note and re-derive their change when another process wrote it
+between their read and their write (`retry_metadata_conflict`, at most 8
+attempts; intentd#4050, intentd#4056). A caller's `expectedVersion` stays a
+compare-and-swap: its `Conflict` (`-32005`) is returned, never retried.
+Adopting a stray spec note bumps each moved child's `rev`, so a stale writer
+cannot write the old parent back.
+
+### Replica mode
+
+An orchestrator started with `INTENTD_ORCHESTRATOR_REPLICA=1` (off by
+default; test deployments only; a startup error without
+`INTENTD_ORCHESTRATOR_REQUEST_WRITES=1`) serves a tenant whose lease another
+instance holds as a **replica**, instead of waiting for that lease. A free
+lease is still claimed at startup, so the first instance to start owns the
+tenant.
+
+**What a replica builds.** `serve::serve_replica` builds only what serving
+clients takes:
+
+1. A request store handle (`Store::open_postgres_request`): no claim, and
+   owner-only store work refuses it with `NotOwner`.
+2. The tenant's `Services`, marked as a replica (`Services::with_replica`)
+   before the feature crates are composed.
+3. Its own event bus. Its clients see only its events.
+4. An adopt-only settings follower. It adopts newer documents but runs no
+   `server.*` hooks and no identity re-key; the lease holder runs them.
+5. Its own client connections and listeners. Each replica makes its own TLS
+   certificate, so its fingerprint differs from the owner's.
+6. A lease watcher that re-reads the tenant lease's live holder
+   (`Store::tenant_lease_holder`) and the tenant state every second.
+
+A replica starts none of the owner's work: no receive hooks, startup
+recovery, agent manager, interrupted-agent resume, registries, loops, store
+sweeps, machine links, MCP servers or tenant watchers. This is structural
+(`ServedReplica` has no field for a lease, fence, tenant runtime or agent
+manager), and each owner starter also checks `Services::refuse_owner_start`
+first: on a replica it does nothing, logs at ERROR and counts
+`ReplicaState::refused_starts`, which tests require to stay 0.
+
+Every call a replica's router dispatches runs inside the request-write scope
+(`ScopeLog::for_replica`), whatever the method's label. The replica keeps the
+totals of its scopes (`ReplicaScopeTotals`: dispatches, writes opened,
+owner-only writes, process-local gate hits); on a replica an owner-only write
+or a process-local gate hit logs at ERROR every time. The TRACE target
+`intentd_orchestrator::replica_totals` logs these totals and the live tokio
+tasks on every watcher poll.
+
+**Method routing.** A replica runs only the methods
+`intent_transport::replica_gate` serves and refuses every other one, router
+and fast path alike, before any handler runs: `-32003` with
+`data = { code: "owner-required", method, leaseHolder, retryable: true }`
+([protocol §9](./protocol/09-error-codes.md)). `leaseHolder` is the lease
+watcher's last read, or `null` while no live lease exists. It serves:
+
+1. The request-safe router methods, inside its request-write scope, except
+   `app.storage.set` and `delete` (a replica opens no app session), and
+   `workspace.update` only with request-safe fields.
+2. The read-only methods in `REPLICA_READS` (25), each proven to read only
+   the store (`replica_reads_touch_only_the_store`).
+3. Outside the router: `client.hello`, `drafts.*` (request-safe fast-path
+   writes, `REQUEST_SAFE_FAST_PATHS`) and `system.status`, `startupStatus` and
+   `shutdown`, inside the scope; and `events.*`, presence, the `note`, `task`
+   and `comment` channels and every channel unsubscribe, outside the scope
+   (the event bus starts a task per subscription, which the tripwire would
+   count).
+
+Everything else is refused, unknown names included: owner-only methods,
+read-only methods that read owner memory, disk or machine links (home routing
+never runs on a replica), `host.*`, `browser.*`, `server.*`, `pairing.*`, the
+`/invite` flow, `/tunnel`, invite link creation, `app.session.attach`, and the
+`workspace`, `chat` and `agent` channels (their snapshots read the owner's
+live state). The gate sits after the collaborator allowlist, so a guest still
+gets its refusal without `data` first. The golden
+`intent-transport/tests/goldens/replica_methods.txt` records every
+client-callable method's decision, so a new method is refused on a replica
+until someone serves it there with a proof.
+
+**Revocation.** The owner closes a revoked principal's connections through
+its in-process revocation feed, which a replica does not receive. A replica
+therefore checks, before each frame of a connection admitted with a
+per-principal credential, that the credential is still active (one indexed
+read, no write), and re-checks every connection every 2 s in its own task, so
+a connection that only listens also closes. When the credential is revoked,
+the principal is removed from the host, the host role changes or the admin
+token rotates (within its 60 s cache), or the read fails, the frame runs
+nothing and the connection closes.
+
+**When the lease frees up.** A replica claims the tenant once its lease
+watcher reads no live lease while the tenant is still open: its owner crashed
+or lost the lease. It claims through `try_serve_tenant`, the same open a
+normal start uses (`ServedReplica::try_claim`), so the owner's work starts
+only after the claim. The reclaim claim
+(`Store::try_reclaim_postgres_owned`) checks that the tenant is open under
+the writer lock in the claim transaction and never moves the tenant state,
+so a closed or closing tenant is never reopened. The lease decides a race
+between replicas: the losers write and start nothing, and keep serving as
+replicas that name the new holder.
+
+On a win, the replica keeps serving while the owner is built. Its request
+handle shares the process's claim slot, so from the claim on its writes
+compare the owner. Then the orchestrator stops the replica's listeners
+(clients reconnect), stops the replica, starts the owner's listeners and
+watches the owner's fence. A failure before any claim leaves the replica
+serving and retries with backoff (up to 30 s). A failed open after a claim
+gives the lease back, and the claim's fence stops the replica too.
+
+A clean owner stop moves the tenant to `Closed` before it releases the lease.
+The watcher reads the tenant state before the holder, so a released lease on
+a closed tenant is never reported free: a closed tenant stops its replicas,
+and the process exits 1 for its supervisor to restart it. Replicas therefore
+cover an owner crash or a lost lease, not a graceful owner restart.
+
+**Two-process proof.** `intentd-orchestrator/tests/replica_two_process_e2e.rs`
+runs replica mode with real orchestrator binaries on one Postgres tenant, in
+the `store-postgres` CI job (about 25 s). `orch-a` claims the tenant and
+`orch-b` serves it as a replica. The test checks, in order:
+
+1. A client of B runs one call of every request-safe family, and each result
+   is read back through A.
+2. A and B write one note 20 times each at once (content and metadata). No
+   client sees an error, every line is kept, and every write gets its own
+   `rev`.
+3. Each process's clients see only that process's events, and every event
+   reaches the shared log in the order its process emitted it.
+4. B refuses owner-only methods with `owner-required` naming `orch-a`. A
+   refused call writes no row and opens no store write.
+5. B holds no lease row, starts no owner work, reaches no owner-only store
+   work or process-local gate, and its live tasks settle after a burst of
+   calls.
+6. A is killed. B claims the tenant and serves it as its owner on the same
+   socket, and a third replica, `orch-c`, names B.
+7. A process with the replica switch off still waits for the held lease.
+8. A clean stop of the owner closes the tenant, and the replica exits.
+
+The test writes a JSON report (steps, timings, counts) to
+`$INTENTD_REPLICA_E2E_REPORT`.
+
+**What is left before production replicas:**
+
+1. **A router** that sends a client to a replica, and forwarding of
+   `owner-required` calls to the lease holder.
+2. **A networked event fabric** (NATS, a second `EventFabric`), so a
+   replica's clients see other processes' events, and with it event appends
+   inside the domain write.
+3. **A graceful owner hand-off** that releases the lease without closing the
+   tenant, so replicas cover an owner restart.
+4. **Replica-safe sources for owner-local reads:** 55 read-only methods read
+   owner-local live state (`READ_ONLY_OWNER_LOCAL_READS`; for example
+   `workspace.get`, `agent.list`, `settings.get`), and 14 hand work to the
+   owner (`READ_ONLY_HANDOFFS`). Clients do not read
+   `agent:queue:updated.data.queueVersion` yet.
+5. **Owner-only families to move:** settings writes (mutation in a spawned
    task, per-process revision counter), member removal (in-process queue
-   purge and connection close), the archive-script lease (`archive_script_gates`)
-   and `browser_tab_displayed`.
-6. **Retries.** Unversioned note and task metadata writes can get
-   `Error::Conflict` across processes and are not retried
-   (`NoteWriteLanes::lock`).
+   purge and connection close), app sessions, the archive-script lease
+   (`archive_script_gates`) and `browser_tab_displayed`.
+6. **Background work as jobs** with their own leases, so the tenant lease
+   shrinks to a tenant state.
 
 ### Gate conversion table
 
