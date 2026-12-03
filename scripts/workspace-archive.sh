@@ -115,6 +115,7 @@ clean_repo() {
 # empty the resolved destination when its path ends in this checkout's own
 # <workspace>/<repo>/<path> and is in no git checkout, keeping the directory so
 # the link still works after unarchive. Any other destination may be shared.
+# Mirrors this misses (failed runs, older deletes): make sweep-build-disk.
 clean_mirrored() {
   local link=$1 rel dest
   rel=${link#"$ROOT_DIR"/}
