@@ -96,7 +96,8 @@ the existing GitHub behavior.
 > updatedAt, mergeable, mergeableState, mergeBlockedReason, checks: { total, passed,
 > failed, pending, skipped, failedNames, skippedNames }, reviews: { decision, approvals, changesRequested },
 > comments: { conversationCount, reviewCommentCount, unresolvedThreadCount?,
-> totalCount }, requirements: MergeRequirements, localAhead?, localDiverged?, pausedUntil? }`. **`requirements`** *(additive in v6.1,
+> totalCount }, requirements: MergeRequirements, localAhead?, localDiverged?, overlappingPrs?,
+> pausedUntil? }`. **`requirements`** *(additive in v6.1,
 > [intentd#989](https://github.com/intent-hq/intentd/pull/989))* is the full
 > merge-requirements checklist (§5.42 — "what is still needed to merge this PR"), the
 > SAME canonical object `ws.pr.monitor` returns (its `requirements` result field) and
@@ -124,7 +125,24 @@ the existing GitHub behavior.
 > forced). Local refs and objects only — no fetch; both keys are omitted (never `null` or
 > `0`) when the branch equals or trails the head, its remote-tracking ref (upstream, else
 > `origin/<branch>`) already contains the local tip, it is not checked out locally, or the
-> head commit is not in the local object store. `mergeBlockedReason` is a human-readable
+> head commit is not in the local object store.
+> **`overlappingPrs`** *(additive, presence-detected; docs lead the intentd change)* lists the
+> other open PRs into the same base branch that change a file this PR changes, so an agent can
+> rebase onto them, coordinate, or wait before enqueueing (cloudlands-fe#5331 was ejected from the
+> merge queue behind #5332, which edited the same files): `{ prs: [{ number, title, url,
+> sharedFileCount, files }], total, complete }`. Forge data only, from one listing per repository
+> (GitHub: the 100 most recently updated open PRs with the first 100 files of each, one GraphQL
+> quota point) that every snapshot and monitor poll of a PR in that repository reuses for five
+> minutes (a failed read is reused for one minute, so an outage costs one retry per minute). Overlap is exact path equality, so a rename on one side is not detected. `prs` holds at
+> most 10 entries, most shared files first, then the lowest number; `files` lists at most 10 shared
+> paths, sorted, with `sharedFileCount` the full count; `title` is cut to 200 characters; `total`
+> counts every overlapping PR found. `complete: false` means a listing page or a file list was cut
+> (more than 100 open PRs, or more than 100 changed files on this PR or on a compared PR), so an
+> overlap may be missing. The key is present (`prs: []` when nothing overlaps) only while the PR is
+> open (draft included) and the listing was read and includes this PR; it is omitted (never `null`)
+> when the host has no listing (GitLab), the listing read failed for any reason (quota exhaustion
+> included: this informational read never fails the snapshot), or this PR is past the listing's
+> page. `mergeBlockedReason` is a human-readable
 > reason and is non-`null` exactly when the PR is open (draft included) and cannot be
 > merged. `checks` tallies the runs on the PR head (SHA, else source branch); a
 > provider without the `checkRuns` capability — or a PR whose head cannot be
@@ -388,6 +406,12 @@ The monitor loop's diff compares `latestReviews` only when **both** the emit bas
 `mergeStateStatus` is the host's raw merge-state status (GitHub GraphQL `mergeStateStatus`) — the residual signal for rules with no finer detail (merge queue, signed commits, hooks);
 `isInMergeQueue` is additive and presence-detected per the protocol's additive-field convention: `true` exactly when the host reports the PR queued in its merge queue (GitHub GraphQL `isInMergeQueue`), and the key is omitted (never null) when not queued or unknown;
 `mergeQueue` *(additive, presence-detected under the same convention; docs-first)* is the PR's place in the queue as the `MergeQueueEntry` of §5.27 (`{ position, queueSize?, state?, enqueuedAt?, estimatedTimeToMerge?, failedCheck? }`), present only alongside `isInMergeQueue: true` when the host reported the entry (GitHub GraphQL `PullRequest.mergeQueueEntry`), rides the same per-poll read at no extra forge cost (a cached cheap poll refreshes it with `isInMergeQueue`), and is **informational** except for one state: a position, queue-size, estimate or ordinary state change never yields a change line, a pending change or a wake, and the wake's rendered checklist does not print it — agents read it on request from `ws.pr.snapshot` / `ws.pr.monitors`.
+Overlapping open PRs *(additive; docs lead the intentd change)* — the snapshot's `overlappingPrs` (§5.7) — feed the monitor too.
+Each poll of an open PR reads the repository's shared open-PR listing (at most once per repository per sweep, bounded to 15 seconds; no extra forge call within its reuse window; skipped while the rate-limit pause is closed) and keeps the numbers and shared-file counts of every overlapping PR as internal baseline evidence, never in the `lastSnapshot` summary.
+A known overlap the read cannot rule out — a PR past a cut listing page, a PR listed with a cut file list, or any listed PR while this PR's own file list is cut — stays in that set, so an overlap that drops off the page and returns is not reported again; a PR absent from a complete listing is closed and always leaves it.
+A PR that newly overlaps against a known set yields one change line, most shared files first: `new overlapping open PR #<n> also edits <k> file(s) this PR edits — rebase onto it, coordinate, or wait before enqueueing`; past three new PRs the rest fold into `+<m> more new overlapping open PRs`.
+An overlap that ends, a changed shared-file count, an unreadable listing (the last known set is kept) and the first known set (at registration, after an upgrade, or after the listing was unavailable) are silent.
+While any PR overlaps, the wake's rendered checklist adds `overlapping open PRs: #<n> (<k> file(s)), …` (at most three, then `+<m> more`).
 The exception is `state` becoming `unmergeable` (the PR will not merge on its own; its branch is locked while queued).
 GitHub raises it for two causes.
 When `failedCheck` is set the entry's merge-group CI failed: the change line says so instead of a conflict, names the failed check, its conclusion and URL, and tells the agent to diagnose that job, then enqueue the same commit again for an infrastructure failure or fix the branch and enqueue again (removing it with GraphQL `dequeuePullRequest` to push sooner; the queue ejects it once its required checks finish), and the checklist's merge-queue row names the same check.
