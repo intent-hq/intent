@@ -674,7 +674,10 @@ related Vitest tests, component tests that reach the changed file through their 
 dynamic imports at any depth (more than `CT_RELATED_CAP` such specs, or a change to a helper
 the `src/test/ct-test.ts` harness imports, select the full component suite instead), and
 only the renderer/main/preload TypeScript boundaries that changed. Ambiguous or high-risk files
-select a conservative suite instead of silently skipping coverage. Any code change (or a
+select a conservative suite instead of silently skipping coverage. A `src/` source change
+(or a main/preload tsconfig change) also runs type-aware ESLint over every main and preload
+file: a changed import can fail an unchanged caller under `no-floating-promises`
+(cloudlands-fe#5306). Any code change (or a
 `knip.jsonc` / `package.json` / `tsconfig*.json` change) also runs knip repo-wide (~3 s,
 also chained into `pnpm run lint`): dead-code detection is a whole-program check, so it
 cannot be scoped to changed files — dropping an import in one file can make an export in
