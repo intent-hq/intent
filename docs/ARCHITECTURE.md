@@ -1980,8 +1980,11 @@ serving and retries with backoff (up to 30 s). A failed open after a claim
 gives the lease back, and the claim's fence stops the replica too.
 
 A clean owner stop moves the tenant to `Closed` before it releases the lease.
-The watcher reads the tenant state before the holder, so a released lease on
-a closed tenant is never reported free: a closed tenant stops its replicas,
+The watcher reads the lease holder first and the tenant state second, then
+publishes the state before the holder. A holder read that finds the lease
+released therefore pairs with a state read taken after the release, which
+already shows `Closed`, so a released lease on a closed tenant is never
+reported free: a closed tenant stops its replicas,
 and the process exits 1 for its supervisor to restart it. Replicas therefore
 cover an owner crash or a lost lease, not a graceful owner restart.
 
