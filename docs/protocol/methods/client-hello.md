@@ -510,6 +510,13 @@ agent-origin message: `messageMetadata.type` `"lineage_message"` or `"chief_mess
 integer `1`. Without it, clients present a `"lineage_message"` as a plain agent message
 and never as from another workspace.
 
+*(Additive.)* A `"lineage_message"` the daemon composes also carries
+`messageMetadata.senderVerified: true`, which the daemon drops from every other send like
+`fromWorkspaceId`. A connection capability cannot vouch for messages stored before the
+daemon reserved these fields, so clients show a cross-workspace sender only for a
+`"lineage_message"` with `senderVerified` exactly `true`, and present any other one,
+including every one stored by an older daemon, as a plain agent message.
+
 #### Repository creation capability
 
 *(Additive.)* `server.capabilities.repoCreate: 1` announces
