@@ -75,9 +75,9 @@ load_config() {
   RUNNER_NETWORK=gh-runners
   RUNNER_BRIDGE=gh-runners0
   RUNNER_POOLS=heavy
-  HEAVY_SLOTS=3
+  HEAVY_SLOTS=2
   HEAVY_LABELS=self-hosted,linux,x64,intent-cache,intent-cache-bigmem
-  HEAVY_CPUSETS="0-3,12-15 4-7,16-19 8-11,20-23"
+  HEAVY_CPUSETS="0-3,12-15 4-7,16-19"
   HEAVY_MEMORY=36g
   HEAVY_PIDS=16384
   HEAVY_SHM=1g
@@ -120,6 +120,7 @@ plan_pool() {
   [[ "$labels" =~ ^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$ ]] || die "pool $pool: LABELS must be a comma-separated list"
   [[ ",$labels" != *,intent-host-* ]] || die "pool $pool: LABELS must not include a host label (the supervisor adds intent-host-<RUNNER_NAME_PREFIX>)"
   [[ "$memory" =~ ^[1-9][0-9]{0,8}[kmg]$ ]] || die "pool $pool: MEMORY must look like 40g (at most 9 digits)"
+  # shellcheck disable=SC2310 # memory_kib is arithmetic on the MEMORY checked above
   if [[ ",$labels," == *,intent-cache-bigmem,* ]] && [ "$(memory_kib "$memory")" -lt "$bigmem_min_kib" ]; then
     die "pool $pool: intent-cache-bigmem needs MEMORY of at least 30g (16-core jobs routed there are OOM-killed below it); drop the label from LABELS"
   fi
@@ -203,6 +204,7 @@ memory_check() {
 # does) before enabling slots on new hardware.
 host_check() {
   local slot pool n sets cpus c sib planned
+  # shellcheck disable=SC2310 # plan fails only through die, which exits
   planned="$(plan)" || exit 1
   for slot in $planned; do
     pool="${slot%-*}"; n="${slot##*-}"
@@ -210,6 +212,7 @@ host_check() {
     cpus=" $(cpuset_cpus "${sets[n - 1]}" | tr '\n' ' ')"
     for c in $cpus; do
       [ -r "$cpu_sysfs/cpu$c/topology/thread_siblings_list" ] || die "slot $slot: CPU $c does not exist on this host"
+      # shellcheck disable=SC2310 # cpuset_count is arithmetic on the CPUSETS plan checked
       [ "$(cpuset_count "${sets[n - 1]}")" -gt 1 ] || continue
       for sib in $(cpuset_cpus "$(cat "$cpu_sysfs/cpu$c/topology/thread_siblings_list")"); do
         [[ "$cpus " == *" $sib "* ]] || die "slot $slot: CPU $c shares a core with CPU $sib, which is outside the slot (check thread_siblings_list)"

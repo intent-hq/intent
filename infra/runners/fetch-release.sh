@@ -9,6 +9,7 @@ set -eu
 repo=$1 tag=$2 asset=$3 out=$4
 get() { curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 "$@"; }
 
+# shellcheck disable=SC2310 # get is one curl command
 if get -o "$out" "https://github.com/$repo/releases/download/$tag/$asset"; then exit 0; fi
 echo "fetch-release: $repo $tag $asset failed; trying the API asset URL" >&2
 id=$(get "https://api.github.com/repos/$repo/releases/tags/$tag" \

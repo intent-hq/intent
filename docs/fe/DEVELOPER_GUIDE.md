@@ -75,8 +75,9 @@ own user specialists folder (`$DEV_DATA_DIR/specialists`, recorded as
 `userSpecialistsDir`), so specialist Settings edits and resets never touch
 `~/.intent/specialists`. A daemon binary without `INTENTD_USER_SPECIALISTS_DIR` support
 gets a startup warning and a `null` `userSpecialistsDir` instead. The first tunneled
-hydration of a fresh, pre-warmed app takes roughly one to three minutes depending on host
-load. Follow the root health wait and keep waiting if the splash remains.
+hydration of a fresh app takes one to three minutes on a slow link (see the cold-load budget
+under Remote Sandbox Internals). Follow the root health wait and keep waiting if the splash
+remains.
 
 To test chat or agent UI without signing in to a real provider, start the stack with
 `MOCK_AGENT=1 make dev-sandbox-stack`. The daemon then runs the scripted e2e agent
@@ -132,6 +133,23 @@ and prints the `?note=spec` URL to open. The folder lives under
 `~/.cache/intent-sandbox-seed/` because a plain folder must be outside any git
 repository. `SEED_JSON=1` prints `{workspaceId, noteId, linkedNoteId, url}`. The target
 seeds only the stack daemon; app mode uses your installed daemon, which it never writes.
+
+To check browser tabs that another computer hosts ("mirror" tabs), add `MIRROR=1` (a
+user tab) or `MIRROR=agent` (a tab owned by agent `sandbox-mirror-agent`). The script says
+`client.hello` as `cli-other-mac` ("Other Mac"), clears that host's earlier tabs with an
+empty `browser.syncTabs`, and reports the tab with `browser.upsertTab`, so each run
+replaces the previous mirror tab. By default the fake computer then disconnects: the tab
+shows an offline host, and × sends `browser.closeTab { force: true }`. With
+`MIRROR_HOLD=1` it stays online (run it as a workspace service) and serves routed
+`closeTab` and `navigate` requests like a real host, printing each one; stop it to take
+the host offline. `SEED_JSON=1` adds `mirror: {tabId, hostClientId, ownerAgentId?}`.
+
+Both modes change where agent browser calls go. While held, "Other Mac" advertises
+`browserExec` and the web renderer does not, so every agent `ws.browser.exec` on the stack
+daemon goes to the mirror host and fails with "cannot run <action>". With `MIRROR=agent`,
+agent browser calls in the seed workspace go to the claimed tab's host, so while that host
+is offline they fail with `browser client "Other Mac" (cli-other-mac) … is not connected`
+until the tab is closed.
 
 If a note or Browser panel shows "Content type not yet implemented", the page loaded two
 copies of the tab registry: something rewrote the generated Paraglide files after Vite
@@ -250,6 +268,21 @@ module graph: the root layout, app page, and named-preview page. This endpoint i
 only by the dev-server plugin, not production builds. The sandbox prints its single ready
 line and writes state only after this gate succeeds; older frontend branches fall back to
 socket and HTTP readiness probes.
+
+A healthy server does not mean a fast first paint. The embedded browser reaches the web dev
+server through the client tunnel, where every unbundled module costs a round trip and only
+six requests run at once. The web dev server therefore pre-bundles `monaco-editor`, moves
+each module's inline source map behind `/__intent_dev_sourcemap` (DevTools fetches it only
+while open), and gzips whole text responses
+(`packages/cloudlands-fe/scripts/vite-plugin-dev-transfer.mjs`). A cold load is still about
+3,300 requests. From `packages/cloudlands-fe`, `pnpm sandbox:load --url http://127.0.0.1:<DEV_PORT>/`
+replays a cold load in headless Chromium over an emulated 200 ms, 20 Mbit/s link with the
+cache off. It fails when the app has not left the splash within 180 s, or on any 5xx or
+page error, and writes `.demo-artifacts/sandbox/load.json` (`--latency`, `--mbps`,
+`--budget`, `--out`). A `performance.getEntriesByType('resource')` count that stops at 250
+is the browser's default buffer size, not a stalled load. A hidden agent tab paints no
+frames, so CSS transitions do not run there; the splash is removed by a timer after its
+fade starts, so `#splash` disappearing is a reliable mount signal.
 
 `STATUS_JSON=1 make status` consumes these files and health responses into
 `{setup, host, ports, sandboxes, repos, docs}`. `setup` is `{running, markers}`: `running`
@@ -657,7 +690,10 @@ related Vitest tests, component tests that reach the changed file through their 
 dynamic imports at any depth (more than `CT_RELATED_CAP` such specs, or a change to a helper
 the `src/test/ct-test.ts` harness imports, select the full component suite instead), and
 only the renderer/main/preload TypeScript boundaries that changed. Ambiguous or high-risk files
-select a conservative suite instead of silently skipping coverage. Any code change (or a
+select a conservative suite instead of silently skipping coverage. A `src/` source change
+(or a main/preload tsconfig change) also runs type-aware ESLint over every main and preload
+file: a changed import can fail an unchanged caller under `no-floating-promises`
+(cloudlands-fe#5306). Any code change (or a
 `knip.jsonc` / `package.json` / `tsconfig*.json` change) also runs knip repo-wide (~3 s,
 also chained into `pnpm run lint`): dead-code detection is a whole-program check, so it
 cannot be scoped to changed files — dropping an import in one file can make an export in

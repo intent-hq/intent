@@ -19,7 +19,7 @@ The largest namespace. Every `agent.*` method is served daemon-primary by `inten
 | agent.delegate | workspaceId (req) + delegate opts (taskNoteId?, noteId?, taskText?, agentInstructions?, specialist?, model?, provider?, reasoningEffort?, behaviorPrompt?, waitMode?, skipAutoCommit?, isolation?, force?: bool, placement?, tasks?: [taskNoteId \| { taskNoteId, specialist?, model?, provider?, reasoningEffort?, placement? }]) | `{ ok: true, agentId, name, provider?, effectiveIsolation? }` (single-task form; see the batch form below) — details below the table. |
 | agent.sendToTask | taskNoteId (req), message (req), priority?, messageMetadata? | service result — `priority: "interrupt"` preempts the assignee's in-flight turn keep-alive (the agent process is never killed) and delivers immediately instead of the plain persist. **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.sendToTask` binding resolves an omitted (or `null`) `priority` to `"interrupt"` before calling this RPC — the explicit `priority: "queue"` opt-out restores queue-if-busy delivery by mapping to `"normal"`, and every other explicit value passes through unchanged; the wire default for an omitted `priority` on this RPC itself is unchanged (plain persist / queue-if-busy). `messageMetadata` is the same opaque per-message payload as `agent.sendMessage`, persisted on the assignee's user message row; it is threaded through both the runtime turn path and the store-only fallback (read-only wiring with no agent manager), so attribution is consistent across deployments. **Pending questions (v9.5, [intentd#1710](https://github.com/intent-hq/intentd/pull/1710)):** the assignee's pending structured-question marker (§5.5 "Pending questions") does not gate this delivery — the message delivers (or queues on the ordinary busy path) on the runtime and store-only paths alike, and the marker survives it; the v2.8 `heldForQuestions: true` park result is retired |
 | agent.sendMessage | agentId (req), content (req), workspaceId (req), messageId?, imageBlocks?, fileBlocks?, priority?, noteIds?, stdinContext?, contextReferences?, messageMetadata?, model?, assistantMessageId?, assistantAppMessageId?, userAppMessageId?, interpretCommands? *(conversation goal)* | { success, queued, messageId? \| queuedMessage?, turnId? } — details below the table. With `interpretCommands: true`, a `/goal` command answers `{ success: true, queued: false, command }` instead; see [Conversation goal](#conversation-goal). |
-| agent.sendQueuedMessageNow | agentId (req), messageId (req), workspaceId (req) | { success: true, queued: false, messageId, turnId } on the atomic send — details below the table. |
+| agent.sendQueuedMessageNow | agentId (req), messageId (req), workspaceId (req), mode? *(`"interrupt"` \| `"steer"`, agent steer)* | { success: true, queued: false, messageId, turnId } on the atomic send — details below the table. |
 | agent.sendQueuedMessagesNow | agentId (req), workspaceId (req), messageIds (req, nonempty array of distinct nonempty strings) | `{ success: true, queued, messageIds, turnId?, quarantined? }`. Explicitly sends exactly the selected ready entries as one batch in existing queue order, with at most one keep-alive preemption. Validates the whole selection under the queue lock before dequeue or preemption: missing/stale/foreign IDs, duplicates, editing entries, unexpired holds, imported unbound human instructions and script-monitor wake entries (`messageMetadata.type: "script_monitor_wake"` with `monitorId` and without `remoteAgentId`; a [machine-run wake](./scripts.md#wakes-of-machine-run-monitors) is an ordinary entry) return `-32602` without sending any selected entry. Script-monitor wakes retain their individual monitor admission and lifecycle fence. Guest collaborators may select only entries visible in their `agent.getQueue`; original authorship, attachments and per-entry transcript rows are preserved. Unselected and later-arriving entries remain queued. `queued: false` carries the head entry’s `turnId`; all row echoes share it and precede the single shrunk `agent:queue:updated`, with one `agent:queue:processing` event. `queued: true` omits `turnId`: a startup/slot race restores the complete batch at the queue front; a partial transcript persistence failure parks the agent in Error and restores the batch in order, retaining entry IDs and skipping already-persisted rows on retry. Quarantine returns `queued: true, quarantined: true` without popping or preempting. `messageIds` always lists the selected IDs in queue order. A repeated request after delivery returns `-32602`; clients must refresh the queue rather than retry blindly. Requires the runtime agent manager; store-only configurations return unsupported without changing the queue. |
 | agent.dismissQuestions *(v2.8; model notice added within v4.3, intentd#892)* | agentId (req), messageId (req), workspaceId (req) | { success: true, dismissedQuestionsMessageId } — details below the table. |
 | agent.resolveProposal *(v8.7, [intentd#1581](https://github.com/intent-hq/intentd/pull/1581))* | agentId (req), proposalId (req), outcome (req: `"applied"` \| `"dismissed"`), detail?, workspaceId (req) | { success: true, proposalId, outcome } — details below the table. |
@@ -391,7 +391,8 @@ No method, event or error number is added; the method catalog is unchanged.
   The auto-queue-on-failure fallback below applies only to store-append failures on an EXISTING agent (e.g. a duplicate client-supplied `messageId`); an agent deleted mid-send (between the validation and the append) is also rejected with the same `-32602` instead of auto-queueing.
   `priority: "interrupt"` preempts an in-flight turn instead of queueing: the current turn is cancelled keep-alive (`session/cancel` + one terminal `agent:stream:end`; the agent process is never killed) and the message streams immediately as a fresh turn on the same session (`queued: false`); the pending queue is preserved and drains afterwards.
   On an idle agent, interrupt priority falls through to the normal send path.
-- **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.send` / `ws.agent.sendToTask` bindings resolve an omitted (or `null`) `priority` to `"interrupt"` at the binding layer — A2A sends interrupt by default — with the explicit `priority: "queue"` opt-out mapping to `"normal"` (queue-if-busy) and every other explicit value passing through unchanged.
+  `priority: "steer"` (`agentSteer: 1`) adds the message to the running turn without cancelling it; see [Steering a running turn](#steering-a-running-turn).
+- **MCP binding default (behavior only, within v7.0 — [intentd#1292](https://github.com/intent-hq/intentd/pull/1292)):** the agent-facing `ws.agent.send` / `ws.agent.sendToTask` bindings resolve an omitted (or `null`) `priority` to `"interrupt"` at the binding layer — A2A sends interrupt by default (with `agentSteer: 1`, a busy steerable target is steered instead; see [Steering a running turn](#steering-a-running-turn)) — with the explicit `priority: "queue"` opt-out mapping to `"normal"` (queue-if-busy) and every other explicit value passing through unchanged.
   Binding-local by design: the wire default for an omitted `priority` on this RPC (the FE front door, internal wakes, automated deliveries) remains queue-if-busy.
 - **Zero-output interrupt → combined delivery ([monorepo#1014](https://github.com/intent-hq/monorepo/issues/1014)):** when the preempted turn produced no assistant output (the provider drops the cancelled prompt), the preempted user message's text and attachments are delivered AHEAD of the interrupt message inside the SAME `session/prompt`, so both messages are honored in original order — the original is NOT re-queued, the queue stays untouched, and both already-persisted user rows stay intact (the combined prompt is wire-only, never re-persisted).
   If the turn has already progressed (any assistant/tool/system row after the last user row — excluding the still-empty interrupted marker row the preemption itself just persisted, §7.2 always-persist semantics within v4.5), only the interrupt message is delivered.
@@ -1409,6 +1410,85 @@ agent's live work for both direct user retirement and MCP self-retirement:
   re-arms with `ws.agent.watch`). Restore is likewise silent for the workspace `unread`
   state — no stored-flag write, no `workspace:attention-changed`; reads re-derive (see
   the `agent.restore` row above).
+
+#### Steering a running turn
+
+A user or agent can add a message to a running turn without cancelling it. The agent
+reads the message while it works and the turn continues. Exact integer
+`client.hello.server.capabilities.agentSteer: 1` (also on `system.capabilities`)
+advertises the whole contract below. Older daemons omit it, and treat
+`priority: "steer"` as an ordinary queue-if-busy send.
+
+**Per-agent support.** `AgentLite.steerable` (and the `agent.getSession` session form)
+is `true` when the agent's live provider session can take a steer, `false` when it
+cannot, and omitted by older daemons. The daemon sets it at each provider handshake:
+
+| Provider | Rule | Wire to the adapter |
+|---|---|---|
+| Any ACP adapter | `initialize` result `_meta.steering.supported === true` (Claude Code and Codex adapters) | `_session/steering { sessionId, prompt, _meta: { steering: { idleBehavior: "promptRequired" } } }` |
+| Google Antigravity (`agy acp`) | Provider rule; agy does not advertise it | A second `session/prompt` while the first runs |
+| Every other provider | — | `steerable: false` |
+
+The value is `false` before the first handshake and after the provider process stops.
+A change emits `agent:updated { agentId, steerable }`. Clients show a Steer action only
+while the agent is busy and `steerable` is `true`.
+
+**`priority: "steer"`** on `agent.sendMessage` and `agent.sendToTask`:
+
+1. The agent has a running, cancellable turn and is steerable: the daemon persists the
+   user row, emits its `agent:message`, and sends the steer. The running turn continues.
+   The result is `{ success: true, queued: false, messageId, turnId }`, where `turnId`
+   is the running turn's id. No new turn starts and no `agent:stream:end` is emitted
+   for the steer.
+2. The agent is idle: ordinary send. A new turn starts.
+3. The turn is still starting (busy slot claimed, no cancellable turn yet), or the
+   adapter answers `{ outcome: "promptRequired" }` because the turn ended first: the
+   message queues as an ordinary entry (`queued: true`) and drains as a new turn.
+4. The agent is busy and not steerable: `-32602` with
+   `error.data = { code: "steer-unsupported", agentId }`. No row, no queue entry, no
+   state change.
+
+The persisted user row carries `messageMetadata.delivery: "steer"` (merged into any
+caller `messageMetadata`). Clients may mark the row as a steer.
+
+**`agent.sendQueuedMessageNow { mode?: "interrupt" | "steer" }`.** Default
+`"interrupt"` (unchanged). With `"steer"`, the dequeued entry is delivered under the
+`priority: "steer"` rules above. A busy, non-steerable agent answers
+`steer-unsupported` and the entry stays in the queue.
+
+**One Intent turn.** A steered turn stays one turn for clients, whatever the adapter
+does:
+
+- Antigravity: the first `session/prompt` resolves `end_turn` as soon as the second
+  arrives. The daemon does not end the turn at that result; the turn ends when the
+  second prompt resolves.
+- Claude Code: the adapter can resolve the prompt while work continues (Claude moves
+  the running command to the background, and the rest of the work arrives after a
+  background-task notification). The daemon keeps the agent busy while a Claude
+  background task is live; output after the prompt result joins an implicit turn that
+  does not settle until no background task is live and no `session/update` arrived
+  for the settle window.
+
+**Steered row order.** The steered user row stays where it was sent. Before the
+daemon sends the steer to the adapter, the running turn persists its assistant output
+so far as its own row (with `agent:message`) and continues in a new assistant row
+under the same turn. The steered user row is persisted after that, so
+`agent.getConversation` and the `chat.subscribe` snapshot serve: the output before the
+steer, the steered row, then the output after it. On `chat.subscribe`, the delta that
+adds the steered row also completes the closed row (`streamingComplete`, `messageSeq`);
+the turn is still running, so clients keep showing it as busy. The next block delta
+belongs to the new row. A tool call that is still running at the
+steer moves to the new row, with the blocks after it. The turn stays whole (one
+assistant row, the steered row before it) when one of those blocks already had its
+large payload stored, when an interrupt is flushing the turn, or for output that
+arrives in a Claude implicit turn. Older daemons keep one assistant row per turn, with
+the steered row before it.
+
+**Agent bindings.** `ws.agent.send` and `ws.agent.sendToTask` resolve an omitted (or
+`null`) `priority` to `"steer"` when the target is busy and steerable, else to
+`"interrupt"` (unchanged). Explicit `"interrupt"`, `"queue"` and `"steer"` pass
+through (`"queue"` maps to `"normal"` as before). The wire default for an omitted
+`priority` on the RPCs stays queue-if-busy.
 
 #### Conversation goal
 
@@ -2557,16 +2637,40 @@ are persisted.
 - **`prs` — tracked open PRs grouped by state** — `prs?: { draft?, blocked?, mergeable?,
   unknown? }`, each group a list of `"<owner>/<name>#<number>"` labels (the same base label
   shape as `prMonitors` above, though `prs` labels never carry the pending-changes
-  suffix). Sourced from **known git roots only** — persisted columns, no forge
-  calls, no per-PR statements (RPC cost contract): the workspace row's discovered
-  `pullRequests` under its `repositoryOwner`/`repositoryName`, plus each registered git
-  root's `pullRequests` under its `repoOwner`/`repoName` (a root without repo identity is
-  skipped — no label can be formed). Merged/closed PRs are excluded entirely; each open PR
-  lands in exactly one group by precedence `draft` > `blocked` > `mergeable` > `unknown`
-  (draft when `isDraft` or status `Draft`; blocked on a `blocked`/`dirty`/`behind`
-  `mergeableState` or `mergeable: false`; mergeable on a `clean`/`unstable`/`has_hooks`
-  `mergeableState` or `mergeable: true`; otherwise unknown). PRs are deduped by
-  `(owner, name, number)` with the workspace pool taking priority over a git-root duplicate.
+  suffix), optionally followed by a parenthesized hint list (below). Sourced from **known
+  git roots and active PR monitors only** — persisted state, no forge calls, no per-PR
+  statements (RPC cost contract): the workspace row's discovered `pullRequests` under its
+  `repositoryOwner`/`repositoryName`, each registered git root's `pullRequests` under its
+  `repoOwner`/`repoName` (a root without repo identity is skipped — no label can be
+  formed), and the last checklist of each ACTIVE PR monitor in the workspace (§5.42, one
+  indexed read), so a PR only a monitor tracks is listed too. Merged/closed PRs are
+  excluded entirely; each open PR lands in exactly one group by precedence `draft` >
+  `blocked` > `mergeable` > `unknown`. A PR under an active monitor is grouped from that
+  checklist, its freshest read (draft when draft; blocked on conflicts, a required branch
+  update (a remembered verdict only while GitHub recomputes), failing or pending required checks, a changes-requested or missing required
+  review, unresolved threads that must be resolved, a `BLOCKED`/`BEHIND`/`DIRTY` merge
+  state or `mergeable: false`; otherwise mergeable on `mergeable: true`, else unknown —
+  facts GitHub resets while it recomputes keep their last known value). Any other PR is
+  grouped from its persisted fields (draft when `isDraft` or status `Draft`; blocked on a
+  `blocked`/`dirty`/`behind` `mergeableState` or `mergeable: false`; mergeable on a
+  `clean`/`unstable`/`has_hooks` `mergeableState` or `mergeable: true`; otherwise unknown).
+  PRs are deduped by `(owner, name, number)` with the workspace pool first, then git roots,
+  then monitor-only PRs.
+  **Label hints** *(additive; docs lead the intentd change)* — a label may end in
+  `" (<hint>, <hint>…)"`, e.g. `"o/r#12 (conflicts, 2 unpushed)"`, and is bare when no hint
+  applies. A `blocked` label names why, in this order: `conflicts`, `behind`,
+  `checks failing`, `checks pending`, `changes requested`, `review required`,
+  `unresolved threads` (from the monitor checklist; without one only a `dirty` → `conflicts`
+  or `behind` → `behind` `mergeableState` names a reason, and a bare `blocked` label means
+  the reason is unknown). Any label then adds `"<n> unpushed"` when a local checkout of the
+  PR's repository (the workspace worktree, a registered git root, or an initialized
+  submodule of either, matched by its own `origin` remote) has the PR head branch
+  with `n` commits the PR head SHA lacks, plus `"diverged"` when the PR head also has
+  commits that branch lacks (a local rebase). No hint shows once the branch's
+  remote-tracking ref (upstream, else `origin/<branch>`) contains the local tip, so a just-pushed
+  branch does not read as unpushed before the next forge read. The branch comes from the persisted
+  `headRef` or the monitor checklist; local refs only, no fetch, and an unreadable checkout,
+  a missing branch or a head commit not in the local object store gives no hint.
   Empty groups are omitted, and the whole field is omitted when no open PR survives — so a
   non-empty `prs` alone makes an otherwise-trivial snapshot non-trivial and forces the
   per-turn injection line below.

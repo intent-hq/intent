@@ -27,7 +27,7 @@ import {
   runChecks,
   toCamelCase,
 } from './check-protocol-field-parity.mjs';
-import { cleanNodeEnv } from './test-env.mjs';
+import { cleanNodeEnv, makeFixtureEnv } from './test-env.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-protocol-field-parity.mjs', import.meta.url));
 
@@ -774,7 +774,7 @@ async function makeRoutingRoot(t) {
 async function runMake(root, ...args) {
   try {
     const { stdout, stderr } = await run('make', ['--no-print-directory', 'check-protocol-field-parity', ...args], {
-      cwd: root, env: { ...cleanNodeEnv(), MAKEFLAGS: '', MFLAGS: '', MAKEOVERRIDES: '' },
+      cwd: root, env: makeFixtureEnv(),
     });
     return { code: 0, stdout, stderr };
   } catch (err) {
@@ -1487,11 +1487,8 @@ test('the pin-drift comparison never excuses a non-field error', async (t) => {
 // ---- The real Makefile: PARITY_BASE and make check deferral ----
 
 async function runMakeArgs(root, args, env = {}) {
-  const base = cleanNodeEnv({ MAKEFLAGS: '', MFLAGS: '', MAKEOVERRIDES: '' });
-  delete base.CI;
-  Object.assign(base, env);
   try {
-    const { stdout, stderr } = await run('make', ['--no-print-directory', ...args], { cwd: root, env: base });
+    const { stdout, stderr } = await run('make', ['--no-print-directory', ...args], { cwd: root, env: makeFixtureEnv(env) });
     return { code: 0, stdout, stderr };
   } catch (err) {
     return { code: err.code, stdout: err.stdout, stderr: err.stderr };

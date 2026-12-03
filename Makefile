@@ -203,7 +203,7 @@ ports: ## Print this worktree's resolved development ports
 	fi
 	@printf '%s\n' "DEV_PORT=$(DEV_PORT)" "DEV_TCP_PORT=$(DEV_TCP_PORT)" "BRIDGE_PORT=$(BRIDGE_PORT)" "CDP_PORT=$(CDP_PORT)"
 
-status: ## Show host, ports, sandboxes, and submodule/PR state (STATUS_JSON=1 for JSON; DEV_STATUS_PORT_TIMEOUT=<seconds> bounds the port probe and DEV_STATUS_PROBE_TIMEOUT=<seconds> every other probe, default 10 each)
+status: ## Show host, ports, sandboxes, submodule/PR state, and overlapping open PRs (STATUS_JSON=1 for JSON; DEV_STATUS_PORT_TIMEOUT=<seconds> bounds the port probe and DEV_STATUS_PROBE_TIMEOUT=<seconds> every other probe, default 10 each)
 	@DEV_PORT="$(DEV_PORT)" DEV_TCP_PORT="$(DEV_TCP_PORT)" BRIDGE_PORT="$(BRIDGE_PORT)" CDP_PORT="$(CDP_PORT)" \
 		STATUS_JSON="$(STATUS_JSON)" scripts/dev-status.sh
 
@@ -425,8 +425,8 @@ release-status: ## Print the release train: latest tags, channel versions, fe da
 
 # Roll this checkout's infra/runners out to the self-hosted runner fleet, host
 # by host (needs root SSH to them). See docs/GITHUB_RUNNERS.md → Install or update.
-runner-rollout: ## Copy infra/runners to each runner host, install, check the image and restart idle slots, stopping at the first failure (HOSTS="intent-ci1 intent-ci2" for some; default every host)
-	@infra/runners/rollout.sh $(HOSTS)
+runner-rollout: ## Copy infra/runners to each runner host, install, check the image and restart idle slots, stopping at the first failure (HOSTS="intent-ci1 intent-ci2" for some; default every host; REPLACE_CONFIG=1 applies the committed runners.env)
+	@infra/runners/rollout.sh $(if $(filter 1,$(REPLACE_CONFIG)),--replace-config) $(HOSTS)
 
 # Build-artifact GC (cargo-sweep). Rust target/ dirs grow without bound as
 # deps and toolchains churn; `sweep` prunes artifacts older than SWEEP_DAYS
@@ -552,9 +552,9 @@ FE_BUILD_HEAP_MB ?= 16384
 .PHONY: all help doctor bootstrap-dev-host ensure-submodules ensure-intentd-submodule ensure-fe-submodule ensure-ios-submodule \
 	ensure-fe-toolchain fe-verify-changed \
 	update \
-	build build-intentd build-sidecar gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress flake-triage list-tests coverage-changed coverage-e2e coverage-all \
+	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
-	sweep sweep-all sweep-gates seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
+	sweep sweep-all sweep-gates sweep-build-disk seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
 	sandbox-status sandbox-stop sandbox-shot sandbox-seed \
 	live-rig live-rig-down live-rig-status live-rig-call live-rig-relay live-rig-smoke \
@@ -744,6 +744,12 @@ build: build-intentd ## Build the Rust workspace (packages/intentd)
 build-intentd: ensure-intentd-submodule
 	cd $(INTENTD_DIR) && bash "$(CURDIR)/scripts/with-sccache.sh" cargo build --workspace --jobs $(BUILD_JOBS)
 
+# Intent runs this (.intent/config.json cacheWarmScript) in a fresh clone of its
+# repo cache, so copy-on-write workspace checkouts start with FE deps and a
+# built intentd target/.
+warm-cache: ensure-submodules build-intentd ## Install FE deps and build intentd (the repo cache warm script)
+	@$(FE_DEPS_FRESH) || (echo "[warm-cache] $(FE_DEPS_INSTALL_MSG)" && cd "$(FE_DIR)" && corepack pnpm install --frozen-lockfile)
+
 fmt: ensure-intentd-submodule ## cargo fmt --check
 	cd "$(INTENTD_DIR)" && cargo fmt --check
 
@@ -816,7 +822,7 @@ check-macos: ensure-intentd-submodule ## cargo check + clippy for macOS (aarch64
 		echo "make check-macos: $(INTENTD_DIR)/scripts/macos-lint-cc.sh is missing; update the intentd submodule (git submodule update --init $(INTENTD_DIR))" >&2; exit 2; fi
 	@if [ "$$(uname -s)" != Darwin ]; then for tool in cc ar perl make; do command -v "$$tool" >/dev/null 2>&1 || { \
 		echo "make check-macos: $$tool not found; the stub compiler and openssl-src's build need it (run make bootstrap-dev-host)" >&2; exit 2; }; done; fi
-	cd "$(INTENTD_DIR)" && if [ "$$(uname -s)" != Darwin ]; then export CC_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" CXX_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" AR_$(subst -,_,$(MACOS_LINT_TARGET))=ar; fi; \
+	cd "$(INTENTD_DIR)" && if [ "$$(uname -s)" != Darwin ]; then export CC_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" CXX_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" AR_$(subst -,_,$(MACOS_LINT_TARGET))=ar DOCS_RS=1; fi; \
 		$(COMPACT_CARGO) cargo check --workspace --target $(MACOS_LINT_TARGET) --jobs $(BUILD_JOBS) && \
 		$(COMPACT_CARGO) cargo clippy --workspace --all-targets --target $(MACOS_LINT_TARGET) --jobs $(BUILD_JOBS) -- -D warnings
 
@@ -951,7 +957,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.11+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_update_method_goldens
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1017,7 +1023,7 @@ test-intentd: ensure-intentd-submodule | check-transfer-fixture
 # the full `make test` (skipped under DRY_RUN=1, which only prints the plan).
 # make test takes no FEATURES, so with FEATURES that fallback is instead the
 # whole workspace through `make test-select E='all()' FEATURES=...` (same
-# runner and fixtures, built with the features), not a run without them.
+# runner and fixtures, built with the features; LINTS=0, as all() has them), not a run without them.
 # The runner line names its paths as "$VAR" references that the script's eval
 # expands, so apostrophes or spaces in CURDIR/GATE_CACHE_DIR never reach a
 # nested quote; the script execs the runner from this directory, so the
@@ -1047,7 +1053,7 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 			echo "[test-changed] DRY_RUN: would fall back to the full suite with FEATURES='$(TEST_CHANGED_FEATURES_SHOWN)': make test-select E='all()'"; exit 0; \
 		fi; \
 		echo "[test-changed] falling back to the full suite with FEATURES='$(TEST_CHANGED_FEATURES_SHOWN)': make test-select E='all()'"; \
-		$(INTENTD_TREE_CHECKED_ENV) exec $(MAKE) --no-print-directory test-select E='all()' FEATURES='$(TEST_CHANGED_FEATURES)'; \
+		$(INTENTD_TREE_CHECKED_ENV) exec $(MAKE) --no-print-directory test-select E='all()' FEATURES='$(TEST_CHANGED_FEATURES)' LINTS=0; \
 	fi; \
 	if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
 		echo "[test-changed] DRY_RUN: would fall back to the full 'make test'"; exit 0; \
@@ -1158,6 +1164,27 @@ $(error PG=1 starts Postgres for the postgres-feature tests, which build only wi
 endif
 endif
 endif
+# The source lints (crates/*/tests/*_lint.rs) scan other crates' source and CI's
+# check job runs them all, but a filtered run skipped them: intentd#4018 failed
+# CI twice on lints after a passing test-select. When the intentd branch
+# changes crates/ (vs BASE, default origin/main), test-select runs every one
+# after E as a second selection (minus E's tests), the set intentd's
+# changed-tests.sh --print-lints lists (also after a build-wide change); E alone
+# still fails when it matches nothing. LINTS=0 skips them. Like PG, only a
+# make-line LINTS counts.
+ifneq ($(findstring environment,$(origin LINTS)),)
+LINTS :=
+endif
+unexport LINTS
+SOURCE_LINT_SELECTION = python3 scripts/source_lint_selection.py --label '$@' \
+	--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --base '$(subst ','\'',$(or $(BASE),origin/main))'
+ifneq ($(filter test-select,$(MAKECMDGOALS)),)
+ifneq ($(strip $(LINTS)),)
+ifneq ($(words $(LINTS))$(filter 0 1,$(LINTS)),1$(strip $(LINTS)))
+$(error make test-select needs LINTS=0 or LINTS=1, got '$(LINTS)')
+endif
+endif
+endif
 ifneq ($(filter test-select test-stress,$(MAKECMDGOALS)),)
 ifneq ($(origin E),command line)
 $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) needs E='<nextest filterset>' on the make command line, e.g. make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) E='test(/repository_selection/)')
@@ -1167,7 +1194,7 @@ $(error make $(firstword $(filter test-select test-stress,$(MAKECMDGOALS))) need
 endif
 endif
 
-test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
+test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the Rust tests matching E='<nextest filterset>' through the make test runner (fixtures, records; a crates/ change also runs every source lint, LINTS=0 skips them; FEATURES=<crate/feature> enables Cargo features; PG=1 runs them against a throwaway Postgres with skipping off; RESUME=1, NO_FAIL_FAST=1, HERMETIC as for test)
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-select] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
@@ -1175,7 +1202,17 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	}
 	@$(HERMETIC_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
-	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES)
+	@lints=; $(if $(filter 0,$(strip $(LINTS))),,lints=$$($(SOURCE_LINT_SELECTION)) || exit $$?;) \
+	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
+		$${lints:+--extra-filterset "$$lints"}
+
+# Adding a daemon method changes several reviewed snapshots; each surfaced as
+# its own failed run (intentd#3972 took four ~25-minute changed-tests rounds).
+# This reruns the method snapshot tests with INTENTD_UPDATE_GOLDENS=1 (and the
+# client.hello fixture test with UPDATE_HELLO_CAPABILITIES=1 when it drifts)
+# through test-select, then lists the files that changed.
+update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new daemon method touches (method catalog, agent RPC classes, node-mode refusals, client.hello capabilities) and list the changed files
+	@python3 scripts/update_method_goldens.py
 
 # Repeat the tests matching E COUNT times with retries off (nextest
 # --stress-count), optionally under a built-in load, to prove a flake or its fix
@@ -1395,6 +1432,11 @@ sweep-gates: ## Delete Rust gate build trees (intent-gates/<checkout-id>) idle $
 		--idle-hours "$(GATE_SWEEP_IDLE_HOURS)" $(if $(FREE_GB),--free-gb "$(FREE_GB)") \
 		$(if $(filter 1,$(DRY_RUN)),--dry-run)
 
+# Manual and opt-in: nothing runs it on a schedule (intent-hq/intent#10489).
+sweep-build-disk: ## Remove orphaned workspace mirrors from an external build disk (BUILD_ROOT=<dir> WORKTREES=<dir>; dry run unless APPLY=1; GRACE_HOURS=24)
+	@BUILD_ROOT="$(BUILD_ROOT)" WORKTREES="$(WORKTREES)" GRACE_HOURS="$(or $(GRACE_HOURS),24)" APPLY="$(APPLY)" \
+		bash scripts/sweep-build-disk.sh
+
 # Optional: inherit non-secret provider choices from the packaged seat into an
 # empty $(DEV_DATA_DIR). Existing contents always win; missing prod config is a
 # no-op. Not wired into `dev` / `dev-daemon` — run explicitly when you want it:
@@ -1501,8 +1543,8 @@ sandbox-status: ## Show live sandbox state (SANDBOX_JSON=1 for JSON)
 sandbox-stop: ## Stop sandboxes in this worktree (optionally MODE=ui|app|stack)
 	@MODE="$(MODE)" scripts/dev-sandbox.sh stop
 
-sandbox-seed: ## Seed the running stack sandbox with a workspace whose Spec has sample links (SEED_JSON=1 for JSON)
-	@SEED_JSON="$(SEED_JSON)" node scripts/sandbox-seed.mjs
+sandbox-seed: ## Seed the running stack sandbox with a workspace whose Spec has sample links (MIRROR=1|agent adds another computer's tab, MIRROR_HOLD=1 keeps it online; SEED_JSON=1 for JSON)
+	@SEED_JSON="$(SEED_JSON)" MIRROR="$(MIRROR)" MIRROR_HOLD="$(MIRROR_HOLD)" node scripts/sandbox-seed.mjs
 
 # Only command-line values count, so an exported THEME or WIDTH in the caller's
 # shell never changes a capture. Self-test: scripts/test_sandbox_shot_target.py.

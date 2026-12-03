@@ -237,6 +237,43 @@ accept profile references, with no inheritance from the base entry
 ([per-profile Fast mode](provider-profiles.md#per-profile-fast-mode)). Profile metadata and environment
 values are managed only through `providers.profiles.*`, never through `settings.*`.
 
+### Effective provider enablement
+
+The daemon owns whether a provider is turned on. One rule decides every launch
+(create, delegate, model switch, quota failover, session import, a machine's
+report and refusal) and the `host.executionContext.enabledProviderIds`
+projection:
+
+1. A registered provider that cannot be disabled (`canBeDisabled: false`) is
+   always on.
+2. With no saved `providers.enabled` map (absent or reset), every registered
+   provider is on. Headless machines, cloud sandboxes and a fresh install before
+   setup keep running every provider.
+3. With a saved map (even an empty one), an explicit entry wins: `true` is on,
+   `false` is off, also for the default provider.
+4. With a saved map, a provider without an entry is on only when it is the base
+   provider of the effective `model.defaultProvider`. Every other unset provider
+   is off.
+
+Unknown map keys never add a provider. Changing `model.defaultProvider` can turn
+an unset provider on or off, so it emits the complete
+`host:execution-context-changed` snapshot like a map change. The rule is
+separate from installation, feature/environment gates and authentication; an
+enabled provider can be unavailable.
+
+Clients never re-derive enablement from `providers.enabled`. Every surface that
+shows or offers providers (Settings toggles, model pickers, provider selectors,
+retry targets) reads `host.executionContext.enabledProviderIds` from the
+connected host, for owners as well as members. A client may show its own
+unconfirmed toggle optimistically until the next snapshot. When the projection
+is missing or malformed, members follow §5.49's conservative fallback; an owner on
+a host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off).
+When writing the map while none is saved, save every disableable provider as on
+together with the change, so the first toggle does not turn the unset ones off.
+Older daemons applied only rule 1 and "explicit `false` is off", so they ran
+unset providers that a newer daemon with a saved map turns off.
+
 **Provider Fast mode preference.**
 
 `providers.fastMode` is a non-sensitive, TOML-backed `object` setting in category
@@ -415,10 +452,11 @@ settings writes to emulate connection setup.
 - **Identity (v10.8, §5.48 "Identity model"):** `identity.provider` *(enum `github` | `gitlab`, nullable; default `null`)* — which connected forge is the **primary principal's identity**. `null` ⇒ implied: the one connected forge, or, with both connected, the current identity (else `github`; the FE prompts the user to choose). Writing a value is an **explicit re-key** of the primary principal's identity triple (`GET /user` on GitHub, `GET /api/v4/user` on GitLab) that publishes `principal:identity-changed` (§6.5); a value naming a forge that is not connected leaves the primary unlinked until it connects. Invites already pinned to the old identity are unaffected; new invites default their `pinProvider` / `pinHost` to the new one. Non-secret; `settings:changed` fires as for any key.
 - **Linear (new in intentd):** `linear.token` *(sensitive)* — the Linear API key, persisted to the daemon's file-backed secret store (`~/intent/.secrets.json`, `0600`) under account `linear.token`, the exact entry the `linear.*` namespace's secret-store-first `auto` token resolution reads (§5.28), so `settings.update` on this path is the FE "connect Linear" flow.
 - **Sentry account (new in intentd):** `accounts.sentry.token` *(sensitive)* — the Sentry API tokenused by the `sentry.*` namespace (§5.29); `accounts.sentry.organization` *(string)* — the Sentryorganization slug (non-secret companion).
-- **Voice:** `voice.provider` (enum: `elevenlabs` | `openai` | `fal`, default `elevenlabs`) — the transcription provider `voice.transcribe` uses when the call carries no per-call `provider` override (§5.41);
+- **Voice (new in intentd):** `voice.provider` (enum: `elevenlabs` | `openai` | `whisper` | `fal`, default `elevenlabs`; `whisper` is the local provider, offered only with `localWhisper: 1`) — the transcription provider `voice.transcribe` uses when the call carries no per-call `provider` override (§5.41);
   `voice.fal.model` selects the hosted transcription model. Values are `fal-ai/elevenlabs/speech-to-text/scribe-v2` (default), `fal-ai/elevenlabs/speech-to-text`, `fal-ai/cohere-transcribe`, `fal-ai/speech-to-text`, `fal-ai/speech-to-text/turbo`, and `fal-ai/wizper` (experimental). `voice.fal.apiKey` is sensitive and falls back to `FAL_KEY` when no key is stored.
   `voice.language` *(string, optional — no default)* — the default transcription language hint (ISO-639-1 code, e.g. `"en"`) applied when a `voice.transcribe` call carries no per-call `language` (or a blank one — per-call values are trimmed and blank behaves like omitted; §5.41 "Language resolution"; TOML-backed under the `[voice]` section of config.toml, like `voice.provider`; unset or blank means provider auto-detection);
   `voice.openai.model` (enum: `gpt-4o-transcribe` | `gpt-4o-mini-transcribe` | `whisper-1`, default `gpt-4o-transcribe`) — the transcription model the OpenAI provider posts (§5.41 "Providers"; TOML-backed under the `[voice]` section of config.toml, like `voice.provider`);
+  `voice.whisper.model` (enum: `tiny` | `base` | `base.en` | `small` | `small.en` | `large-v3-turbo-q5_0`, default `base`) — the model the local Whisper provider loads; it must be downloaded with `voice.whisperModels.download` (§5.41 "Local Whisper"; TOML-backed under `[voice.whisper]` in config.toml);
   `voice.vocabulary` *(object, non-sensitive — a JSON string array; default = `["Intent"]`, see §5.41 "Context mapping")* — the user-editable vocabulary biased into every `voice.transcribe` call, read per call and merged ahead of `context.keyterms` (§5.41; SQLite-backed like the other opaque bags — no `origin`; a stored value exactly matching the retired 17-term seed default is deleted on daemon start so the new default applies — user-modified lists are never touched);
   `voice.workspaceVocabulary.maxTerms` *(number, default `50`, min `0`, max `100`; v5.1)* — the cap on the auto-derived workspace vocabulary injected into `voice.transcribe` calls carrying a `workspaceId` and served by `voice.getWorkspaceVocabulary` (§5.41 "Workspace vocabulary"; TOML-backed under the `[voice]` section of config.toml, like `voice.provider`; `0` disables workspace vocabulary entirely — no derivation, no injection; a change takes effect on the next derivation);
   `voice.elevenlabs.apiKey` *(sensitive)* and `voice.openai.apiKey` *(sensitive)* — the provider API keys, persisted to the daemon's file-backed secret store (`~/intent/.secrets.json`, `0600`) like `linear.token`.
@@ -451,6 +489,7 @@ settings writes to emulate connection setup.
   `agents.workloadMemoryMaxMb` *(number, min `0`, max = the machine's physical RAM in MB capped at 1,024,000, TOML-backed under `[agents]` — Linux only: the memory ceiling in MB of the shared cgroup box that every workload runs in ([`system.status.workloadContainment`](../05-method-catalog.md), intent-hq/intent#9809). Same tri-state as `agents.memoryBudgetMb`: absent key (the default) = auto, the host's memory less a daemon reserve (15 %, clamped to 768 MiB–2 GiB), advertised as `defaultValue`; explicit `0` = no cgroup box (workload roots still get a raised `oom_score_adj`); a positive value = the ceiling in MB. Needs a writable, delegated cgroup v2; without one the daemon falls back to `oom_score_adj` and says why in `workloadContainment.reason`. Read once at boot: a change applies on daemon restart)*,
   `agents.permissionPolicy` *(enum `interactive` | `allow` | `auto` | `deny`, default `allow`, TOML-backed under `[agents]` — the daemon default [permission policy](../08-permission-flow.md#per-agent-permission-policy) for local agents. Precedence: the chat's `agent.update { permissionPolicy }` override > the `INTENTD_PERMISSION_POLICY` env var > this setting > the default. Read live at each turn start, so a change applies to every agent's next turn (a live process started under another effective policy restarts and resumes its session). Not proposable: an Assistant settings-change card can never loosen tool approvals. Remote agents use `remoteAgents.permission`)*.
 - **Script output (new in intentd, unreleased):** `scripts.outputRetentionHours` *(number, default `168`, min `0`, max `87600`, TOML-backed under `[scripts]`)* — hours an on-disk script run log is kept before the age sweep deletes it; `0` disables the age sweep (logs stay until their script or workspace is deleted). The `INTENTD_SCRIPT_OUTPUT_RETENTION_HOURS` env var overrides the file value at each sweep. A changed retention applies at the next hourly sweep. The current log of a running script is never deleted, and age is measured from a log's last write. `scripts.outputMaxBytesPerRun` *(number, default `52428800` (50 MiB), min `65536` (64 KiB), max `1073741824` (1 GiB), TOML-backed under `[scripts]`)* — per-run byte cap of one script log; past the cap the newest bytes are kept. A changed cap applies the next time a run's log is opened (a new run, or a reopen), not to a run that is already writing. Neither needs a daemon restart. See [Script output persistence](scripts.md#script-output-persistence-new-in-intentd-unreleased).
+- **Repo cache refresh (new in intentd, unreleased):** `workspace.repoCacheRefreshHours` *(number, default `24`, min `0`, max `720`, TOML-backed under `[workspace]`)* — hours between fresh clones of a cached repository (the copy new workspaces are created from) whose `.intent/config.json` sets `cacheWarmScript`; the daemon runs that script in each fresh clone, then swaps the clone in, so copy-on-write workspace checkouts start with its output. `0` turns the re-clone off. Read live at the hourly upkeep pass. Independently of this key, the same pass deletes cached repositories no live (non-archived) workspace uses. Orchestrators and node-mode daemons do neither. See [Repo config](./misc-namespaces.md).
 - **Notifications:** `notifications.enabled`, `notifications.soundEnabled`, `notifications.soundOnlyWhenUnfocused`, `notifications.volume` (0..=1). The four `notifications.*` keys are daemon-owned; every entry is non-secret and reset-able via `settings.reset`.
 - **Workspace API tool output (new in intentd):** `workspaceApi.maxOutputChars` *(number, default `100000`; `0` = unlimited, otherwise `1000..=10000000` — a non-zero value below 1000 rejects with `-32602`)*, `workspaceApi.toonOutput` *(boolean, default `true`)*. TOML-backed under a `[workspaceApi]` config.toml section; they shape the plain success body of the agent-facing MCP `workspace_api` tool — the oversized-output redirect and TOON encoding described in §5.22.
 - **Tool payload replay & retention ([intent-hq/intentd#1757](https://github.com/intent-hq/intentd/pull/1757)):** `agents.historyReplayToolContentChars` *(number, default `4000`, min `500`, max `100000`, TOML-backed under `[agents]` — the per-block character cap applied to each `tool_use` input and `tool_result` output in the recovery replay that rebuilds a lost ACP session; longer bodies are middle-truncated with the inline `... [N characters truncated] ...` marker.
@@ -632,15 +671,15 @@ restarting through sitter never silently changes an assigned port.
 safe `host.executionContext` read and the existing provider/model/repository read
 surfaces, not a settings dump. Local client preferences remain local.
 
-Its always-present `enabledProviderIds` projects the host's existing execution
-gate: only explicit `providers.enabled[id] === false` excludes a registered
-disableable provider; absent entries are enabled, non-disableable providers remain
-included, and unknown keys add nothing. It is separate from installation,
-feature/environment gates and authentication/readiness; members never reconstruct
-it from those surfaces or local settings. Committed map changes, including entry
-removal or reset, emit the complete sanitized execution-context snapshot. Missing
-or malformed projections on older hosts use §5.49's conservative member fallback;
-the owner's existing setup/enablement policy stays unchanged.
+Its always-present `enabledProviderIds` projects the host's execution gate, the
+[effective provider enablement](#effective-provider-enablement) rule. It is
+separate from installation, feature/environment gates and authentication/readiness;
+clients never reconstruct it from those surfaces or local settings. Committed map
+changes, including entry removal or reset, and `model.defaultProvider` changes emit
+the complete sanitized execution-context snapshot. Missing
+or malformed projections use §5.49's conservative member fallback. An owner on a
+host without `hostMembership: 1` shows that daemon's own older rule (only an
+explicit `false` turns a disableable provider off), which is what it launches.
 
 Its `gitCredentialPolicy` projects only the effective managed-helper switch and
 the fixed setting name `sourceControl.github.exposeGitCredentialToChildren` for

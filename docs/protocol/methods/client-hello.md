@@ -65,6 +65,15 @@ with `remoteMachines: 1`, advertises
 on an older link still refuses with `machine-update-required`. Missing, malformed or
 unknown values show no retry action.
 
+**Local Whisper.** Exact integer `server.capabilities.localWhisper: 1`, sent only by a
+regular daemon built with the in-process Whisper engine (macOS and Linux builds;
+never Windows), advertises the
+[local Whisper contract](./voice.md) (§5.41 "Local Whisper"):
+the `whisper` value of `voice.provider` and the `voice.transcribe` `provider` param,
+the `voice.whisper.model` setting and `voice.whisperModels.*`. Clients offer Local
+Whisper only when it is present; node and orchestrator daemons never send it.
+Missing, malformed or unknown values hide the option.
+
 **Conversation goal.** Exact integer `server.capabilities.conversationGoal: 1`, also
 returned by `system.capabilities`, advertises the complete
 [conversation goal contract](./agents.md#conversation-goal): the `goal` session field,
@@ -73,6 +82,14 @@ Clients send `interpretCommands: true`, offer `/goal` and show the goal strip on
 it is present. Missing, malformed or unknown values keep today's behavior: `/goal …` is
 sent as plain text and no goal UI is shown. It is support discovery, not caller
 authority.
+
+**Agent steer.** Exact integer `server.capabilities.agentSteer: 1`, also returned by
+`system.capabilities`, advertises the
+[steering contract](./agents.md#steering-a-running-turn): the `steerable` session
+field, `priority: "steer"` on `agent.sendMessage` and `agent.sendToTask`, and
+`agent.sendQueuedMessageNow { mode: "steer" }`. Clients show Steer actions only when it
+is present and the agent's `steerable` is `true`. Missing, malformed or unknown values
+show no Steer action.
 
 **Direct agent retirement (10.10).** `server.capabilities.agentRetire: 1` advertises
 support for [§5.5 `agent.retire`](./agents.md#direct-user-retirement), including stopping
@@ -275,6 +292,14 @@ without a machine, and lists machines to agents in that order. It is advertised 
 together with `remoteMachines: 1`. Clients show the combined, reorderable list only
 when it is exactly `1`; it grants no caller authority.
 
+**Machine strategy (additive, docs first).** Exact integer
+`server.capabilities.machineStrategy: 1` means the backend implements
+`remoteMachines.setStrategy`, returns `strategy` from `remoteMachines.order` and
+the `{ order }` event, and ranks the list by load under `leastBusy`
+([machine strategy](./nodes.md#machine-strategy)). It is advertised only together
+with `machineOrder: 1`. Clients show the strategy picker only when it is exactly
+`1`; it grants no caller authority.
+
 **Workspace discussions (additive extension).**
 Exactly integer `server.capabilities.discussionConversations: 1` advertises the
 [§5.55 contract](./multiplayer.md#555-workspace-discussions): conversation and
@@ -473,6 +498,37 @@ allows the fixed pre-workspace configuration read on the original socket.
 Require exactly integer `1` for both capabilities. A numeric protocol version,
 method catalog entry or successful unrelated call is insufficient. See the
 [configuration contract](repository-checkout.md#selected-repository-configuration-protocol-138).
+
+#### Workspace lineage capability
+
+*(Additive.)* `server.capabilities.workspaceLineage: 1` announces
+[workspace lineage](workspace.md#workspace-lineage): the `Workspace.parentWorkspaceId`
+row field, the `workspace.create { parentWorkspaceId }` option and the lineage access
+rule of `ws.crossWorkspace.*`. Accept exactly integer `1`. Without it, clients hide
+"start from this workspace" lineage and send no `parentWorkspaceId`.
+
+#### Lineage sender capability
+
+*(Additive.)* `server.capabilities.lineageSenderVerified: 1` announces that only the
+daemon stamps the [cross-workspace sender](misc-namespaces.md#lineage-access) of an
+agent-origin message: `messageMetadata.type` `"lineage_message"` or `"chief_message"` and
+`messageMetadata.fromWorkspaceId` appear only on messages the daemon composed itself
+(`ws.crossWorkspace.send`, the Assistant's agent send). The daemon drops
+`fromWorkspaceId` from any other send and turns a caller-supplied composed `type` into
+`"agent_message"` (agent sends) or removes it (unattributed sends). Accept exactly
+integer `1`. Without it, clients present a `"lineage_message"` as a plain agent message
+and never as from another workspace.
+
+*(Additive.)* A `"lineage_message"` the daemon composes also carries
+`messageMetadata.senderVerified: true`, which the daemon drops from every other send like
+`fromWorkspaceId`. Before an older daemon reserved these fields, an agent send could store
+any metadata key, so a stored message may carry a forged `senderVerified`. The daemon that
+first stamps `senderVerified` therefore removes every stored and queued copy once, in a
+store migration, before it serves any message, and drops it from every message and queued
+send a workspace import brings in. A `senderVerified` the daemon serves was written by that
+daemon. Clients show a cross-workspace sender only for a `"lineage_message"` with
+`senderVerified` exactly `true`, and present any other one, including every one stored
+before the migration, as a plain agent message.
 
 #### Repository creation capability
 

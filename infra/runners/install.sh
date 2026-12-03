@@ -6,13 +6,21 @@
 # sets, memory), draining and disabling any others.
 #
 # Usage (as root, from a checkout of this repo):
-#   infra/runners/install.sh [--no-build] [--config FILE] [--skip-lockdown-check]
+#   infra/runners/install.sh [--no-build] [--config FILE] [--replace-config] [--skip-lockdown-check]
 #   infra/runners/install.sh --retire
 #
 #   --no-build     Skip the image build (config-only change).
 #   --config FILE  Seed /etc/github-runners/runners.env from FILE instead of
 #                  runners.env (the intent-cache layout), e.g. a file under
-#                  hosts/. Like the default, used only if none exists yet.
+#                  hosts/. Like the default, used only if none exists yet:
+#                  an existing file that differs is kept, with a warning and
+#                  the diff.
+#   --replace-config
+#                  Replace an existing /etc/github-runners/runners.env that
+#                  differs from the seed file (runners.env or --config FILE).
+#                  The seed must pass supervisor.sh --plan and --host-check
+#                  first; the old file is kept as runners.env.bak-<UTC time>.
+#                  See "Add or remove slots" in docs/GITHUB_RUNNERS.md.
 #   --retire       Take this host out of the fleet: disable and drain every
 #                  slot, wait until none is running, then delete the
 #                  credential and the GitHub App key it names, and print the
@@ -63,11 +71,12 @@ retire_poll="${RETIRE_POLL_SECONDS:-15}"
 build=1
 retire=0
 lockdown_check=1
+replace_config=0
 seed_config="$here/runners.env"
 
 log() { echo "install: $*"; }
 die() { echo "install: error: $*" >&2; exit 1; }
-usage() { echo "usage: $0 [--no-build] [--config FILE] [--skip-lockdown-check] | --retire" >&2; exit 2; }
+usage() { echo "usage: $0 [--no-build] [--config FILE] [--replace-config] [--skip-lockdown-check] | --retire" >&2; exit 2; }
 
 parse_args() {
   if [ "${1:-}" = --retire ]; then
@@ -79,6 +88,7 @@ parse_args() {
     case "$1" in
       --no-build) build=0 ;;
       --skip-lockdown-check) lockdown_check=0 ;;
+      --replace-config) replace_config=1 ;;
       --config)
         [ "$#" -ge 2 ] || usage
         [ -f "$2" ] || die "--config: no such file $2"
@@ -154,9 +164,11 @@ check_lockdown() {
     [[ "${words[i + 1]:-}" =~ ^(IN|OUT|FWD)$ ]] && direction="${words[i + 1]}"
     case "$action $direction" in 'ALLOW IN'|'LIMIT IN') ;; *) continue ;; esac
     if [[ "$to" == *" on tailscale0" ]]; then
+      # shellcheck disable=SC2310 # admits_ssh is a predicate
       admits_ssh "${to% on tailscale0}" && tailnet=1
       continue
     fi
+    # shellcheck disable=SC2310 # admits_ssh is a predicate
     admits_ssh "${to% on *}" && open+=("$line")
   done <<<"$status"
   if [ "${#open[@]}" -gt 0 ]; then
@@ -188,16 +200,22 @@ install_packages() {
 }
 
 # Copy via a temp file and rename, so a running script keeps its old inode.
-put() {
+# Returns 1 when dest already matches. A failure exits here, not through
+# errexit: a caller that tests the status turns errexit off inside it.
+put_changed() {
   local mode="$1" src="$2" dest="$3" tmp
   if [ -f "$dest" ] && cmp -s "$src" "$dest" && [ "$(stat -c %a "$dest")" = "${mode#0}" ]; then
     return 1
   fi
   tmp="$(dirname "$dest")/.$(basename "$dest").tmp"
-  install -m "$mode" "$src" "$tmp"
-  mv -f "$tmp" "$dest"
-  return 0
+  if ! { install -m "$mode" "$src" "$tmp" && mv -f "$tmp" "$dest"; }; then
+    rm -f "$tmp"
+    die "could not install $src as $dest; kept the old file"
+  fi
 }
+
+# shellcheck disable=SC2310 # put_changed exits on failure itself; 1 only means unchanged
+put() { put_changed "$@" || true; }
 
 # Enable a unit and start it only if it is not already running. A start job
 # on a running unit still queues behind pending jobs, such as a slot draining
@@ -219,19 +237,23 @@ unit_exists() {
 # runners.slice MemoryMax = host RAM (whole GiB) minus the reserve, from
 # supervisor.sh --memory-cap: the cap its --host-check holds the slots to.
 install_slice_memory() {
-  local cap tmp
+  local cap
   cap="$(RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --memory-cap)" || die "cannot size runners.slice (see above)"
   install -d -m 0755 "$unit_dir/runners.slice.d"
-  tmp="$(mktemp)"
+  # Global, not local: the trap also runs when put exits the install.
+  memory_src="$(mktemp)"
+  trap 'rm -f "$memory_src"' EXIT
   printf '# Written by infra/runners/install.sh: host RAM minus the reserve (supervisor.sh --memory-cap).\n[Slice]\nMemoryMax=%sG\n' \
-    "$cap" > "$tmp"
-  put 0644 "$tmp" "$unit_dir/runners.slice.d/memory.conf" || true
-  rm -f "$tmp"
+    "$cap" > "$memory_src"
+  put 0644 "$memory_src" "$unit_dir/runners.slice.d/memory.conf"
+  rm -f "$memory_src"
+  trap - EXIT
 }
 
 configure_docker() {
   install -d -m 0755 "$(dirname "$docker_conf")"
-  if put 0644 "$here/daemon.json" "$docker_conf"; then
+  # shellcheck disable=SC2310 # put_changed exits on failure itself; 1 only means unchanged
+  if put_changed 0644 "$here/daemon.json" "$docker_conf"; then
     log "docker daemon config changed; restarting docker"
     systemctl restart docker
   fi
@@ -241,38 +263,61 @@ configure_docker() {
 # Kernel limits the slots share; reloaded every run so a hand edit is undone.
 configure_sysctl() {
   install -d -m 0755 "$prefix/etc/sysctl.d"
-  put 0644 "$here/sysctl.conf" "$prefix/etc/sysctl.d/90-github-runners.conf" || true
+  put 0644 "$here/sysctl.conf" "$prefix/etc/sysctl.d/90-github-runners.conf"
   sysctl -q --load "$prefix/etc/sysctl.d/90-github-runners.conf"
 }
 
 install_files() {
   install -d -m 0755 "$lib_dir" "$unit_dir"
   install -d -m 0700 "$etc_dir"
-  put 0755 "$here/supervisor.sh" "$lib_dir/supervisor.sh" || true
-  put 0755 "$here/egress.sh" "$lib_dir/egress.sh" || true
+  put 0755 "$here/supervisor.sh" "$lib_dir/supervisor.sh"
+  put 0755 "$here/egress.sh" "$lib_dir/egress.sh"
   local unit
   for unit in github-runner@.service runners.slice github-runners-egress.service; do
-    put 0644 "$here/$unit" "$unit_dir/$unit" || true
+    put 0644 "$here/$unit" "$unit_dir/$unit"
   done
   for unit in caddy.service sccache-webdav.service; do
+    # shellcheck disable=SC2310 # unit_exists is a predicate
     if ! unit_exists "$unit"; then
       log "no $unit on this host; skipping its priority drop-in"
       continue
     fi
     install -d -m 0755 "$unit_dir/$unit.d"
-    put 0644 "$here/cache-priority.conf" "$unit_dir/$unit.d/runners-priority.conf" || true
+    put 0644 "$here/cache-priority.conf" "$unit_dir/$unit.d/runners-priority.conf"
   done
   install_slice_memory
   if [ ! -f "$etc_dir/runners.env" ]; then
     install -m 0644 "$seed_config" "$etc_dir/runners.env"
   elif ! cmp -s "$seed_config" "$etc_dir/runners.env"; then
-    log "keeping existing $etc_dir/runners.env (differs from $seed_config)"
+    if [ "$replace_config" = 1 ]; then
+      replace_runner_config
+    else
+      log "WARNING: config drift: keeping existing $etc_dir/runners.env (differs from $seed_config):"
+      diff -u "$etc_dir/runners.env" "$seed_config" || true
+      log "to apply the committed file, re-run with --replace-config (infra/runners/rollout.sh --replace-config HOST)"
+    fi
   fi
   systemctl daemon-reload
   # Reapply the rules directly rather than through a systemd job, which would
   # wait behind any slot that is draining a job.
   ensure_started github-runners-egress.service
   "$lib_dir/egress.sh" apply "$bridge"
+}
+
+# --replace-config: check the seed file as apply_slots would, back up the
+# host's file, then swap the seed in. A refused seed leaves the host's file.
+replace_runner_config() {
+  local current="$etc_dir/runners.env" backup
+  RUNNERS_CONFIG="$seed_config" "$lib_dir/supervisor.sh" --plan >/dev/null \
+    || die "--replace-config: invalid $seed_config (see above); kept $current"
+  RUNNERS_CONFIG="$seed_config" RUNNERS_MEMINFO="$meminfo" "$lib_dir/supervisor.sh" --host-check \
+    || die "--replace-config: $seed_config does not fit this host's CPUs or memory (see above); kept $current"
+  backup="$current.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+  [ ! -e "$backup" ] || backup="$backup-$$"
+  cp -p "$current" "$backup"
+  log "replacing $current with $seed_config (old file: $backup):"
+  diff -u "$backup" "$seed_config" || true
+  put 0644 "$seed_config" "$current"
 }
 
 create_network() {
@@ -328,6 +373,7 @@ apply_slots() {
     fi
   done
   [ -n "$wanted" ] || { log "0 slots configured"; return 0; }
+  # shellcheck disable=SC2310 # credential_ok is a predicate; a bad owner or mode exits in it
   if ! credential_ok; then
     log "credential missing: place it at $credentials (root, 0600; see docs/GITHUB_RUNNERS.md), then re-run"
     return 0
@@ -343,11 +389,13 @@ apply_slots() {
 }
 
 # Every slot unit systemd has loaded plus every enabled one: a slot started
-# by hand is not in the wants directory.
+# by hand is not in the wants directory. Callers test it, so errexit is off:
+# chain the reads so either failing fails it.
 known_slots() {
   {
-    enabled_slots | sed 's/.*/github-runner@&.service/'
-    systemctl list-units --all --plain --no-legend 'github-runner@*.service' | awk '{print $1}'
+    # shellcheck disable=SC2310 # enabled_slots is one pipeline
+    enabled_slots | sed 's/.*/github-runner@&.service/' \
+      && systemctl list-units --all --plain --no-legend 'github-runner@*.service' | awk '{print $1}'
   } | { grep -x 'github-runner@.*\.service' || true; } | sort -uV
 }
 
@@ -357,6 +405,7 @@ known_slots() {
 # callers test this, and an unread state must never count as stopped.
 running_slots() {
   local units unit state
+  # shellcheck disable=SC2310 # known_slots fails on any failed read
   units="$(known_slots)" || return 1
   for unit in $units; do
     state="$(systemctl show -p ActiveState --value "$unit")" || return 1
@@ -394,6 +443,7 @@ remove_credential() {
 
 retire_host() {
   local slots running name_prefix waited=0
+  # shellcheck disable=SC2310 # known_slots fails on any failed read
   slots="$(known_slots)" || die "cannot list the runner slots; keeping the credential"
   if [ -n "$slots" ]; then
     log "disabling and draining: $(tr '\n' ' ' <<<"$slots")"
@@ -405,6 +455,7 @@ retire_host() {
     log "no runner slots on this host"
   fi
   while :; do
+    # shellcheck disable=SC2310 # running_slots returns 1 on every failed read itself
     running="$(running_slots)" || die "cannot read the runner slots' state; keeping the credential"
     [ -n "$running" ] || break
     if [ "$waited" -ge "$retire_timeout" ]; then

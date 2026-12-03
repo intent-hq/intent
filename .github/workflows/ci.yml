@@ -123,6 +123,7 @@ jobs:
           node-version: 22
       - run: node --test scripts/uds-ws-bridge.test.mjs
       - run: node --test scripts/uds-rpc.test.mjs
+      - run: node --test scripts/sandbox-seed.test.mjs
       - run: node --test scripts/agent-context/mine-ws-usage.test.mjs
       - run: node --test scripts/agent-eval/*.test.mjs
       - run: node --test scripts/check-breaking-token.test.mjs scripts/check-submodule-pins.test.mjs scripts/check-docs-pr-scope.test.mjs
@@ -158,7 +159,7 @@ jobs:
           # (scripts/test-ci-event-policy.py checks), and scripts/changed-script-tests.sh
           # reads it as its full-run triggers: keep it on one line ending in `)`.
           if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
-            changed=$(git diff --name-only HEAD^1 HEAD -- 'scripts/*.py' 'scripts/*.sh' scripts/fixtures scripts/_vendor scripts/check-transfer-selection-contract.mjs docs/protocol/fixtures/transfer-selection Makefile .github/workflows/ci.yml)
+            changed=$(git diff --name-only HEAD^1 HEAD -- 'scripts/*.py' 'scripts/*.sh' scripts/fixtures scripts/_vendor scripts/check-transfer-selection-contract.mjs scripts/test-env.mjs docs/protocol/fixtures/transfer-selection Makefile .github/workflows/ci.yml)
             if [ -z "$changed" ]; then selected=false; fi
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
@@ -181,7 +182,7 @@ jobs:
           if [ "$EVENT" != pull_request ]; then
             selected=false
           elif git rev-parse -q --verify HEAD^2 >/dev/null; then
-            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
+            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/source_lint_selection.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
             if [ -z "$changed" ]; then selected=false; fi
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
@@ -400,6 +401,8 @@ jobs:
           bash scripts/retry.test.sh
           bash scripts/rustc-parallel.test.sh
           bash scripts/workspace-setup.test.sh
+          bash scripts/workspace-archive.test.sh
+          bash scripts/sweep-build-disk.test.sh
           python3 -S -B scripts/make_fixture_env.py --junk-run
           bash scripts/lint-fixed-sleeps.sh
       # sccache cache server (infra/sccache): real Caddy + rclone on loopback,
@@ -420,7 +423,7 @@ jobs:
           CADDY_BIN="$bin/caddy" RCLONE_BIN="$bin/rclone" python3 -S -B infra/sccache/test_server.py -v
           bash -n infra/sccache/bootstrap.sh
           command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
-          shellcheck infra/sccache/*.sh
+          shellcheck -o check-set-e-suppressed infra/sccache/*.sh
       # GitHub runner slots (infra/runners): supervisor and installer against
       # stubbed curl/docker/systemctl. The image-bakes tests read every
       # setup-python/setup-node version the components request, so check out
@@ -433,7 +436,9 @@ jobs:
           set -euo pipefail
           python3 -S -B infra/runners/test_runners.py -v
           command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
-          shellcheck infra/runners/*.sh
+          # check-set-e-suppressed: a function called in if/||/&& runs with errexit off
+          # (a failed copy passed the installer until intent-hq/intent#10552).
+          shellcheck -o check-set-e-suppressed infra/runners/*.sh
 
   # shellcheck over scripts/*.sh. Quoting and Bash-3 portability slips in the
   # repo scripts reached main because nothing linted them (intent-hq/intent#5638);
@@ -525,6 +530,8 @@ jobs:
           REQUIRE_BASH3=1 bash scripts/retry.test.sh
           REQUIRE_BASH3=1 bash scripts/changed-script-tests.test.sh
           REQUIRE_BASH3=1 bash scripts/workspace-setup.test.sh
+          REQUIRE_BASH3=1 bash scripts/workspace-archive.test.sh
+          REQUIRE_BASH3=1 bash scripts/sweep-build-disk.test.sh
           REQUIRE_BASH3=1 bash packages/intentd/scripts/test-changed-tests.sh
           REQUIRE_BASH3=1 python3 -S -B scripts/test_consumer_checks_shell_suites.py
           REQUIRE_BASH3=1 python3 -S -B infra/runners/test_runners.py -v Rollout.test_rollout_runs_under_bash_3

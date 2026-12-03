@@ -485,6 +485,7 @@ interface MachineLoad {
   cpuPercent?: number;              // whole host, 0-100, smoothed; absent when not reported
   memoryUsedBytes?: number;         // whole host; with memoryTotalBytes, absent when not reported
   memoryTotalBytes?: number;
+  loadAveragePercent?: number;      // whole host, 1-minute load average per logical CPU x 100; absent when not reported
 }
 
 interface CloudEntryModels {        // machineOrder: 1 only
@@ -545,8 +546,8 @@ interface MachineModels {
    `disabledProviders` names the others.
 4. **Load.** `load` is the machine-wide count from the report's `capacity`
    (`runningAgents`, `agentCap`; never its memory budget figures), plus the
-   host's `cpuPercent`, `memoryUsedBytes` and `memoryTotalBytes` from the
-   report's `resources`: every agent counted against the machine's cap, its
+   host's `cpuPercent`, `memoryUsedBytes`, `memoryTotalBytes` and
+   `loadAveragePercent` from the report's `resources`: every agent counted against the machine's cap, its
    own local agents and other backends' included, while the row's
    `runningAgents` counts only this backend's agents there. A machine that
    sends `resources` also pushes its report when the count changes
@@ -561,8 +562,10 @@ interface MachineModels {
    registry (every agent it runs, including any it runs for other backends)
    and its own host sample. It is absent in
    [orchestrator mode](#orchestrator-mode). Agents use these to pick the
-   least-loaded machine; placement itself still applies only the
-   [capacity check](../node-link.md#capabilities-report) at launch.
+   least-loaded machine; placement applies the
+   [capacity check](../node-link.md#capabilities-report) at launch, and ranks
+   by these same figures only under the
+   [`leastBusy` strategy](#machine-strategy).
 5. **Never exposed:** routes (`hosts`, `port`, `tcAddress`), fingerprints,
    credentials, `nodeProtocol`, the memory budget figures of `capacity` and other
    backends' identities.
@@ -830,20 +833,25 @@ this needs no node-link change.
 When a remote agent creates a sub-agent through its `workspace_api`
 (`ws.agent.create`, `ws.agent.delegate`, or `ws.agent.wakeOrCreate`'s creation
 branch, all [forwarded](../workspace-routing.md#remote-agents-on-the-executor-link)
-to the backend) without a `placement`, the default is the parent's machine: the
+to the backend) with an [open placement](#ordered-machine-list) (none, or only
+`os`, `arch`, `target: "remote"`), the parent's machine comes first: the
 backend admits the child as if it had sent `placement: { "target": "remote",
-"nodeId": <the parent's nodeId> }`. Every normal check runs, in order: the
+"nodeId": <the parent's nodeId>, os?, arch? }`. Every normal check runs, in order: the
 [launch rules](#placement-across-machines) check, the
 machine's state, provider and model checks of
 [placement across machines](#placement-across-machines), and its capacity. A
 failure returns the normal error (`profile-not-remote-compatible`,
 `machine-not-signed-in`, `model-unavailable`, `placement-unavailable` or `machine-update-required`, with
-the same `code` and `data`) before any write; the backend never falls back to
-another machine or to the backend. Only the message changes: it adds that the
-sub-agent defaults to the parent's machine (by name) and that
-`placement: { target: "local" }` runs it on the backend instead (on an
-[orchestrator](#orchestrator-mode), which runs nothing itself, the second
-part is left out).
+the same `code` and `data`) is a refusal of that first row: the backend then
+walks the [ordered list](#ordered-machine-list) in the strategy's order with
+the same constraints, and a child placed there starts as a child on another
+machine (or a [backend sub-agent](#backend-sub-agents-of-remote-agents) on
+"This computer"). When no row passes, the create fails with the parent's
+machine's error before any write; its message adds that the sub-agent defaults
+to the parent's machine (by name) and that `placement: { target: "local" }`
+runs it on the backend instead (on an [orchestrator](#orchestrator-mode),
+which runs nothing itself, the second part is left out). Older backends do not
+fall back and return that error at once.
 
 This covers every child of a remote agent's batch `agent.delegate`
 (`tasks: [...]`) that gets no placement from the batch or from its entry. To
@@ -1047,8 +1055,9 @@ type MachineOrderKey =
 
 | Method | Who | Params | Result |
 | --- | --- | --- | --- |
-| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[] }`, first row = most preferred; never routes, fingerprints, credentials or state |
-| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[] }`; `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
+| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[], strategy?: "order" \| "leastBusy" }` (`strategy` with `machineStrategy: 1`), first row = most preferred; never routes, fingerprints, credentials or state |
+| remoteMachines.setStrategy | Owner | strategy (req, `"order" \| "leastBusy"`) | `{ order: MachineOrderRow[], strategy }`; any other value is `-32602`. `machineStrategy: 1` only ([machine strategy](#machine-strategy)) |
+| remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[], strategy? }` (`strategy` with `machineStrategy: 1`); `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
 
 - **Who.** *Owner* and *members* as for [`cloudMachines.list`](#cloud-machine-methods).
   Others get `-32003`. Agents read the list through their prompt, tool
@@ -1064,7 +1073,8 @@ type MachineOrderKey =
   saved while the daemon ran as an orchestrator) gets it back first. A revoked
   or unreachable machine keeps its row until it is removed.
 - **Event.** `remoteMachine:changed` carries `{ order: MachineOrderRow[] }`
-  after each change of the list: `setOrder`, an exposed machine added or
+  (plus `strategy` with [`machineStrategy: 1`](#machine-strategy))
+  after each change of the list: `setOrder`, `setStrategy`, an exposed machine added or
   removed, a cloud entry created, renamed or removed. For an add or remove the
   `{ machine }` / `{ machineId, removed: true }` (or `cloudMachine:changed`)
   event comes first, then the `{ order }` one. Like the other variants it goes
@@ -1081,13 +1091,22 @@ every create route (`agent.create`, single and [batch](#batch-placement)
 `agent.delegate`, `agent.wakeOrCreate`'s creation branch, `workspace.create`'s
 `initialAgent`, specialists) is:
 
-1. an explicit `placement`;
-2. the parent's place: a sub-agent of a [remote agent](#sub-agents-of-remote-agents)
-   inherits its parent's machine as today, and a sub-agent that a **local**
-   agent creates with no placement runs locally, so a reorder never splits a
-   local agent tree across machines;
-3. the ordered list: the backend **walks it top-down** and uses the first row
-   that can run the agent now.
+1. an **explicit** `placement`: one with `nodeId` or `cloudMachineId`, or
+   `target` `"local"`, `"e2b"` or `"cloud"`. It is honored and never falls back;
+2. otherwise the placement is **open**: none at all, or only `os`, `arch` and
+   `target: "remote"`. Its constraints are the platform, `target: "remote"`
+   (exposed machines only) and the provider and model of the create. Then:
+   1. **the parent's place first**, when an agent creates the sub-agent and its
+      own place satisfies the constraints: a **local** parent's sub-agent runs
+      on the backend when "This computer" matches the platform, has the
+      provider enabled and `target` is not `"remote"`; a
+      [remote agent](#sub-agents-of-remote-agents)'s sub-agent runs on its
+      machine when placement there passes (as `{ target: "remote", nodeId:
+      <the parent's>, os?, arch? }`); a cloud parent's sub-agent with no
+      constraints shares its sandbox;
+   2. else **the ordered list**: the backend walks it in the
+      [strategy](#machine-strategy)'s order and uses the first row that can run
+      the agent now and matches the constraints.
 
 The walk is **synchronous**: it decides only on what admission can know at
 create time, and the first row that passes admission ends it. Each machine or
@@ -1120,11 +1139,70 @@ with `-32602` `placement-unavailable` reason `no-agent-machine` and the message
 "Add a machine under Settings → Machines; agents on this backend only run on
 other machines."
 
-**Explicit remote placement.** `target: "remote"` without `nodeId` uses the
-list order among its candidates (exposed machines only: "This computer" and
-cloud entries are skipped, as today). `nodeId`, `cloudMachineId` and
-`target: "local"` never fall back to another row. These rules apply on a
+**Open placement constraints.** In the walk, a row whose platform does not
+match `os` / `arch` is passed over: "This computer" by its own platform, a
+machine by its report (admitted as `{ target: "remote", nodeId, os?, arch? }`).
+A cloud entry is passed over when `os` or `arch` is given, because a sandbox
+reports its platform only after it starts. `target: "remote"` keeps exposed
+machines only, in the list order ("This computer" and cloud entries are
+skipped, as before). When no row passes, the refusal is the first one met, and
+the parent's place counts as the first row tried. These rules apply on a
 regular backend too.
+
+##### Machine strategy
+
+*(Additive, docs first.)* `client.hello.server.capabilities.machineStrategy: 1`
+means the backend keeps a **strategy** beside the ordered list and implements
+`remoteMachines.setStrategy`. It is advertised only together with
+`machineOrder: 1`, on a regular daemon and on an orchestrator alike.
+
+| Strategy | The walk (precedence step 3) and `target: "remote"` without `nodeId` use |
+| --- | --- |
+| `order` (default) | The user's order, as above. |
+| `leastBusy` | The same rows, ranked by load at create time; ties keep the user's order. |
+
+The strategy changes only the **order** the rows are tried in. Admission of
+each row, the `nodeId`, `cloudMachineId`, `target: "local"` and parent rules,
+and the agent-facing lists (always in the user's order) do not change. When no
+row passes, the refusal reported is that of the **first row tried** that
+refused: the most preferred one under `order`, the least busy one under
+`leastBusy`. A backend that never saved a strategy uses `order`.
+`remoteMachines.order` and `setOrder` return it, and the
+`remoteMachine:changed` `{ order }` event carries it as `strategy` after each
+`setStrategy` and with every later list change.
+
+**Load of a row.** Each figure is a percentage; a missing one is left out:
+
+1. **Slots:** `(runningAgents − reclaimableAgents) × 100 / agentCap` (0 or less
+   counts as 0; an `agentCap` of 0 is 100).
+2. **Memory:** `memoryUsedBytes × 100 / memoryTotalBytes`.
+3. **CPU:** `loadAveragePercent`, else `cpuPercent`.
+
+The row's **pressure** is the largest of these, its bottleneck. A row is
+**busy** when its pressure is 90 or more, or its free memory
+(`memoryTotalBytes − memoryUsedBytes`) is below the smaller of 10 % of the total
+and 2 GiB.
+
+"This computer" uses its own registry and host sample (the `local` shape of
+[`remoteMachines.models`](#machine-model-lookup)). An exposed machine uses its
+cached report while it is connected and the report has `resources`
+(`MachineModels.load`), with `runningAgents` raised to this backend's attached
+agents. Otherwise its load is **unknown**.
+
+**Rank.** Rows go in four groups, each kept in the user's order on ties:
+
+1. known load, not busy, by pressure in steps of 10 points (0-9, 10-19, …),
+   so small swings do not reorder close rows, then by slots in use (so rows
+   with the same host figures spread agents);
+2. unknown load;
+3. cloud entries: each agent there gets a new, idle sandbox, so a cloud
+   entry goes before a machine that is already busy;
+4. busy, by pressure, then by slots in use.
+
+A user who wants cloud machines used only as a last resort keeps the
+`order` strategy with the entries at the bottom. A full "This computer" is
+busy, not skipped: it is still never refused for
+capacity, so it ends the walk when every row before it refuses.
 
 **Shown to models in order.** The agent-facing machine lists (system prompt,
 tool descriptions, `ws.help("agent")` and `remoteMachines.models` /

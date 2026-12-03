@@ -12,6 +12,7 @@
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
+        "agentSteer": 1,
         "agentWorkers": 1,
         "authenticatedDevices": 1,
         "boundedReads": 1,
@@ -38,8 +39,11 @@
         "intentApps": 1,
         "intentAppsPrivileged": 1,
         "invitationAccountSearch": 1,
+        "lineageSenderVerified": 1,
         "liveState": true,
+        "localWhisper": 1,
         "machineOrder": 1,
+        "machineStrategy": 1,
         "messageBlockPages": 1,
         "nativeReview": 1,
         "nativeReviewCompanion": 1,
@@ -71,6 +75,7 @@
         "workspaceAutoArchiveOptOut": 1,
         "workspaceGuestRoles": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     },
@@ -84,6 +89,7 @@
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
+        "agentSteer": 1,
         "agentWorkers": 1,
         "authenticatedDevices": 1,
         "boundedReads": 1,
@@ -110,8 +116,10 @@
         "intentApps": 1,
         "intentAppsPrivileged": 1,
         "invitationAccountSearch": 1,
+        "lineageSenderVerified": 1,
         "liveState": true,
         "machineOrder": 1,
+        "machineStrategy": 1,
         "messageBlockPages": 1,
         "nativeReview": 1,
         "nativeReviewCompanion": 1,
@@ -144,6 +152,7 @@
         "workspaceGuestRoles": 1,
         "workspaceHomes": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     },
@@ -157,6 +166,7 @@
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
+        "agentSteer": 1,
         "agentWorkers": 1,
         "authenticatedDevices": 1,
         "boundedReads": 1,
@@ -180,6 +190,7 @@
         "intentApps": 1,
         "intentAppsPrivileged": 1,
         "invitationAccountSearch": 1,
+        "lineageSenderVerified": 1,
         "liveState": true,
         "messageBlockPages": 1,
         "nativeReview": 1,
@@ -205,6 +216,7 @@
         "workspaceAutoArchiveOptOut": 1,
         "workspaceGuestRoles": 1,
         "workspaceLabels": 1,
+        "workspaceLineage": 1,
         "workspaceMembershipEvents": 1
       }
     }

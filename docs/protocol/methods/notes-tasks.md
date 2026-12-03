@@ -137,7 +137,14 @@ moves the `rev` inside another's read→persist window, so a whole-row replaceme
 revert a status, title, tag or assignment written concurrently, and a burst of metadata
 writes does not use up a laned writer's bounded attempts. The gated loop and its
 `-32005` cases described above are unchanged; they remain the bound for any write that
-reaches the store from outside this daemon's lane.
+reaches the store from outside this daemon's lane. On an orchestrator whose tenant is
+served by more than one process, a write that sends no `expectedVersion` and loses to
+another process's write re-reads the note and re-derives its change (at most 8
+attempts) instead of returning `-32005`: the metadata writers above,
+`note.restoreVersion` and `note.update` content without `expectedVersion`
+([intentd#4050](https://github.com/intent-hq/intentd/pull/4050),
+[intentd#4056](https://github.com/intent-hq/intentd/pull/4056)). A write that sends
+`expectedVersion` still returns `-32005` on a stale version.
 
 **Numbered `note.read` display rejected on content writes** (behavior only, no
 shape change — [intent-hq/intentd#1688](https://github.com/intent-hq/intentd/pull/1688),

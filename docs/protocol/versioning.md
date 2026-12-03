@@ -26,6 +26,70 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive error discriminator and behavior change; no version bump):
+**purge drains remote agents**. `workspace.retire` of a standalone `cow` / `direct`
+checkout first gives the workspace's remote agents `workspace-retired` final stops and
+waits a bounded time for their machines' acknowledgements, instead of refusing while
+any remote agent exists. A refusal of such a checkout is now
+`-32602 { code: "retire-refused", reason: "local-work" | "remote-agents", ... }`
+([Retired workspaces](./methods/workspace.md#retired-workspaces)); older daemons
+answer `{ code: "invalid-params" }` with an English message, so clients fall back to
+their generic text. No store migration.
+
+Also within 18.1 (additive send priority, queue mode, row field and capability;
+capability-gated, so no version bump): **agent steer**
+([§5.5](./methods/agents.md#steering-a-running-turn)).
+`server.capabilities.agentSteer: 1` gates it. Adds `priority: "steer"` to
+`agent.sendMessage` and `agent.sendToTask`, `mode?: "interrupt" | "steer"` to
+`agent.sendQueuedMessageNow`, the `AgentLite.steerable` field,
+`agent:updated { agentId, steerable }`, the `steer-unsupported` refusal and the
+`messageMetadata.delivery: "steer"` row marker. The `ws.agent.send` /
+`ws.agent.sendToTask` bindings steer a busy steerable target by default. Older daemons
+omit the capability and field, and treat `"steer"` as queue-if-busy. No store
+migration.
+
+Also within 18.1 (additive refusal `data.code`; no version bump): **replica
+refusal** ([§9](./09-error-codes.md)). An orchestrator replica refuses a method it
+does not serve with `-32003` `{ code: "owner-required", method, leaseHolder,
+retryable }`. Desktop daemons and lease-holding orchestrators never return it.
+Clients treat an unknown `data.code` on `-32003` as a refusal, as before.
+
+Also within 18.1 (placement behavior; no new field, so no version bump): **open
+placements follow the strategy**. A create whose placement is open (none, or only
+`os`, `arch`, `target: "remote"`) tries the creating agent's own place first when it
+satisfies those constraints, then walks the ordered list in the strategy's order,
+filtered by platform; an explicit `nodeId`, `cloudMachineId` or `target` other than
+`"remote"` is honored as before. A remote agent's unplaced sub-agent therefore falls
+back to the list when its parent's machine refuses, where it used to fail
+([ordered machine list](./methods/nodes.md#ordered-machine-list),
+[sub-agents of remote agents](./methods/nodes.md#sub-agents-of-remote-agents)).
+
+Also within 18.1 (additive method, capability and report field; capability-gated,
+so no version bump): **machine strategy**. Owner-only `remoteMachines.setStrategy
+{ strategy }` saves `"order"` (default) or `"leastBusy"` beside the ordered machine
+list; `remoteMachines.order` and the `remoteMachine:changed` `{ order }` event add
+`strategy`. Under `leastBusy` the walk and `target: "remote"` without `nodeId` try
+the rows ranked by load (agent slots, host memory and load average) instead of the
+user's order; admission and refusals are unchanged
+([machine strategy](./methods/nodes.md#machine-strategy)). The capabilities
+report's `resources` and `MachineLoad` add optional `loadAveragePercent`
+([node link](./node-link.md#capabilities-report)); no nodeProtocol version. Support
+is detected by exact integer `machineStrategy: 1`; older daemons return `-32601`
+and clients hide the picker. No store migration; the router surface gains one
+method.
+
+Also within 18.1 (behavior change, no new field, so no version bump): **effective
+provider enablement** ([rule](./methods/settings.md#effective-provider-enablement)).
+With a saved `providers.enabled` map, a disableable provider without an entry is
+now off unless it is the base provider of the effective `model.defaultProvider`;
+before, only an explicit `false` turned a provider off. No saved map still means
+every provider is on, so headless machines and cloud sandboxes are unchanged.
+Every launch gate, a machine's capabilities report and
+`host.executionContext.enabledProviderIds` follow the rule, and a
+`model.defaultProvider` change now also changes the projection and a machine's
+report. Owner clients read `enabledProviderIds` too and stop re-deriving
+enablement from settings. No method, event, field or error code changes.
+
 Also within 18.1 (additive methods and capability; capability-gated, so no version
 bump): **repository creation** ([§5.27](./methods/integrations.md#creating-repositories),
 [§5.53](./methods/repository-checkout.md#creating-a-project)).
@@ -73,6 +137,33 @@ adds the `setupRetry` / `setupRetryReply` frames
 `{ min: 7, max: 22 }`. Older daemons answer `-32601`. No store migration; the
 router surface gains one method. The documented surface is **511 / 456 / 55**.
 
+Also within 18.1 (additive methods, setting and capability; capability-gated, so
+no version bump): **local Whisper transcription**
+([§5.41](./methods/voice.md), [§5.12](./methods/settings.md)).
+`server.capabilities.localWhisper: 1`, sent only by a regular daemon built with the
+in-process whisper.cpp engine (macOS and Linux builds, not Windows), gates the `whisper` value of `voice.provider` and of
+the `voice.transcribe` `provider` param (WAV audio only; result
+`provider: "whisper"`), the TOML-backed setting `voice.whisper.model` (`tiny` |
+`base` | `base.en` | `small` | `small.en` | `large-v3-turbo-q5_0`, default `base`)
+and the owner-only router methods `voice.whisperModels.list` →
+`{ models, selected }`, `voice.whisperModels.download { model }` → `{ state }` and
+`voice.whisperModels.delete { model }` → `{ deleted }`. A model that is not
+downloaded fails `voice.transcribe` with `-32603`
+`data.code: "voice-whisper-model-missing"`; node and orchestrator daemons refuse
+with `-32003`. Older daemons answer the methods with `-32601` and reject
+`provider: "whisper"` with `-32602`. No store migration; the router surface gains
+three methods.
+
+Also within 18.1 (node link only, no router change): **home agents push to
+GitHub**. **nodeProtocol 23** lets a top-level agent in a workspace home's
+checkout carry `launch.forge`: the home checkout goes to `intent/home/<homeId>`,
+which tracks the workspace branch, and the agent gets the credential helper
+([link contract](./node-link.md#forge-in-a-home-nodeprotocol-23)). The optional
+`launch.forgeModules` gives a top-level agent's GitHub submodules their `origin`
+([link contract](./node-link.md#submodule-origins-of-a-top-level-agent)); daemons
+offer `{ min: 7, max: 23 }`. On an older link a home agent fetches through the
+backend as before. No store migration and no router change.
+
 Also within 18.1 (additive row field, no capability change): **conversation goal
 attribution** ([§5.5](./methods/agents.md#conversation-goal-attribution)). The
 presence-detected `goalSetBy: { principalId, displayName, login }` rides `AgentLite`,
@@ -89,6 +180,29 @@ metadata (capped at 100, oldest evicted), served as `AgentLite`
 `agent:updated { agentId, secretRequestResolutions }`. Secret notices are no longer
 merged with the same user's queued messages. No store migration. Daemons without it
 omit the field, and clients fall back to the transcript notice.
+
+Also within 18.1 (additive capability; no version bump): **lineage sender
+verification** ([§5.17](./methods/client-hello.md#lineage-sender-capability)).
+`server.capabilities.lineageSenderVerified: 1` announces that `messageMetadata.type`
+`"lineage_message"` / `"chief_message"` and `fromWorkspaceId` are daemon-stamped only;
+caller-supplied copies are dropped from agent and unattributed sends. Clients show a
+cross-workspace sender only with it. A composed `"lineage_message"` also carries the
+daemon-only `senderVerified: true` (additive), and clients require it per message. A
+store migration removes every copy stored before the reservation, and workspace import
+drops it, so older messages show as plain agent messages.
+
+Also within 18.1 (additive row field, create option and capability; capability-gated,
+so no version bump): **workspace lineage**
+([§5.1](./methods/workspace.md#workspace-lineage)). `server.capabilities.workspaceLineage: 1`
+gates the presence-detected `Workspace.parentWorkspaceId` row field and the
+`workspace.create { parentWorkspaceId }` option (validated before any side effect;
+`-32602 { code: "parent-workspace-not-found" }`; never written by `workspace.update`).
+`ws.workspace.proposeSibling` cards carry the proposer as `parentWorkspaceId`.
+`ws.crossWorkspace.*` admits a direct parent or child in any repository and adds the
+binding-only `listAgents`, `readConversation` and `send` (lineage relatives only), and
+`ws.workspace.details()` adds `parent` and `children`. Store migration adds
+`workspace.parent_workspace_id`. Older daemons ignore the option and omit the field. No
+method-catalog change.
 
 **Version 18.0 — guided Antigravity setup retirement (breaking).**
 Antigravity now runs the user's `agy` CLI as `agy acp` (agy 1.5.0 or later;
@@ -1847,9 +1961,11 @@ against current main when implementing; a numeric version alone is never proof o
   personal pairing URI also stays v1. See §5.49's mixed-version/race fixtures.
 - `host.executionContext.enabledProviderIds` always projects unique canonical registry
   IDs in deterministic order using the existing execution gate: only explicit false
-  disables a disableable provider. It is independent of installation, feature gates,
+  disabled a disableable provider (18.1 changes the rule for a saved map; see
+  [effective provider enablement](./methods/settings.md#effective-provider-enablement)). It is independent of installation, feature gates,
   authentication and readiness. Missing/malformed data withholds unsupported member
-  provider choices without changing current agent/model display or owner/legacy setup.
+  provider choices without changing current agent/model display (18.1 adds the owner
+  rule in [effective provider enablement](./methods/settings.md#effective-provider-enablement)).
 - `host.executionContext.gitCredentialPolicy` safely exposes the effective managed GitHub
   helper switch and owner setting name. Classified member Git/AI authorization failures
   carry owner-directed `ExecutionAuthorizationFailure`; configured is not proof of valid
@@ -2699,6 +2815,16 @@ that has idle local agents, or whose budget is over while its host still has hea
 machine also pushes its report when that answer changes. Older machines omit both fields
 and are read as before. No frame, method, event or error code changes.
 
+Also within 13.0 (additive MCP tool-result content, presence-detected; no method-catalog or
+wire-shape change, so no version bump): **PR state hints for agents**. The
+`ws.agent.snapshot()` `prs` labels (§5.5 "Per-turn agent state snapshot") may end in a
+parenthesized hint list — a blocked PR's reasons (`conflicts`, `checks failing`,
+`review required`, …) and `"<n> unpushed"` / `"diverged"` when a workspace checkout (worktree, registered git
+root, or a submodule of either) holds PR branch commits the PR head lacks — and `prs` also lists PRs only an active PR monitor tracks,
+grouped from the monitor's checklist. `ws.pr.snapshot` (§5.7) gains presence-detected
+`localAhead` and `localDiverged` with the same local-branch meaning. Local refs only, no
+fetch. Older daemons emit bare labels and omit both keys.
+
 Also within 13.0 (additive optional param, presence-detected; no method-catalog change, so no
 version bump): **host-wide browser tab listing** (§5.45). `browser.listTabs { hosted: true }`
 (no `workspaceId`) lists every open tab hosted by the caller's `client.hello` identity across
@@ -2739,6 +2865,7 @@ the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
 
 | Row | Field | Contract | App adoption |
 |---|---|---|---|
+| `AgentLite` | `steerable` | [Steering a running turn](./methods/agents.md#steering-a-running-turn) | [cloudlands-fe#5278](https://github.com/intent-hq/cloudlands-fe/pull/5278) |
 | `Workspace` | `attentionReminder` | [Workspace reminder projection (§5.1)](methods/workspace.md) | [cloudlands-fe#3308](https://github.com/intent-hq/cloudlands-fe/pull/3308) |
 | `Workspace` | `retiredAt` | [Retired workspaces](./methods/workspace.md#retired-workspaces) | Pending cloudlands-fe retired-workspaces PR (home, search and workspace view) |
 | `Workspace` | `scriptsRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home Running/Waiting groups PR |
@@ -2746,6 +2873,7 @@ the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
 | `AgentLite` | `setup` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
 | `Workspace` | `backgroundTasksRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home background-task Running PR |
 | `Workspace` | `autoArchiveDisabled` | [Auto-archive opt-out](./methods/workspace.md#auto-archive-opt-out) | Pending [cloudlands-fe#3863](https://github.com/intent-hq/cloudlands-fe/pull/3863) (Home Disable auto-archive toggle) |
+| `Workspace` | `parentWorkspaceId` | [Workspace lineage](./methods/workspace.md#workspace-lineage) | Pending cloudlands-fe workspace lineage PR (New workspace from this, Related section) |
 | `Workspace` | `plainFolder` | [Plain-folder workspaces](./methods/workspace.md#plain-folder-workspaces) | Pending cloudlands-fe plain-folder workspaces PR (Labs git toggle and hidden git UI) |
 | `AgentLite` | `pinned` | [Agent sidebar pins](./methods/agents.md) | Pending cloudlands-fe sidebar pin PR (Pin to top in the agent row menu) |
 | `AgentLite` | `permissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |

@@ -2067,6 +2067,13 @@ a kept checkout, so they need a new version. A daemon that implements it offers
 `setupRetry`, and a retry of an agent on that machine fails with
 `machine-update-required`.
 
+**nodeProtocol 23** is protocol 22 plus [forge in a home](#forge-in-a-home-nodeprotocol-23):
+`launch.forge` for a top-level agent whose `checkoutOf` names a home. A machine
+from before refuses that launch with `node-checkout-failed`, so it needs a new
+version. A daemon that implements it offers `{ min: 7, max: 23 }` on both
+sides. On a link below 23 the backend sends no `forge` with a home, and the
+agent fetches through the backend as before.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -2316,7 +2323,10 @@ and also after a backend restart, right after the next `welcome`.
 `agent.delete`, `agent.retire`, `workspace.retire` and `workspace.delete`
 return once the row is written (after the [lease end](#saved-scripts-nodeprotocol-8)'s
 script-stop wait, for a delete); they never wait for the final stop's
-acknowledgement.
+acknowledgement. The one exception is `workspace.retire` of a standalone `cow` /
+`direct` checkout, whose folder is the repository the push targets: it sends the
+final stops before it scans and removes the folder, and waits a bounded time for the
+acknowledgements ([Retired workspaces](./methods/workspace.md#retired-workspaces)).
 
 A final stop takes over a plain stop already queued for the same agent: it is
 sent with the row's `stopId`, and the plain stop's id leaves the queue. A later
@@ -2547,7 +2557,8 @@ interface LaunchCommand {
   mcpProxies?: McpProxy[];        // protocol 11 only; see User MCP servers
   compactToolDescriptions?: boolean; // see below
   checkoutOf?: string;             // protocol 13 only; see Sub-agent checkouts
-  forge?: ForgeLaunch;             // protocol 15 only, top-level agents only; see Forge token on the machine
+  forge?: ForgeLaunch;             // protocol 15 only, top-level agents only (in a home: protocol 23 only); see Forge token on the machine
+  forgeModules?: ForgeFetchModule[]; // only with forge; see Submodule origins of a top-level agent
   forgeFetch?: ForgeFetchLaunch;   // protocol 17 only, sub-agents only; see Sub-agent fetch through the backend
   forgeFetchModules?: ForgeFetchModule[]; // only with forgeFetch; see Submodules through the backend
   gitIdentity?: GitIdentity;       // any protocol; see Commit identity
@@ -3362,9 +3373,10 @@ interface LaunchCommand {
    (`finalPush` reports that push) and removes only the sharing agent's own
    directory.
 6. **Owner's final stop.** Before step 1 of the
-   [final stop](#final-stop-nodeprotocol-9), the machine stops every agent that
-   shares the owner's checkout: their script runs, then their providers, as a
-   plain stop does (each journals `exited` and pushes at exit). Then the
+   [final stop](#final-stop-nodeprotocol-9), the machine stops the script runs
+   of every agent that shares the owner's checkout, running or already
+   stopped, then the providers of those still running, as a plain stop does
+   (each journals `exited` and pushes at exit). Then the
    owner's final stop goes on as usual and removes the checkout. The backend
    gets no stop acknowledgement for those agents; their sessions stay, and
    their next launch fails `node-checkout-failed` as in 1.
@@ -3640,11 +3652,15 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
    value reaches a running provider only at its next spawn; the credential helper
    below reads the live value.
 8. **Top-level agents.** The backend sends `launch.forge` only when
-   `isSubAgent` is `false`, the link is at protocol 15, the confirmed value of
+   `isSubAgent` is `false`, the agent does not [share](#shared-checkout)
+   another agent's checkout, the link is at protocol 15, the confirmed value of
    rule 3 is a token (not `null`), and the workspace checkout's `origin` is a
-   GitHub repository (normalized to the HTTPS `remoteUrl`). Otherwise it sends
-   no `forge`, and the agent starts with no `origin`. With `forge`, the
-   machine:
+   GitHub repository (normalized to the HTTPS `remoteUrl`). For an agent in a
+   [home](#workspace-homes-nodeprotocol-19) checkout the link must also be at
+   protocol 23 ([forge in a home](#forge-in-a-home-nodeprotocol-23)).
+   Otherwise it sends no `forge`, and the agent's own checkout has no `origin`
+   (a home keeps what an earlier launch set). With `forge`, in the agent's own
+   checkout, the machine:
    1. creates (or, on a relaunch, resets) the agent-local branch
       `intent/<agentId>` at the commit it checked out and switches the
       checkout to it. The checkout cache's repository is shared by all its
@@ -3679,8 +3695,10 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
    instructions name `branch`, and tell it to pass `--head <branch>` to
    `gh pr create`. A `forge` member whose
    `remoteUrl` does not have the form above or whose `branch` is not a valid
-   branch name fails the launch with `node-checkout-failed`. A machine that
-   receives `forge` on a link below 15 rejects the frame (`node-link-protocol`).
+   branch name, or a launch with `forge` and `isSubAgent: true` or a
+   `checkoutOf` that names an agent, fails the launch with
+   `node-checkout-failed`. A machine that receives `forge` on a link below 15
+   rejects the frame (`node-link-protocol`).
 9. **Sub-agents.** A sub-agent gets no `forge` member and no credential
    helper, and its work goes back through its `head` and `wip` refs as before.
    On a link below 17 its own checkout has no `origin`. A sub-agent that
@@ -3710,6 +3728,77 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
     member: the agent starts as before, with no `GH_TOKEN`. In a workspace whose
     `origin` is not on GitHub, agents still get `GH_TOKEN` (rule 1) but no
     `forge` member.
+
+#### Submodule origins of a top-level agent
+
+```ts
+interface LaunchCommand {
+  // ...as in launch above
+  forgeModules?: ForgeFetchModule[]; // only with forge
+}
+```
+
+1. **When sent.** At each launch that carries `forge`, the backend takes the
+   [pins](#submodule-pins) of the agent's checkout: its own, or, in a
+   [home](#workspace-homes-nodeprotocol-19), the workspace checkout's current
+   pins. It sends one entry for each pin as for
+   [`forgeFetchModules`](#submodules-through-the-backend) rule 1, comparing
+   with `forge.remoteUrl`. It omits the member when the list is empty, and
+   never sends it without `forge`.
+2. **No new version.** The member is optional. A machine from before ignores
+   it, and the agent's submodules have no `origin`, as before.
+3. **Checks on the machine.** The entries are checked as `forgeFetchModules`
+   rule 3, with `forge` in place of `forgeFetch`. A member that fails the
+   checks, or that comes without `forge`, is ignored (the machine logs a
+   warning); it never fails the launch.
+4. **Origin on the machine.** For each entry populated in the checkout, with
+   no symlinked step, whose repository is that module's cache, the machine sets
+   the submodule's `origin` as [sub-agent fetch](#sub-agent-fetch-through-the-backend-nodeprotocol-17)
+   rule 4 does: an existing `origin` is never changed. There is no rewrite:
+   the agent's git reaches GitHub directly with its credential helper (rule 8),
+   so `git fetch` and `git push` work in the submodule. A failure leaves only
+   that submodule without an `origin`; it never fails the launch.
+5. **Instructions.** The agent's first turn names the submodules that have an
+   `origin` after rule 4 (set, or kept).
+
+#### Forge in a home (nodeProtocol 23)
+
+On a protocol 23 link, a top-level agent that works in a
+[home](#workspace-homes-nodeprotocol-19) checkout (`checkoutOf` names the
+home, `isSubAgent: false`) gets `launch.forge` under rule 8. The home checkout
+is shared by all agents of the workspace on the machine, so the machine
+changes it as little as it can:
+
+1. When the checkout's `HEAD` is detached (as a new home checkout is), no
+   rebase, merge, cherry-pick or revert is in progress, and the branch
+   `intent/home/<homeId>` does not exist, the machine creates
+   `intent/home/<homeId>` at the commit `HEAD` names and switches to it. The
+   files and the index do not change. A checkout on any branch stays on that
+   branch, and an existing `intent/home/<homeId>` is never reset.
+2. It sets the worktree-scoped configuration of rule 8.2 with
+   `intent/home/<homeId>` in place of `intent/<agentId>`, so a plain
+   `git push` from that branch updates `branch` on GitHub. On another branch,
+   the agent pushes with `git push -u origin <name>`.
+3. The agent gets the credential helper of rule 8.3, in its own process
+   environment. Other agents in the home do not; a sub-agent there still
+   [fetches through the backend](#sub-agent-fetch-through-the-backend-nodeprotocol-17).
+4. The machine deletes `intent/home/<homeId>` when it removes the home
+   checkout (`homeStop` or the bind-time sweep).
+5. Another agent's git can hold the shared checkout busy. A failure of steps 1
+   or 2 is logged and never fails the launch: the agent starts with its
+   credential helper, and its first turn tells it to push with
+   `git push <remoteUrl> HEAD:<branch>`.
+6. A launch without `forge` into the home (a sub-agent, or a top-level agent
+   with no token) leaves the home's branch, `origin` and upstream as an
+   earlier launch set them.
+
+The `home/head` and `home/wip` pushes do not change. The agent's first turn
+names `intent/home/<homeId>`, `branch` and `gh pr create --head <branch>`, and
+says when the checkout is not on `intent/home/<homeId>`. On a link below 23 the
+backend sends no `forge` with a home, and the agent gets `forgeFetch` as a
+sub-agent does. A machine that receives `forge` with a home on a link below 23
+rejects the frame (`node-link-protocol`); one from before 23 fails the launch
+with `node-checkout-failed`.
 
 Reply error codes:
 
@@ -4292,7 +4381,9 @@ interface HomeOpenReplyFrame {     // machine → backend; closed
    works in an agent's. A launch that arrives while the home's setup runs
    waits for `setupFinished`; for a home the machine does not hold it ends with
    `node-checkout-failed`. A sharing agent's pushes go to `home/*`, after each
-   of its turns, one push of the checkout at a time.
+   of its turns, one push of the checkout at a time. On protocol 23 a
+   top-level sharing agent can also push to GitHub
+   ([forge in a home](#forge-in-a-home-nodeprotocol-23)).
 5. **`/node/git` binding.** A home's git remote is
    `intent://ws/<workspaceId>/homes/<homeId>` (a submodule's:
    `…/homes/<homeId>/modules/<moduleKey>`), over the same
@@ -4774,9 +4865,13 @@ dropped.
   link (at most 45 s without heartbeats), every script of that binding, so a
   backend that cannot reach the machine sends nothing and waits for nothing.
   Revocation (`401` or a `1008` close) ends the link the same way. The machine
-  also stops an agent's scripts before it removes the agent's worktree,
-  including on the agent's own `stop`. In every case no script process stays on
-  the machine.
+  also stops an agent's scripts before it removes the agent's worktree (its
+  final `stop`). In every case no script process stays on the machine once its
+  agent is gone. A plain `stop` (the backend's idle reap or an eviction) stops
+  only the agent's provider: its script runs keep going and still send
+  `scriptExited`, which wakes the agent as a local run's exit does
+  (intent-hq/intent#10384). Machines before this change also stopped the
+  scripts on a plain `stop`.
 - **Mixed versions.** The machine routes `workspace_api` frames with its own
   table ([workspace API on the machine](#workspace-api-on-the-machine)), so a
   remote agent's `ws.script.*` calls reach the backend only from a machine that
@@ -4901,6 +4996,7 @@ interface MachineCapabilities {
     cpuPercent?: number;         // integer 0-100: CPU use across all cores, smoothed over the last few seconds; absent until a second sample
     memoryUsedBytes: number;     // physical memory in use
     memoryTotalBytes: number;    // physical memory installed
+    loadAveragePercent?: number; // integer >= 0: 1-minute load average per logical CPU x 100 (100 = one runnable task per CPU); absent where the platform has none
   };
   providers: {
     id: string;
@@ -4910,19 +5006,20 @@ interface MachineCapabilities {
     modelLabels?: Record<string, string>;  // display names by model id; absent from older machines and when no model has a distinct name
     modelsStale: boolean;
   }[];
-  disabledProviders?: string[];  // provider ids switched off in the machine's own providers.enabled; absent from older machines
+  disabledProviders?: string[];  // provider ids turned off by the machine's own settings; absent from older machines
   observedAt: string;            // UTC RFC 3339
 }
 ```
 
 - **Enabled providers only.** `providers` lists only the providers enabled in
-  the machine's **own** settings: a provider whose `providers.enabled[id]` is
-  explicitly `false` there is left out of the report entirely (there is no
+  the machine's **own** settings under the
+  [effective provider enablement](./methods/settings.md#effective-provider-enablement)
+  rule: a provider turned off there is left out of the report entirely (there is no
   `enabled` flag), so the backend's placement, model picker and Machines list
   never offer it. A remote launch therefore needs the provider enabled on both
   the backend (its own selection rules) and the machine.
 - **Disabled providers.** `disabledProviders` names the providers the machine
-  left out of `providers` because its own `providers.enabled[id]` is `false`,
+  left out of `providers` because its own settings turn it off,
   so the backend can tell a provider switched off on the machine from one that
   is not installed there. An id never appears in both lists. The field is
   optional and additive (no nodeProtocol version): an older machine omits it,
@@ -4947,7 +5044,8 @@ interface MachineCapabilities {
   does a provider without model discovery. Clients show a stale empty list as
   not listed yet rather than leaving the provider out; the machine's
   background refresh replaces it.
-- **Pushed on change.** When the machine's `providers.enabled` changes, it
+- **Pushed on change.** When the machine's enabled set changes (its
+  `providers.enabled` or `model.defaultProvider`), it
   updates its cached report at once (moving newly disabled providers from
   `providers` to `disabledProviders` and newly enabled ones back, with their
   launch status and `modelsStale: true`)
@@ -4971,8 +5069,8 @@ interface MachineCapabilities {
   sends an unsolicited `capabilitiesReply` on every live backend link. A burst of starts and stops therefore costs at
   most one push per 2 seconds, and every backend sees the machine-wide count
   within about 2 seconds. A change of `resources` alone pushes only when
-  `cpuPercent` or the memory in use (as a percentage of the total) moved by 5
-  points or more from the last report, and at most once every 10 seconds. The
+  `cpuPercent`, `loadAveragePercent` or the memory in use (as a percentage of
+  the total) moved by 5 points or more from the last report, and at most once every 10 seconds. The
   `welcome` of a new bind carries the current count, so a change while no link
   is live is not pushed later. Like the provider push, this adds no frame type
   and no nodeProtocol version; an older machine does not push, and the backend
@@ -4980,7 +5078,10 @@ interface MachineCapabilities {
 - **Resources.** `resources` describes the whole host (every process, not only
   agents), so a backend can tell a busy machine from an idle one. CPU is
   sampled across all cores and smoothed over the last few seconds; the first
-  report after a start or an idle gap may omit `cpuPercent`. A machine that
+  report after a start or an idle gap may omit `cpuPercent`.
+  `loadAveragePercent` is the operating system's 1-minute load average divided
+  by the logical CPU count, so it shows a queue of work that `cpuPercent`
+  (capped at 100) hides; Windows has none and omits it. A machine that
   sends `resources` also pushes its load on change, so a backend treats its
   `capacity.runningAgents` as live. It is optional and additive (no nodeProtocol version): an
   older machine omits it, and clients show nothing for it.

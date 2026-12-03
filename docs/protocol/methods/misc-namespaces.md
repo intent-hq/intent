@@ -7,8 +7,8 @@ Routing-only `workspaceId?` additions below are [prepared contract fields](../wo
 | Method | Params | Result |
 | --- | --- | --- |
 | crossWorkspace.listSiblings | workspaceId (req), includeRetired?: boolean (default false, protocol 15.2) | sibling workspaces of the given workspace; retired workspaces only with `includeRetired: true` ([Retired workspaces](./workspace.md#retired-workspaces)). Siblings are workspaces with the same non-empty GitHub `repositoryOwner`/`repositoryName` (case-insensitive, trailing `.git` tolerated) OR an identical non-empty source `repositoryPath`; a caller with neither errors as not associated with a repository |
-| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling workspace (same sibling rule as `listSiblings`; a non-sibling target is denied). Bounded: see "Bounded `crossWorkspace.readNote`" below |
-| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling workspace (same sibling rule as `listSiblings`; a non-sibling target is denied) |
+| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied). Bounded: see "Bounded `crossWorkspace.readNote`" below |
+| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied) |
 | primitive.addReference | noteId (req), semanticId (req), description (req), snapshot? | { ok, primitiveId, noteId } |
 | primitive.addCli | noteId (req), command (req), description (req), workingDirectory? | { ok, primitiveId, noteId } |
 | primitive.addPatch | noteId (req), filePath (req), diff (req), description (req) | { ok, primitiveId, noteId } |
@@ -21,6 +21,54 @@ Routing-only `workspaceId?` additions below are [prepared contract fields](../wo
 | repo.list | — (no workspaceId) | { repos: [...] } |
 | repo.remove | path (req) — no workspaceId | { removed: bool } — deletes one known-repo registry entry; `false` when the path was not registered (not an error) |
 | repo.warmCache *(v6.10)* | githubUrl (req) — no workspaceId | { started: true, owner, repo } — opportunistic **background** refresh of the daemon-managed repo cache (`.repo-cache/<owner>/<repo>`; [intent-hq/intentd#1105](https://github.com/intent-hq/intentd/pull/1105)): the RPC returns immediately while the fetch (the same `ensure_cached_repo` pipeline `workspace.create` hydrates from — fetch + prune + hard reset + recursive submodule sync, self-healing by re-clone; token resolution matching `workspace.create`) runs as a detached task. Deliberately **silent**: no `git:clone:*` frames and no events are emitted — the outcome is only logged daemon-side. **Global single-flight (never queued):** at most one opportunistic warm runs daemon-wide; a second call while one is in flight is rejected with `-32603` (`"repo cache warm already in flight for <owner>/<repo>"`) carrying machine-readable `error.data = { code: "warm-in-flight", owner, repo }` naming the repo currently being warmed, so clients key off `error.data.code` instead of prose. A missing/non-string `githubUrl`, a URL with no owner/repo pair, or an invalid owner/repo path segment (empty, `.`/`..`, leading `-`, separators) is `-32602` and never claims the single-flight slot, so a malformed URL can never block valid warms. **Never blocks `workspace.create`:** the create path is not gated by the in-flight flag — its cache ensure simply serializes behind an in-flight warm for the same repo on the existing per-repo cache lock |
+
+#### Lineage access
+
+*(Additive; `server.capabilities.workspaceLineage: 1`.)* A workspace's direct
+[lineage relatives](./workspace.md#workspace-lineage) — its parent and its children —
+pass the `crossWorkspace.readNote` / `crossWorkspace.listNotes` target check in any
+repository, in both directions. So do its **lineage siblings**: the other children of
+the same parent, while that parent is visible (it exists, is not deleted, is not the
+virtual Assistant workspace or a home record, and the caller is a member of it). Siblings
+of a deleted or invisible parent are not related. Siblings are readable but not
+messageable: `send` accepts the parent and children only. Grandparents, cousins and other
+workspaces are not relatives (they still pass the note reads when they share the
+repository). The caller must be a member of the target, and an id that names no visible
+workspace is denied as for any non-sibling. Lineage access is off while the caller's
+workspace has guest collaborators (agents act for the owner, so a guest must not reach a
+relative through them): lineage reads and sends then fail with `-32003` (forbidden);
+same-repository sibling reads are unchanged. `crossWorkspace.listSiblings` is unchanged:
+it lists same-repository siblings, not lineage siblings.
+
+Agents also get three binding-only `ws.crossWorkspace` methods (no wire method; they
+reuse the Assistant's agent reads and send) that accept lineage relatives. The two reads
+also accept lineage siblings and the caller's own workspace (it can already read its own
+agents); `send` accepts neither:
+
+- `listAgents(targetWorkspaceId, { includeCompleted? }?)` → `{ workspaceId, workspaceTitle, agents }`:
+  the target's top-level and delegated agents (`{ id, name, status, parentAgentId?, taskNoteId?, lastActivity? }`).
+- `readConversation(targetWorkspaceId, agentId, { lastN?, startTurn?, endTurn?, includeToolCalls? }?)`
+  → the same result as `ws.app.agents.readConversation`.
+- `send(targetWorkspaceId, agentId, message, priority?)` → `{ ok, agentId, agentName, workspaceId, ...sendOutcome }`:
+  queues (`"queue"`, default) or interrupts (`"interrupt"`) like `ws.agent.send`, with the
+  same one-pending-message-per-target refusal (no `replacePending`); the delivery is not
+  cancelled by an eval timeout, and the result carries a `messageId`. The
+  recipient sees an agent-origin message attributed to the sending agent and its
+  workspace: `messageMetadata` `{ type: "lineage_message", fromAgentId,
+  fromAgentName: "<agent>, workspace <workspaceId> \"<title>\"", fromWorkspaceId,
+  senderVerified: true }`. With `server.capabilities.lineageSenderVerified: 1` only the
+  daemon can stamp this type, `fromWorkspaceId` and `senderVerified`
+  ([lineage sender capability](client-hello.md#lineage-sender-capability)).
+
+A non-relative target (for `send`, a sibling too), an agent that is not in the target
+workspace, or a target the caller cannot see fails with a not-found error naming the
+lineage rule. `send` to a deleted
+agent, or from a caller that is not an active agent of this workspace, is an invalid-params
+error. `ws.workspace.details()`
+adds `parent` (`{ id, title, status, link, markdownLink }` or `null`), `children` (an
+array of the same shape, oldest first) and `siblings` (the parent's other children, same
+shape, oldest first; empty when the parent is absent or not visible). Deleted relatives,
+and siblings the caller is not a member of, are left out.
 
 **Bounded `crossWorkspace.readNote`** *(behaviour change; bounded reads, see §5.2 "Bounded note and comment reads")*. Every read
 fits the 500 KiB read payload budget. `content` and `numberedContent` carry a window of the
@@ -523,6 +571,7 @@ All methods require `workspaceId` and map `Error::NotFound` to `-32602 "Workspac
 - `instructions?: string` — repo-level instructions injected into agent prompts
 - `runScript?: string` — optional run script (reserved, no consumer in v1)
 - `archiveScript?: string` — cleanup script run once when a workspace leaves Active: on `workspace.archive` (manual or automatic), and on `workspace.delete` / `workspace.retire` of a workspace that is still Active (§5.1). Deleting or retiring an already archived workspace does not run it again; it waits for a run still in progress. `workspace.unarchive` / `workspace.restore` and the turn-start auto-unarchive also wait for a run still in progress (up to the 10-minute limit) before the workspace becomes Active, so agents never resume during cleanup; the run is never cancelled. Read from the workspace folder's `.intent/config.json`; runs in the workspace folder, before the folder is removed, with the setup script's environment (`MAIN_CHECKOUT`, `WORKTREE_PATH`, `BRANCH_NAME`, `SOURCE_BRANCH`) and a 10-minute limit. Skipped for plain-folder, skip-worktree and remote workspaces. A failure never blocks the lifecycle step; after an archive or retire the workspace `statusMessage` is set to `Archive script failed (exit code N).`, `Archive script timed out after 10 minutes.`, or `Archive script could not start.` (a `workspace:updated` delta). After a run at archive or retire, each agent of the workspace gets a one-time `[SYSTEM NOTICE]` on its next turn (which starts only after unarchive) saying the script ran, with its outcome, and pointing to `.intent/config.json` in case the workspace must be set up again (setup does not rerun on unarchive). The daemon logs `executing archive script` and `archive script finished` with the exit code.
+- `cacheWarmScript?: string` — command the daemon runs in a fresh clone of its cached copy of the repository (the copy new workspaces are created from), to download dependencies or run a baseline build. Every `workspace.repoCacheRefreshHours` (default 24; `0` = off) an hourly upkeep pass re-clones each cached repository that a live (non-archived) workspace uses and whose default branch sets this key, runs the script there (working directory = the clone root, `INTENT_REPO_CACHE_WARM=1`, a 1-hour limit, the setup script's shell), and on exit code 0 swaps the clone in under the cache lock; on failure the previous copy stays and the next attempt waits a full interval. A warmed copy keeps its git-ignored files when a later `workspace.create` refreshes it, and copy-on-write (`cow`) checkouts copy them; `direct` checkouts do not. The same pass deletes cached repositories no live workspace uses (not one used in the last hour). Not run on orchestrators or node-mode daemons. The daemon logs `executing repo cache warm script`, `repo cache warmed`, and `repo cache warm script failed` with the exit code and output tail.
 - `scripts?: Array<{ id, name, command, mode, cwd?, env?, category?, autoStart? }>` — repo script definitions used to bootstrap workspace scripts when none exist
 
 The `defaultAutoCommit` field mentioned in early drafts was **not implemented** in the initial port.

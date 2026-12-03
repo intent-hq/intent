@@ -113,15 +113,18 @@ return { dispatch: false };`,
 ```
 
 Call `ws.browser.listTabs` and reuse a matching tab; otherwise open
-`http://daemon.localhost:<DEV_PORT>/`. A first tunneled open of a fresh, pre-warmed app
-takes roughly one to three minutes to hydrate depending on host load. Keep waiting if the
-splash remains; do not restart. Keep the tab open for HMR.
+`http://daemon.localhost:<DEV_PORT>/`. A first tunneled open of a fresh app loads about
+3,250 modules and takes one to three minutes on a slow link (`pnpm sandbox:load` in
+cloudlands-fe checks it). Keep waiting if the splash remains; do not restart. Keep the tab
+open for HMR.
 
 ### Prove
 
 Capture a named preview with `make sandbox-shot PREVIEW=<id> STATE=<state>` (`THEME`, `WIDTH`, `OUT`);
 use `ws.browser.screenshot` only for the full app (`make sandbox-seed` gives a stack sandbox a
-note with sample links; cloudlands-fe#4851 shipped without them). Append evidence to the task note:
+note with sample links; cloudlands-fe#4851 shipped without them; `MIRROR=1|agent` adds a tab from
+another computer, `MIRROR_HOLD=1` keeps that computer online — intent#10555 took an hour to fake one).
+Append evidence to the task note:
 
 | Claim | Command | Result | Artifact |
 |---|---|---|---|
@@ -197,18 +200,22 @@ target, a documented method) merges only once the auto-bump pins that change
 [cloudlands-fe#4146](https://github.com/intent-hq/cloudlands-fe/pull/4146);
 `check-makefile-targets` catches only missing targets). `scripts/pin-includes.sh
 <component> <merge-sha>` (`make pin-includes`) exits 0 once main's pin includes the
-component's merge commit, 3 until then and 4 on a transient GitHub error; wait with:
+component's merge commit, 3 until then and 4 on a transient GitHub error; wait with the
+snippet below. Its first run only arms the hook: `ws.hook.schedule` runs the code at once
+inside the 30 s `workspace_api` call limit, and a slow script there times the call out
+with no hook registered (`ws.hook.list()` empty; the shipped-in wait on 2026-12-02):
 
 ```javascript
 await ws.hook.schedule({
   name: "Wait for component pin",
   delayMs: 300_000,
   ttlMs: 14_400_000,
-  code: `const run = await ws.host.exec({
-  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 60_000,
+  code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
+const run = await ws.host.exec({
+  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 50_000,
 });
 if (run.exitCode === 0) return { dispatch: true, message: "Pinned: " + run.stdout.trim() };
-if (run.exitCode === 3 || run.exitCode === 4) return { dispatch: false };
+if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
 throw new Error("pin-includes failed (exit " + run.exitCode + "): " + run.stderr.trim());`,
 });
 ```
@@ -279,6 +286,10 @@ with no rollback.
     permission, `gh pr merge --squash --auto` enqueues once pending checks pass (its
     "merge strategy … is set by the merge queue" output is informational). A red gate
     cannot enter, and the queue reruns CI on the merged tree (`merge_group`).
+    Before enqueueing, read `repos.<name>.overlappingPrs` in `STATUS_JSON=1 make status`
+    (open PRs editing files your branch changes): rebase onto them, coordinate, or wait
+    ([cloudlands-fe#5331](https://github.com/intent-hq/cloudlands-fe/pull/5331) was ejected
+    behind #5332 over shared eslint-rules files, ~77 min).
   - A monorepo PR with any unresolved review thread stays BLOCKED outside the queue
     ([intent-hq/intent#4959](https://github.com/intent-hq/intent/issues/4959)): confirm
     `ws.pr.snapshot(N).requirements.threads.unresolved` is 0 before enqueueing.
@@ -368,20 +379,21 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
   duplicate fixes intentd#3884/#3886); exits 6 when release-plz confirmed the intentd commit
   needs no release — close with a status saying it rides the next one. Never block a turn polling —
   schedule this hook after replacing the placeholders (drop the pair for a component
-  you did not change):
+  you did not change; like the pin wait, its first run only arms it):
 
   ```javascript
   await ws.hook.schedule({
     name: "Wait for shipped alpha",
     delayMs: 600_000,
     ttlMs: 21_600_000,
-    code: `const run = await ws.host.exec({
-    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 120_000,
+    code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
+  const run = await ws.host.exec({
+    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 50_000,
   });
   if (run.exitCode === 0) return { dispatch: true, message: "Shipped in cloudlands-fe " + run.stdout.trim() };
   if (run.exitCode === 5) return { dispatch: true, message: "Release pipeline stuck — a person must act as this says (re-run the named run, or fix a repeated failure): " + run.stderr.trim() };
   if (run.exitCode === 6) return { dispatch: true, message: "No intentd release coming — the change rides the next intentd release: " + run.stderr.trim() };
-  if (run.exitCode === 3 || run.exitCode === 4) return { dispatch: false };
+  if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
   throw new Error("shipped-in failed (exit " + run.exitCode + "): " + run.stderr.trim());`,
   });
   ```
