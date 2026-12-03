@@ -552,7 +552,7 @@ FE_BUILD_HEAP_MB ?= 16384
 .PHONY: all help doctor bootstrap-dev-host ensure-submodules ensure-intentd-submodule ensure-fe-submodule ensure-ios-submodule \
 	ensure-fe-toolchain fe-verify-changed \
 	update \
-	build build-intentd build-sidecar gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
+	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check clean clean-dev \
 	sweep sweep-all sweep-gates seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
@@ -743,6 +743,12 @@ build: build-intentd ## Build the Rust workspace (packages/intentd)
 
 build-intentd: ensure-intentd-submodule
 	cd $(INTENTD_DIR) && bash "$(CURDIR)/scripts/with-sccache.sh" cargo build --workspace --jobs $(BUILD_JOBS)
+
+# Intent runs this (.intent/config.json cacheWarmScript) in a fresh clone of its
+# repo cache, so copy-on-write workspace checkouts start with FE deps and a
+# built intentd target/.
+warm-cache: ensure-submodules build-intentd ## Install FE deps and build intentd (the repo cache warm script)
+	@$(FE_DEPS_FRESH) || (echo "[warm-cache] $(FE_DEPS_INSTALL_MSG)" && cd "$(FE_DIR)" && corepack pnpm install --frozen-lockfile)
 
 fmt: ensure-intentd-submodule ## cargo fmt --check
 	cd "$(INTENTD_DIR)" && cargo fmt --check

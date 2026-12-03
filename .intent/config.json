@@ -1,6 +1,7 @@
 {
   "setupScript": "#!/bin/bash\n# Workspace setup lives in scripts/workspace-setup.sh: it copies env files from\n# $MAIN_CHECKOUT, initializes submodules and installs Rust tooling when missing.\n# Available variables: $MAIN_CHECKOUT, $WORKTREE_PATH, $BRANCH_NAME, $SOURCE_BRANCH\nif [ -f scripts/workspace-setup.sh ]; then\n  exec bash scripts/workspace-setup.sh\nfi\n# Branches older than the script: initialize submodules only.\nmake ensure-submodules",
   "archiveScript": "#!/bin/bash\n# Frees disk on archive: deletes regenerable build output (Rust target/,\n# node_modules/, dist/, ...). Unarchiving means rebuilding. See the script.\nexec bash scripts/workspace-archive.sh",
+  "cacheWarmScript": "make warm-cache",
   "scripts": [
     {
       "name": "build-intentd",
