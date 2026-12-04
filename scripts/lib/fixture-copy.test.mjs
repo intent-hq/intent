@@ -31,6 +31,7 @@ function commitToy(root, doc, file = path.join(SOURCE, 'data.json')) {
 
 const commitCopy = (overrides = {}) => defineFixtureCopy({
   name: 'toy',
+  script: 'scripts/toy-contract.mjs',
   sourcePath: SOURCE,
   provenance: 'commit',
   files: ['data.json'],
@@ -49,6 +50,7 @@ const commitCopy = (overrides = {}) => defineFixtureCopy({
 
 const revisionCopy = () => defineFixtureCopy({
   name: 'toy-routing',
+  script: 'scripts/toy-routing-contract.mjs',
   sourcePath: REVISION_SOURCE,
   provenance: 'revision',
   copies: { alpha: { file: 'tests/fixtures/toy-routing.json' } },
@@ -66,7 +68,7 @@ test('blobId equals the Git blob id', (t) => {
 });
 
 test('defineFixtureCopy rejects unsafe or incomplete specs', () => {
-  const base = { name: 'toy', sourcePath: SOURCE, provenance: 'commit', files: ['a.json'],
+  const base = { name: 'toy', script: 'scripts/toy-contract.mjs', sourcePath: SOURCE, provenance: 'commit', files: ['a.json'],
     copies: { alpha: { directory: 'd', lock: 'l.json' } }, validate: () => '' };
   assert.ok(isFixtureCopy(defineFixtureCopy(base)));
   for (const [change, pattern] of [
@@ -78,6 +80,9 @@ test('defineFixtureCopy rejects unsafe or incomplete specs', () => {
     [{ copies: {} }, /at least one component/],
     [{ files: [] }, /copied file names/],
     [{ validate: undefined }, /validate/],
+    [{ script: undefined }, /script must be the contract script/],
+    [{ script: 'scripts/../toy.mjs' }, /without '\.\.'/],
+    [{ script: 'tools/toy.mjs' }, /script must be the contract script/],
   ]) {
     assert.throws(() => defineFixtureCopy({ ...base, ...change }), pattern, JSON.stringify(change));
   }
@@ -250,6 +255,7 @@ test('revision: a lagging copy outside a shallow checkout\'s history only warns 
 const FILE_SOURCE = 'docs/protocol/fixtures/toy/cases.json';
 const fileCopy = (overrides = {}) => defineFixtureCopy({
   name: 'toy-file',
+  script: 'scripts/toy-file-contract.mjs',
   sourcePath: FILE_SOURCE,
   provenance: 'commit',
   copies: { alpha: { file: 'tests/fixtures/toy-cases.json', lock: 'tests/fixtures/toy-cases.lock.json' } },

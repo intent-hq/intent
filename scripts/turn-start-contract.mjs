@@ -103,6 +103,7 @@ export function readFixture(file) {
 
 export const COPY = defineFixtureCopy({
   name: 'turn-start',
+  script: 'scripts/turn-start-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {

@@ -12,6 +12,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 export const COPY = defineFixtureCopy({
   name: 'scripts-compact',
+  script: 'scripts/scripts-compact-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {

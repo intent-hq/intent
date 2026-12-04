@@ -270,6 +270,7 @@ export function readCorpus(directory) {
 
 export const COPY = defineFixtureCopy({
   name: 'backend-keychain',
+  script: 'scripts/backend-keychain-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   files: FILES,

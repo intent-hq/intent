@@ -73,6 +73,7 @@ export function readFixture(file) {
 
 export const COPY = defineFixtureCopy({
   name: 'hello-capabilities',
+  script: 'scripts/hello-capabilities-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {
