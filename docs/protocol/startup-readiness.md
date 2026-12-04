@@ -127,9 +127,18 @@ replay. Unknown method errors return to ordinary `-32601` handling after readine
 | `progress` | Optional `{ completedNotes, totalNotes, processedSourceBytes, totalSourceBytes }`; all nonnegative safe integers, omitted until a complete work inventory is known. |
 | `estimatedRemainingMs` | Optional nonnegative safe integer, indexing-only estimate for remaining **note indexing**, not time to ready. Omitted when unreliable; never null. |
 | `finalizingStep` | Required only in finalizing: `anchors`, `committing`, or `services`. No estimate for these steps. |
+| `preparingStep` | Optional, only in preparing: `recoveringDatabase` (replaying the database log a previous run left behind) or `migratingDatabase` (applying pending schema migrations). Absent between and outside these steps. No counts or estimate. |
 | `failure` | Required only in failed: `{ code: "startup-failed", message: "Daemon startup failed. Check daemon logs." }`. Raw SQLite/path/token/note details stay in daemon logs. |
 
 Preparing includes database opening/migration and inventory/profile preparation.
+While one of the named slow preparing steps runs, the snapshot carries
+`preparingStep`; each step is a single opaque SQLite operation, so it reports no
+counts, percentage or estimate. The daemon sets it only when the step has work
+(a leftover log to replay, at least one pending migration) and clears it when the
+step ends. Entering, changing or clearing the step resets `progressAgeMs`, not
+`phaseElapsedMs`. Clients treat an unknown `preparingStep` value as absent and show
+generic preparing UI; older clients ignore the field. The step names describe work,
+not time to ready: a long step with fresh successful polls is a live daemon.
 The current daemon rebuilds no note indexes at startup, so it never publishes
 `indexing`, `progress`, `estimatedRemainingMs` or the `anchors` finalizing step;
 they remain valid schema-1 values that clients must keep tolerating, with the

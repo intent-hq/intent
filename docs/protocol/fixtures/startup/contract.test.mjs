@@ -14,7 +14,7 @@ const integer = n => assert.ok(Number.isSafeInteger(n) && n >= 0);
 function validate(s) {
   const fields = new Set(['startupStatus', 'attemptId', 'phase', 'elapsedMs',
     'phaseElapsedMs', 'progressAgeMs', 'retryAfterMs', 'progress',
-    'estimatedRemainingMs', 'finalizingStep', 'failure', 'daemonVersion']);
+    'estimatedRemainingMs', 'finalizingStep', 'preparingStep', 'failure', 'daemonVersion']);
   assert.ok(Object.keys(s).every(key => fields.has(key)));
   assert.equal(s.startupStatus, 1);
   assert.ok(typeof s.attemptId === 'string' && s.attemptId.length > 0);
@@ -51,6 +51,11 @@ function validate(s) {
   if ('finalizingStep' in s) {
     assert.ok(['anchors', 'committing', 'services'].includes(s.finalizingStep));
   }
+  if ('preparingStep' in s) {
+    assert.equal(s.phase, 'preparing');
+    assert.ok(['recoveringDatabase', 'migratingDatabase'].includes(s.preparingStep));
+    assert.ok(!('progress' in s) && !('estimatedRemainingMs' in s));
+  }
   assert.equal('failure' in s, s.phase === 'failed');
   if (s.failure) assert.deepEqual(s.failure, {
     code: 'startup-failed', message: 'Daemon startup failed. Check daemon logs.',
@@ -75,6 +80,18 @@ test('no fabricated ETA; completed work remains distinguishable from commit and 
   assert.notEqual(committing.phase, 'ready');
   assert.deepEqual(byName.get('failed').progress, committing.progress);
   assert.equal(byName.get('nothing-to-rebuild').progress.totalNotes, 0);
+});
+
+test('named preparing steps are indeterminate and preparing-only', () => {
+  for (const name of ['preparing-recovering-database', 'preparing-migrating-database']) {
+    const step = byName.get(name);
+    assert.equal(step.phase, 'preparing');
+    assert.ok(step.progressAgeMs < step.phaseElapsedMs);
+  }
+  assert.ok(!('preparingStep' in byName.get('preparing')));
+  assert.throws(() => validate({ ...byName.get('finalizing-committing'), preparingStep: 'migratingDatabase' }));
+  assert.throws(() => validate({ ...byName.get('preparing-migrating-database'),
+    progress: { completedNotes: 1, totalNotes: 2, processedSourceBytes: 0, totalSourceBytes: 0 } }));
 });
 
 test('restart has new identity and resets measured progress', () => {
