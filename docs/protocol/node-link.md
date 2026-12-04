@@ -2979,8 +2979,9 @@ machine streams one progress line per module ("Fetching packages/intentd…") as
 #### Cache seeding from GitHub
 
 Before it fetches a **new** checkout from the backend, the machine may seed its
-caches from GitHub, so the backend's upload-pack sends only what GitHub lacks
-(unpushed commits). This is machine-local and changes no frame.
+caches from GitHub's default branch, so the backend's upload-pack sends only
+objects that branch lacks: unpushed commits, and commits that are only on other
+GitHub branches or tags. This is machine-local and changes no frame.
 
 1. **Source.** The superproject's URL is `launch.forge.remoteUrl`, else
    `launch.forgeFetch.remoteUrl`; a pin's is the `remoteUrl` of the
@@ -2992,7 +2993,8 @@ caches from GitHub, so the backend's upload-pack sends only what GitHub lacks
    new cloud machine seeds every time.
 3. **Fetch.** The machine daemon fetches GitHub's default branch (`HEAD`) into
    `refs/intent/forge-seed/HEAD` of that cache, all repositories at once,
-   each bounded by 300 s, offering the machine's
+   each bounded by 300 s and stopped sooner when it stalls (under 1 KiB/s for
+   30 s). Other git work on the machine does not wait for it. It offers the machine's
    [forge token](#forge-token-on-the-machine-nodeprotocol-15) when it holds one
    (anonymous otherwise). The agent process gets no credential from this. The
    ref is outside every agent prefix; git offers its history as `have`s in the
