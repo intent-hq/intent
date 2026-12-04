@@ -112,7 +112,7 @@ For clean archived workspaces that exist in the database, deletion retires the c
 
 #### `storage.runCleanup`
 
-Runs one immediate evaluation pass of the proactive cleanup algorithm, deleting eligible items in priority order (`tier ASC, bytes DESC`, at most 100 items per call) until `availableBytes >= storage.targetFreeSpaceGb` (re-checking available volume space between deletions) or all eligible items are exhausted. If `availableBytes` already meets or exceeds `storage.targetFreeSpaceGb`, deletes nothing and returns an empty `deleted` array. With `dryRun: true`, computes and returns the exact same target-bounded deletion plan (capped at 100 items) without removing files.
+Runs one immediate evaluation pass of the proactive cleanup algorithm, deleting eligible items in priority order (`tier ASC, bytes DESC`, at most 100 items per call) until `availableBytes` reaches the effective free-space target `max(storage.targetFreeSpaceGb, storage.lowSpaceThresholdGb)` (re-checking available volume space between deletions) or all eligible items are exhausted. If `availableBytes` already meets or exceeds that effective target, deletes nothing and returns an empty `deleted` array. With `dryRun: true`, computes and returns the exact same target-bounded deletion plan (capped at 100 items) without removing files.
 
 #### Priority tiers and exclusions
 

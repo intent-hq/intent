@@ -162,7 +162,7 @@ never persisted or echoed back as the value. Writing that number explicitly via
 | --- | --- | --- |
 | Proactive cleanup: `storage.autoCleanupEnabled` | Boolean; enables automatic deletion of eligible items when space is low or predicted to run out. | `false` (off by default; opt-in). |
 | Low-space threshold: `storage.lowSpaceThresholdGb` | Integer GiB (`1..=500`); available space below this triggers proactive cleanup. | `10` |
-| Target free space: `storage.targetFreeSpaceGb` | Integer GiB (`2..=1000`); proactive cleanup deletes prioritized items until free space reaches this target. | `20` |
+| Target free space: `storage.targetFreeSpaceGb` | Integer GiB (`2..=1000`); proactive and on-demand cleanup delete prioritized items until free space reaches the effective target `max(storage.targetFreeSpaceGb, storage.lowSpaceThresholdGb)`. | `20` |
 | Prediction horizon: `storage.predictHorizonHours` | Integer hours (`1..=168`); triggers cleanup when current consumption rate predicts running out within this horizon. | `4` |
 | Idle artifact age: `storage.idleArtifactAgeHours` | Integer hours (`1..=720`); minimum idle age before untracked build artifacts in non-archived workspaces become eligible. | `24` |
 | Include archived workspaces: `storage.autoCleanupIncludeArchivedWorkspaces` | Boolean; allows proactive cleanup to also retire clean archived workspaces (Tier 5) when Tiers 1–4 are not enough. | `false` |
