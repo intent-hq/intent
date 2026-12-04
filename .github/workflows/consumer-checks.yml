@@ -311,6 +311,16 @@ jobs:
           INTENT_SCCACHE_TOKEN: ${{ secrets.INTENT_SCCACHE_TOKEN }}
           INTENT_SCCACHE_MODE: ${{ vars.INTENT_SCCACHE_MODE }}
         run: python3 packages/intentd/scripts/setup-sccache.py
+      # whisper.cpp (intentd's local Whisper) builds with CMake, which some
+      # runners lack. Like setup-sccache.py this is the intentd checkout's
+      # script; a checkout that predates it (no local Whisper) skips the step.
+      - name: Ensure CMake (whisper.cpp build)
+        if: github.event_name == 'merge_group' && steps.monorepo.outcome == 'success'
+        shell: bash
+        run: |
+          if [ -f packages/intentd/scripts/ensure-cmake.py ]; then
+            python3 packages/intentd/scripts/ensure-cmake.py
+          fi
       - name: Install the selected renderer dependencies
         if: github.event_name == 'merge_group' && steps.monorepo.outcome == 'success'
         working-directory: packages/cloudlands-fe
