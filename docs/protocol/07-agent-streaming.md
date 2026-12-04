@@ -369,7 +369,9 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
 - **Stable block ids.** Every assistant block carries a synthetic `id` of `{messageId}:{blockIndex}`
   (the assistant message UUIDv7 minted at turn start + the 0-based index in the coalesced block
   array). Snapshot blocks and live deltas derive the same id, so deltas patch the snapshot exactly.
-  Non-assistant blocks carry the same stable synthetic `{messageId}:{index}` id: rows persisted
+  Clients must treat the id as opaque: the closed row of a steer split keeps the ids its finished
+  blocks streamed under, so the index suffix can differ from the block's position there (§5.5
+  "Steered row order"). Non-assistant blocks carry the same stable synthetic `{messageId}:{index}` id: rows persisted
   id-less get it stamped at serve time by `agent.getConversation` (§5.5;
   [monorepo#1114](https://github.com/intent-hq/monorepo/issues/1114),
   [intent-hq/intentd#781](https://github.com/intent-hq/intentd/pull/781)), so **every** block on

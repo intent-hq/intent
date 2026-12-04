@@ -1479,7 +1479,9 @@ adds the steered row also completes the closed row (`streamingComplete`, `messag
 the turn is still running, so clients keep showing it as busy. The next block delta
 belongs to the new row. Every finished block stays in the closed row, in order and
 with its id. Only a tool call that is still running at the steer moves to the new row,
-with its result block, so its later updates patch that row; a tool call the provider
+with its result and proposal blocks, so its later updates patch that row; the moved
+blocks get new ids in that row, and the closed row's ids keep their old index suffix
+even where a block moved up (§7.1 "Stable block ids"); a tool call the provider
 abandoned (it never finishes) moves at each steer the same way. The turn stays whole
 (one assistant row, the steered row before it) when a running call's block already had
 its large payload stored, when an interrupt is flushing the turn, or for output that
