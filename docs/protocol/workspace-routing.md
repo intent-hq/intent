@@ -180,6 +180,7 @@ into wire methods.
 | `backends.report`, `backends.relayCall`, `agent.rpcMethods` | Exclude | — | Daemon-wide Assistant backend registry, relay and method classes; no workspace scope. |
 | `agent.importableSessions.list` | Exclude | — | Host-wide inventory of the sessions in the daemon host's provider stores; it has no workspace scope. |
 | `unsloth.status`, `unsloth.stop` | Exclude | — | Shared daemon process management. |
+| `storage.status`, `storage.scan`, `storage.delete`, `storage.runCleanup` | Exclude | — | Daemon-global host disk monitoring and storage cleanup (§5.61); owner-only, no workspace routing field. |
 | `voice.whisperModels.list`, `voice.whisperModels.download`, `voice.whisperModels.delete` | Exclude | — | Local Whisper model files (§5.41) on the contacted daemon's host: daemon-global, no workspace field. |
 | `workspace.list`, `workspace.findByPullRequest`, `workspace.subscribe`, `workspace.unsubscribe`, `agent.listActive`, `agent.listInterrupted`, `agent.memoryUsage`, `agent.resolveInterrupted`, `stats.getUsage`, `stats.getRateHistory`, `crossWorkspace.listSiblings` | Exclude | — | Global discovery, combined views or cross-backend batch operations require aggregation policy. |
 | `search.notes`, `search.messages`, `search.events`, `events.subscribe`, `events.unsubscribe`, `search.cancel` | Exclude | — | Global/unscoped search or event registration and its teardown/cancellation. |

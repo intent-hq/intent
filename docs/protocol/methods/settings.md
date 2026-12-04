@@ -156,6 +156,17 @@ never persisted or echoed back as the value. Writing that number explicitly via
 | Auto-archive: `workspace.autoArchiveIdleAfterDays` | Optional non-negative integer number of days. `0` turns the sweep off. | Absent means **0**: the sweep is off by default. `defaultValue` advertises `0`, and the absent key reads `value: 0` with `origin: "default"`; `settings.reset` removes the key, returning to that default. Clients that offer a toggle suggest 7 days when turning it on. Daemons before the default-off change advertise and default to `7`, so clients read the advertised `defaultValue` rather than assuming one. |
 | Purge: `workspace.purgeArchivedAfterDays` | Optional positive integer number of days. | Absent (or `null`) means **off**: the daemon never purges a workspace folder automatically. `settings.reset` removes the key and returns `value: null`. Clients that offer a toggle suggest 7 days when turning it on. The purge covers `worktree` checkouts and daemon-owned standalone `cow` / `direct` checkouts, the latter only when nothing in the folder is missing from a remote ([Retired workspaces](./workspace.md#retired-workspaces)). |
 
+**Storage monitoring and proactive cleanup settings (additive).** Six TOML-backed `[storage]` settings configure periodic disk-pressure cleanup (§5.61):
+
+| Setting | Value | Default / clear |
+| --- | --- | --- |
+| Proactive cleanup: `storage.autoCleanupEnabled` | Boolean; enables automatic deletion of eligible items when space is low or predicted to run out. | `false` (off by default; opt-in). |
+| Low-space threshold: `storage.lowSpaceThresholdGb` | Integer GiB (`1..=500`); available space below this triggers proactive cleanup. | `10` |
+| Target free space: `storage.targetFreeSpaceGb` | Integer GiB (`2..=1000`); proactive and on-demand cleanup delete prioritized items until free space reaches the effective target `max(storage.targetFreeSpaceGb, storage.lowSpaceThresholdGb)`. | `20` |
+| Prediction horizon: `storage.predictHorizonHours` | Integer hours (`1..=168`); triggers cleanup when current consumption rate predicts running out within this horizon. | `4` |
+| Idle artifact age: `storage.idleArtifactAgeHours` | Integer hours (`1..=720`); minimum idle age before untracked build artifacts in non-archived workspaces become eligible. | `24` |
+| Include archived workspaces: `storage.autoCleanupIncludeArchivedWorkspaces` | Boolean; allows proactive cleanup to also retire clean archived workspaces (Tier 5) when Tiers 1–4 are not enough. | `false` |
+
 `settings.update` rejects negative and non-integer values for both keys, and zero for
 `workspace.purgeArchivedAfterDays`, with `-32602`. Turning auto-archive off is an explicit
 `0`, never `null` (which is the default).

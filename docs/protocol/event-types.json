@@ -154,6 +154,8 @@
     "sourceControl:auth-changed",
     "spec:updated",
     "specialists:changed",
+    "storage:cleanup-completed",
+    "storage:updated",
     "task:agent-linked",
     "task:agent-unlinked",
     "task:created",
