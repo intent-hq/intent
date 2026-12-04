@@ -181,6 +181,17 @@ metadata (capped at 100, oldest evicted), served as `AgentLite`
 merged with the same user's queued messages. No store migration. Daemons without it
 omit the field, and clients fall back to the transcript notice.
 
+Also within 18.1 (additive method, result field and capability; no version bump):
+**attachment reads** ([§5.9](./methods/files-terminal-browser.md#59-browser-terminal-file)).
+`server.capabilities.attachmentReadChunks: 1` announces the read-only router method
+`file.readAttachment { workspaceId, attachmentId, offset, length }` → `{ workspaceId,
+attachmentId, size, offset, bytesRead, data, imageType? }`: windows of 1–196608 bytes,
+attachments up to 25 MiB, the attachment's workspace and the caller's membership checked
+on every call, `imageType` only from the file's leading bytes, and no copy, write or host
+path. With it, `file.getAttachmentInfo { attachmentId, workspaceId }` refuses another
+workspace's attachment as an unknown id and adds `workspaceId` to its result. 498 router
+methods, 554 total.
+
 Also within 18.1 (additive capability; no version bump): **lineage sender
 verification** ([§5.17](./methods/client-hello.md#lineage-sender-capability)).
 `server.capabilities.lineageSenderVerified: 1` announces that `messageMetadata.type`

@@ -507,6 +507,15 @@ row field, the `workspace.create { parentWorkspaceId }` option and the lineage a
 rule of `ws.crossWorkspace.*`. Accept exactly integer `1`. Without it, clients hide
 "start from this workspace" lineage and send no `parentWorkspaceId`.
 
+#### Attachment read capability
+
+*(Additive.)* `server.capabilities.attachmentReadChunks: 1` announces
+[attachment reads](files-terminal-browser.md#59-browser-terminal-file): the read-only
+`file.readAttachment` method and the workspace-bound `file.getAttachmentInfo
+{ attachmentId, workspaceId }` lookup, whose result then carries `workspaceId`. Accept
+exactly integer `1`. Without it, clients send no `file.readAttachment` and do not read an
+attachment through `file.readChunk` on its registry `path` instead.
+
 #### Lineage sender capability
 
 *(Additive.)* `server.capabilities.lineageSenderVerified: 1` announces that only the

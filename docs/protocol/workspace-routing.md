@@ -57,7 +57,9 @@ Existing semantic fields take precedence over generic injection:
   `repoPath` call carries the real originating workspace without changing the path.
 - `file.getAttachmentInfo` keeps exactly one selector: `attachmentId`, or
   `workspaceId` plus `idempotencyKey`. Workspace callers also carry the originating
-  ID on the attachment-ID arm; it does not switch selectors or change lookup.
+  ID on the attachment-ID arm; it does not switch selectors. With
+  `attachmentReadChunks: 1` it binds the lookup to that workspace (§5.9 "Attachment
+  reads").
 
 No blanket parameter injection is permitted. Workspace-originated reads with
 daemon-wide results still carry routing context. Pre-workspace and direct global
@@ -132,7 +134,8 @@ into wire methods.
 | `scriptMonitor.list`, `scriptMonitor.get`, `scriptMonitor.cancel`, `scriptMonitor.cancelRun`, `script.list`, `script.get`, `script.create`, `script.archive`, `script.restore`, `script.remove`, `script.start`, `script.stop`, `script.restart`, `script.status`, `script.output`, `script.run` | Propagate | `workspaceId` | Capture context for script lifetime, output, stop and restart. |
 | `event.query`, `event.agentActivity`, `event.workspaceSummary` | Propagate | `workspaceId` | Existing workspace event queries. |
 | `file.read`, `file.readChunk`, `file.write`, `file.list`, `file.tree`, `file.delete`, `file.mkdir`, `file.rename`, `file.exists`, `file.stat`, `file.placeAttachment`, `file.attachmentUpload.begin` | Propagate | `workspaceId` | Existing workspace file and attachment creation operations. |
-| `file.getAttachmentInfo` | Propagate | `workspaceId` | Required with `idempotencyKey`; also carry alongside `attachmentId` for workspace calls without changing that selector's lookup. |
+| `file.getAttachmentInfo` | Propagate | `workspaceId` | Required with `idempotencyKey`; also carry alongside `attachmentId` for workspace calls. With `attachmentReadChunks: 1` it binds that lookup to the workspace. |
+| `file.readAttachment` | Propagate | `workspaceId` | Required; the attachment must belong to it (§5.9 "Attachment reads"). |
 | `terminal.create`, `terminal.list`, `terminal.readOutput` | Propagate | `workspaceId` | Existing workspace terminal operations. |
 | `search.inFiles`, `search.fileNames`, `search.codebase` | Propagate | `workspaceId` | Existing scoped searches; preserve it for progress and cancellation. |
 | `search.notes`, `search.messages`, `search.events`, `events.subscribe` | Propagate | `workspaceId` | Only the variant already filtered to one workspace; never inject a filter into a global query. `search.notes` scoping requires its indexed contract (§5.15); legacy daemons ignore that filter. |
