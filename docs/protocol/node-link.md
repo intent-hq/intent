@@ -3053,8 +3053,9 @@ interface WarmCommand {         // closed: unknown or mistyped members are node-
    the setup script, the machine copies the template's **ignored directories**
    (`git ls-files --others --ignored --exclude-standard --directory`), in the
    superproject and in each pin both have, to the same paths in the checkout.
-   It skips a path the checkout already has and never copies through a
-   symlink. Files, untracked paths that are not ignored and git state are never
+   It copies only a directory that the checkout's own ignore rules also
+   ignore (`git check-ignore`; the template may be at another commit), skips a
+   path the checkout already has and never copies through a symlink. Files, untracked paths that are not ignored and git state are never
    copied, so the checkout's git status is unchanged. The setup output shows
    "Copied the warm build output in Ns"; a failed copy shows "Could not copy
    the warm build output; setup runs without it" and the launch goes on.
