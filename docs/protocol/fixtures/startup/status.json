@@ -24,6 +24,54 @@
       }
     },
     {
+      "name": "preparing-recovering-database",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "method": "system.startupStatus",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "result": {
+          "startupStatus": 1,
+          "attemptId": "boot-a",
+          "phase": "preparing",
+          "elapsedMs": 45200,
+          "phaseElapsedMs": 45200,
+          "progressAgeMs": 45000,
+          "retryAfterMs": 1000,
+          "preparingStep": "recoveringDatabase",
+          "daemonVersion": "0.10.47"
+        }
+      }
+    },
+    {
+      "name": "preparing-migrating-database",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "method": "system.startupStatus",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "result": {
+          "startupStatus": 1,
+          "attemptId": "boot-a",
+          "phase": "preparing",
+          "elapsedMs": 270000,
+          "phaseElapsedMs": 270000,
+          "progressAgeMs": 268500,
+          "retryAfterMs": 1000,
+          "preparingStep": "migratingDatabase",
+          "daemonVersion": "0.10.47"
+        }
+      }
+    },
+    {
       "name": "indexing-with-estimate",
       "request": {
         "jsonrpc": "2.0",
