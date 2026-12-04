@@ -29,7 +29,8 @@ MONOREPO_TARGETS (prerequisites, ``$(MAKE)`` calls, the variables a reached
 recipe expands), collect monorepo ``scripts/<name>.py|.sh`` references (not
 ``$(INTENTD_DIR)/scripts/...`` or a helper's own x.test.sh / test_x.py), then
 follow those helpers as above plus their Python imports of sibling modules
-(``import gate_storage``, ``from _vendor import tomli``, a package listed whole).
+(``import gate_storage``, ``from _vendor import tomli``, a package listed whole;
+a missing non-stdlib import stays watched as both forms).
 Node checks are left out: the test stubs ``node`` and copies the one real
 checker itself. It reads no submodule, so CI runs it before checking intentd
 out; the list keeps missing references, as ``--watched`` does.
@@ -41,6 +42,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,15 +141,23 @@ MONOREPO_TARGETS = (
     "lint-sources", "coverage-changed", "coverage-e2e", "coverage-all",
 )
 
-_MAKE_CALL = re.compile(r"\$\(MAKE\)(?:[ \t]+(?:-[Cf][ \t]*\S+|-\S+|[A-Za-z_]+=\S*))*[ \t]+([a-z][\w-]*)")
+# The arguments of a sub-make, up to the end of its shell command.
+_MAKE_CALL = re.compile(r"\$[({]MAKE[)}]((?:[^;&|\n\\]|\\\n)*)")
+_CONDITIONAL = re.compile(r"^[ \t]*(?:ifeq|ifneq|ifdef|ifndef|else|endif)\b")
 _MAKE_VARIABLE = re.compile(r"\$[({](?:call[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)")
 _ASSIGNMENT = re.compile(r"^(?:override[ \t]+|export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:::=|:=|\?=|\+=|!=|=)(.*)$")
 _DEFINE = re.compile(r"^define[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
 _RULE = re.compile(r"^([\w.%-]+(?:[ \t]+[\w.%-]+)*)[ \t]*:(?![:=])(.*)$")
-# A monorepo helper: bare, or under $(CURDIR) / $(ROOT_DIR). A component path
-# ($(INTENTD_DIR)/scripts/x, "$$INTENTD_DIR/scripts/x") follows a "/" and is skipped.
-_MONOREPO_REFERENCE = re.compile(r"(?:(?<![\w./$)}-])|(?<=\$\(CURDIR\)/)|(?<=\$\(ROOT_DIR\)/))scripts/" + _NAME)
-_PYTHON_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+\.?([A-Za-z_]\w*)[ \t]+import|import[ \t]+([A-Za-z_]\w*))", re.M)
+# A monorepo helper: bare, ./scripts/x, or under $(CURDIR) / $(ROOT_DIR) (quoted
+# or not). A component path ($(INTENTD_DIR)/scripts/x, "$$INTENTD_DIR/scripts/x")
+# follows another "/" and is skipped; one named after a `cd "$(INTENTD_DIR)"` is
+# not told apart, but names no monorepo file, so it is only watched, never copied.
+_MONOREPO_REFERENCE = re.compile(
+    r"(?:(?<![\w./$)}-])|(?<=(?<![\w.])\./)|(?<=\$\(CURDIR\)/)|(?<=\$\(CURDIR\)\"/)"
+    r"|(?<=\$\(ROOT_DIR\)/)|(?<=\$\(ROOT_DIR\)\"/))scripts/" + _NAME)
+_PYTHON_IMPORT = re.compile(
+    r"^[ \t]*(?:from[ \t]+\.[ \t]+import[ \t]+([A-Za-z_]\w*)|from[ \t]+\.?([A-Za-z_]\w*)[ \t]+import"
+    r"|import[ \t]+([A-Za-z_]\w*))", re.M)
 
 
 def _expand(text: str, variables: dict[str, str], depth: int = 8) -> str:
@@ -197,11 +207,16 @@ def _makefile(text: str) -> tuple[dict[str, str], dict[str, str]]:
         logical.append(line)
     rules: dict[str, str] = {}
     current: list[str] = []
+    continues = False
     for line in logical:
-        if current and line.startswith("\t"):
+        # A recipe line, a continuation of one (tab or not), or a conditional
+        # inside the recipe keeps the rule open.
+        if current and (line.startswith("\t") or continues or _CONDITIONAL.match(line)):
             for target in current:
-                rules[target] += "\n" + line
+                rules[target] += "\n\t" + line.lstrip("\t")
+            continues = line.endswith("\\")
             continue
+        continues = False
         if current and not line.strip():
             continue
         current = []
@@ -213,8 +228,34 @@ def _makefile(text: str) -> tuple[dict[str, str], dict[str, str]]:
     return rules, variables
 
 
+def _make_goals(arguments: str, rules: dict[str, str]) -> list[str]:
+    """The rule names among a sub-make's arguments (not flag values or VAR=x)."""
+    try:
+        words = shlex.split(arguments.replace("\\\n", " "), posix=True)
+    except ValueError:
+        words = arguments.split()
+    goals, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in ("-C", "-f", "-o", "-W", "-I"):
+            skip = True
+        elif word in rules:
+            goals.append(word)
+    return goals
+
+
+def reachable_targets(text: str, targets) -> set[str]:
+    """Root Makefile rules reachable from ``targets``."""
+    return _walk(text, targets)[1]
+
+
 def _makefile_reach(text: str, targets) -> str:
     """Text of every rule reachable from ``targets`` and every variable it expands."""
+    return _walk(text, targets)[0]
+
+
+def _walk(text: str, targets) -> tuple[str, set[str]]:
     rules, variables = _makefile(text)
     pending = [("rule", target) for target in targets]
     seen: set[tuple[str, str]] = set()
@@ -232,9 +273,9 @@ def _makefile_reach(text: str, targets) -> str:
         if kind == "rule":
             prerequisites = [line for line in body.split("\n") if line and not line.startswith("\t")]
             pending += [("rule", t) for line in prerequisites for t in line.replace("|", " ").split()]
-        pending += [("rule", t) for t in _MAKE_CALL.findall(body)]
+        pending += [("rule", t) for call in _MAKE_CALL.findall(body) for t in _make_goals(call, rules)]
         pending += [("variable", v) for v in _MAKE_VARIABLE.findall(body)]
-    return "\n".join(reached)
+    return "\n".join(reached), {name for kind, name in seen if kind == "rule" and name in rules}
 
 
 def _is_helper(relative: str) -> bool:
@@ -269,10 +310,14 @@ def _monorepo_scan(repo_root: Path, targets=MONOREPO_TARGETS) -> tuple[set[str],
         refs = set(filter(_is_helper, _references(
             text, _MONOREPO_REFERENCE, _SIBLING_REFERENCE, _PYTHON_SIBLING_REFERENCE)))
         if relative.endswith(".py"):
-            for module in {a or b for a, b in _PYTHON_IMPORT.findall(_code(text))}:
-                for candidate in (f"scripts/{module}.py", f"scripts/{module}"):
-                    if (repo_root / candidate).exists():
-                        refs.add(candidate)
+            for module in {a or b or c for a, b, c in _PYTHON_IMPORT.findall(_code(text))}:
+                candidates = [c for c in (f"scripts/{module}.py", f"scripts/{module}")
+                              if (repo_root / c).exists()]
+                # A local import whose file is gone stays watched, so deleting
+                # it selects the test (#10741 review: gate_storage.py, _vendor).
+                if not candidates and module not in sys.stdlib_module_names:
+                    candidates = [f"scripts/{module}.py", f"scripts/{module}"]
+                refs.update(candidates)
         refs -= referenced
         referenced |= refs
         pending += sorted(refs)

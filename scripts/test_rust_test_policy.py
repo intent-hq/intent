@@ -7,6 +7,7 @@ it when a file these cases read changes (scripts/intentd_checkout.py).
 """
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import shutil
@@ -835,6 +836,64 @@ class MonorepoHelperManifestTests(unittest.TestCase):
         watched = rust_test_policy_manifest.monorepo_watched(self.root)
         self.assertIn("scripts/selection.py", watched)
         self.assertNotIn("scripts/selection.py", rust_test_policy_manifest.monorepo_files(self.root))
+
+    def test_deleted_imported_helper_stays_watched(self):
+        # #10741 review: an import-only dependency (resumable_nextest.py ->
+        # gate_storage.py, _vendor) dropped out of the watch list on deletion,
+        # so a PR deleting it did not select the test.
+        (self.root / "scripts/imported.py").unlink()
+        shutil.rmtree(self.root / "scripts/_vendor")
+        watched = rust_test_policy_manifest.monorepo_watched(self.root)
+        self.assertIn("scripts/imported.py", watched)
+        self.assertIn("scripts/_vendor", watched)
+        files = rust_test_policy_manifest.monorepo_files(self.root)
+        self.assertNotIn("scripts/imported.py", files)
+        self.assertNotIn("scripts/_vendor", files)
+        # Standard-library imports name no helper.
+        self.assertNotIn("scripts/os.py", watched)
+        self.assertNotIn("scripts/os", watched)
+
+    def test_recipe_forms_make_allows(self):
+        # #10741 review: forms GNU make accepts that the first walk missed.
+        makefile = self.root / "Makefile"
+        makefile.write_text(makefile.read_text().replace("fixture:\n", (
+            "fixture:\n"
+            "\t@echo start \\\n"
+            "  && bash scripts/untabbed-continuation.sh\n"
+            "ifeq ($(X),1)\n"
+            "\t@echo x\n"
+            "else\n"
+            "\t@echo y\n"
+            "endif\n"
+            "\t@./scripts/dot-slash.sh \"$(CURDIR)\"/scripts/quoted-curdir.sh\n"
+            "\t$(MAKE) $(QUIET) \"MODE=a b\" first second\n"
+            "\tpython3 scripts/relative_import.py\n"
+            "first:\n\tbash scripts/first.sh\n"
+            "second:\n\tbash scripts/second.sh\n")))
+        self.write({"scripts/untabbed-continuation.sh": "", "scripts/dot-slash.sh": "",
+                    "scripts/quoted-curdir.sh": "", "scripts/first.sh": "", "scripts/second.sh": "",
+                    "scripts/relative_import.py": "try:\n    from . import relative_dep\nexcept ImportError:\n    pass\n",
+                    "scripts/relative_dep.py": ""})
+        files = rust_test_policy_manifest.monorepo_files(self.root)
+        for path in ("scripts/untabbed-continuation.sh", "scripts/dot-slash.sh", "scripts/quoted-curdir.sh",
+                     "scripts/first.sh", "scripts/second.sh", "scripts/relative_dep.py",
+                     "scripts/order-only.sh"):
+            self.assertIn(path, files)
+
+    def test_monorepo_targets_cover_the_targets_this_suite_runs(self):
+        # MONOREPO_TARGETS is the one hand-kept input: every root target this
+        # file drives must be in it or reached from it.
+        source = Path(__file__).read_text()
+        named = set()
+        for call in re.findall(r"(?:self\.(?:make|launch)\(|for \w+ in |goals in )\(?([^:\n]*)", source):
+            named |= set(re.findall(r"[\"']([a-z][\w-]*)[\"']", call))
+        rules, _ = rust_test_policy_manifest._makefile((ROOT / "Makefile").read_text())
+        driven = {name for name in named if name in rules}
+        self.assertTrue({"test", "test-select", "test-changed", "gate"} <= driven, driven)
+        reached = rust_test_policy_manifest.reachable_targets(
+            (ROOT / "Makefile").read_text(), rust_test_policy_manifest.MONOREPO_TARGETS)
+        self.assertEqual(sorted(driven - reached), [],
+                         "add these to MONOREPO_TARGETS in scripts/rust_test_policy_manifest.py")
 
     def test_component_paths_prose_and_suites_are_not_helpers(self):
         watched = rust_test_policy_manifest.monorepo_watched(self.root)

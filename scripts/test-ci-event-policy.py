@@ -881,6 +881,15 @@ class EventPolicy(unittest.TestCase):
                          'scripts/_vendor/tomli/LICENSE', 'docs/protocol/fixtures/transfer-selection/contract.json'):
                 pr_merge(path)
                 self.assertEqual(run('pull_request'), 'selected=true\n', path)
+            # #10741 review: deleting a helper reached only through an import
+            # (resumable_nextest.py -> gate_storage.py, _vendor) still selects.
+            for path in ('scripts/gate_storage.py', 'scripts/_vendor'):
+                git('checkout', '-q', '-B', 'pr', 'main')
+                git('rm', '-rq', path)
+                git('commit', '-qm', 'test: delete ' + path)
+                git('checkout', '-q', '--detach', 'main')
+                git('merge', '-q', '--no-ff', '--no-edit', 'pr')
+                self.assertEqual(run('pull_request'), 'selected=true\n', path)
             # The queue's shell-tests runs these with intentd; do not run them twice.
             self.assertEqual(run('merge_group'), 'selected=false\n')
             git('checkout', '-q', 'main')
