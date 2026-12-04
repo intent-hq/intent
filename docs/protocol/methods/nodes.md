@@ -1513,8 +1513,8 @@ token for the bound instance to the machine
 ([GitLab on the machine](../node-link.md#gitlab-on-the-machine-nodeprotocol-24)),
 gated by `sourceControl.gitlab.shareTokenWithRemoteMachines` (default on).
 
-- **Every remote agent** gets `GITLAB_TOKEN`, and `GITLAB_HOST` when the
-  instance is not gitlab.com, so `glab` works on the machine.
+- **Every remote agent** gets `GITLAB_TOKEN` and `GITLAB_HOST` (the
+  instance, gitlab.com included), so `glab` works on the machine.
 - **A top-level agent** of a workspace whose `origin` is on the bound GitLab
   instance gets `origin`, the workspace branch as its upstream and a credential
   helper for that instance only, so `git push` and

@@ -3923,10 +3923,11 @@ interface ForgeLaunch {          // still closed
    `host` is that root without `https://` and without a trailing `/`: a
    lowercase host, an optional port and an optional installation path, for
    example `gitlab.com` or `gitlab.acme.test:8443/gitlab`. A `host` that is
-   not `"github.com"` names this root. It must not hold userinfo, a query, a
-   fragment, `%`, `\`, whitespace, control characters, or an empty, `.` or `..`
-   path segment, and must be at most 2048 bytes; otherwise the reply is
-   `forge-token-invalid`.
+   not `"github.com"` names this root. Its host part must not be `github.com`
+   (with or without a port), a port must be 1–65535, and it must not hold
+   userinfo, a query, a fragment, `%`, `\`, whitespace, control characters, or
+   an empty, `.` or `..` path segment, and must be at most 2048 bytes;
+   otherwise the reply is `forge-token-invalid`.
 2. **One GitLab value per binding.** The machine holds at most one GitLab value
    per credential, beside the GitHub one. A `forgeToken` with a token for a
    GitLab root replaces the held GitLab value, also when it held another root's.
@@ -3936,7 +3937,8 @@ interface ForgeLaunch {          // still closed
    bind, the GitHub frame of rule 2 and then a GitLab frame: the bound root and
    its token, or `null` when none resolves. Change detection (rule 3) runs per
    forge; the GitLab digest covers the root and the token, so a new bound
-   instance or a refreshed device-grant token is sent again. A launch that
+   instance or a refreshed device-grant token is sent again within the
+   refresh interval. A launch that
    would carry a GitLab `forge` waits for the bind's GitLab reply as rule 2
    says.
 4. **Token and gate.** The token is the backend's GitLab credential: the
@@ -3944,19 +3946,30 @@ interface ForgeLaunch {          // still closed
    only). The setting `sourceControl.gitlab.shareTokenWithRemoteMachines`
    (default on) gates it: when it is off, the backend sends `null`.
 5. **Spawn.** With a held GitLab value, every agent of the binding gets
-   `GITLAB_TOKEN`, and, when the root is not `gitlab.com`, `GITLAB_HOST` =
-   `https://<root>`, as Intent's own launch wiring (rule 7). `GITLAB_TOKEN`
+   `GITLAB_TOKEN` and `GITLAB_HOST` = `https://<root>` (also for
+   `gitlab.com`, so an inherited `GITLAB_HOST` never points the token at
+   another instance), as Intent's own launch wiring (rule 7). Without a held
+   GitLab value the machine leaves both variables as the agent's profile has
+   them. `GITLAB_TOKEN`
    joins `GH_TOKEN` on the MCP environment denylist, and the GitLab value is
    masked like the GitHub one (rule 10).
 6. **Top-level agents.** The backend sends `launch.forge` with `gitlab` (the
    held root) under rule 8, with "the workspace checkout's `origin` is a
    repository under the bound GitLab root" in place of GitHub, and the GitLab
    value confirmed (with that root) in place of the GitHub one. `remoteUrl` is
-   `https://<root>/<project path>.git`. The machine sets the branch and
-   `origin` as rule 8 says. Its credential helper is for `https://<root>` only,
-   answers with the live GitLab token (username `oauth2`), and uses the
-   spawn-time `GITLAB_TOKEN` only when the machine's intentd cannot be reached.
-   The machine's own helpers for that root are reset, as for github.com. The
+   `https://<root>/<project path>.git`: an HTTPS `origin` must be under the
+   root (host compared case-insensitively, userinfo dropped); an SSH or
+   scp-style `origin` matches on the root's host alone and its path is the
+   project path as is, since GitLab SSH paths never hold the installation
+   path. The machine sets the branch and `origin` as rule 8 says. Its
+   credential helper is configured for `https://<root>` and carries the root
+   itself (`--gitlab-root <root>`); it asks the machine for exactly that root
+   and answers with the live GitLab token (username `oauth2`) only while the
+   machine holds the token for that same root. The machine's answer is
+   authoritative: a held value for another root, or none, gets no answer. The
+   spawn-time `GITLAB_TOKEN` is used only when the machine's intentd cannot be
+   reached and `GITLAB_HOST` is `https://<root>`. The machine's own helpers
+   for that root are reset, as for github.com. The
    agent's first turn names `glab mr create --source-branch <branch>`.
 7. **Validation of `forge.gitlab`.** `gitlab` must be a root as in item 1 and
    `remoteUrl` must start with `https://<gitlab>/`, end in `.git` and name a
