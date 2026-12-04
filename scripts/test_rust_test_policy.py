@@ -7,6 +7,7 @@ it when a file these cases read changes (scripts/intentd_checkout.py).
 """
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import shutil
@@ -57,6 +58,17 @@ class RustTestPolicyTests(unittest.TestCase):
                         HERMETIC="0")
         (self.component / "scripts").mkdir(parents=True)
         (self.root / "scripts").mkdir()
+        # Derived, not hand-kept: every monorepo helper the test/gate recipes
+        # reach (rust_test_policy_manifest.monorepo_files), so a new one such as
+        # intent#10698's source_lint_selection.py is copied as it lands. Copied
+        # before the stubs below so they win.
+        for relative in rust_test_policy_manifest.monorepo_files(ROOT):
+            source, target = ROOT / relative, self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            else:
+                shutil.copy(source, target)
         # Keep real check/gate recipes through recursive make. Only unrelated
         # contract and shell checks are stubs; make -o does not propagate.
         (self.root / "packages/cloudlands-fe/.git").mkdir(parents=True)
@@ -73,12 +85,6 @@ class RustTestPolicyTests(unittest.TestCase):
         (self.bin / "node").write_text(
             '#!/bin/sh\ncase "$1" in *check-transfer-selection-contract.mjs) exec '
             + shlex.quote(shutil.which("node")) + ' "$@";; esac\n')
-        # bootstrap-dev-host.sh: make check's cargo-shear preflight (--check-cargo-shear).
-        for name in ("resumable_nextest.py", "gate_storage.py", "check_watch_capacity.py", "bootstrap-dev-host.sh",
-                     "intentd_tree_preflight.py", "postgres_store_hint.py", "source_lint_selection.py"):
-            shutil.copy(ROOT / "scripts" / name, self.root / "scripts")
-        shutil.copytree(ROOT / "scripts/_vendor", self.root / "scripts/_vendor",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copy(ROOT / "Makefile", self.root)
         shutil.copy(COMPONENT / "Makefile", self.component)
         # Derived, not hand-kept: the launchers and every intentd script they
@@ -745,6 +751,171 @@ class ManifestTests(unittest.TestCase):
         # intentd#2896 added this helper; the hand-kept list missed it (intent#8277).
         self.assertIn("scripts/ci-killed-rustc-retry.sh",
                       rust_test_policy_manifest.component_files(COMPONENT, ROOT))
+
+
+class MonorepoHelperManifestTests(unittest.TestCase):
+    """intent#10698: test-select started calling scripts/source_lint_selection.py
+    and the fixture's hand-kept copy list and the ci.yml pathspec both missed it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.write({
+            "Makefile": (
+                "CHECKS := shear lint\n"
+                "# scripts/commented.py is only mentioned.\n"
+                "check: $(CHECKS)\n"
+                "shear:\n"
+                "\t@scripts/prereq-via-variable.sh\n"
+                "lint:\n"
+                "\t@python3 \"$(CURDIR)/scripts/curdir.py\"\n"
+                "gate: check\n"
+                "\t$(MAKE) --no-print-directory -C . test-select E=all\n"
+                "test-select: | fixture\n"
+                "\t@$(SELECTION) || exit $$?\n"
+                "\tbash \"$(INTENTD_DIR)/scripts/with-test-policy.sh\" \"$$INTENTD_DIR/scripts/also-intentd.sh\"\n"
+                "fixture:\n"
+                "\tbash scripts/order-only.sh scripts/data.txt\n"
+                "\tnode scripts/node-check.mjs\n"
+                "$(GATES): tree-preflight\n"
+                "GATES := test-select\n"
+                "tree-preflight:\n"
+                "\tpython3 scripts/preflight.py\n"
+                "check gate: export PAGER ?= cat\n"
+                "SELECTION = python3 scripts/selection.py \\\n"
+                "\t--then scripts/continued.sh\n"
+                "define RECIPE\n"
+                "python3 scripts/defined.py\n"
+                "endef\n"
+                "coverage-all:\n"
+                "\t$(RECIPE)\n"
+                "unrelated:\n"
+                "\tpython3 scripts/unrelated.py\n"),
+            "scripts/prereq-via-variable.sh": 'bash "$SCRIPT_DIR/sibling.sh"\n# see prereq-via-variable.test.sh\n',
+            "scripts/sibling.sh": "",
+            "scripts/curdir.py": "",
+            "scripts/order-only.sh": "",
+            "scripts/data.txt": "",
+            "scripts/node-check.mjs": "",
+            "scripts/preflight.py": "",
+            "scripts/selection.py": "import os\nimport imported\nfrom _vendor import tomli\n",
+            "scripts/imported.py": "",
+            "scripts/_vendor/tomli/__init__.py": "",
+            "scripts/continued.sh": "",
+            "scripts/defined.py": "",
+            "scripts/unrelated.py": "",
+            "scripts/commented.py": "",
+            "scripts/prereq-via-variable.test.sh": "",
+        })
+
+    def write(self, files):
+        for relative, content in files.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    def test_follows_targets_variables_and_imports(self):
+        self.assertEqual(rust_test_policy_manifest.monorepo_files(self.root), [
+            "scripts/_vendor", "scripts/continued.sh", "scripts/curdir.py", "scripts/defined.py",
+            "scripts/imported.py", "scripts/order-only.sh", "scripts/preflight.py",
+            "scripts/prereq-via-variable.sh", "scripts/selection.py", "scripts/sibling.sh"])
+
+    def test_a_new_helper_call_needs_no_list_edit(self):
+        makefile = self.root / "Makefile"
+        makefile.write_text(makefile.read_text().replace(
+            "\t@$(SELECTION) || exit $$?\n", "\t@$(SELECTION) || exit $$?\n\t@python3 scripts/brand_new.py\n"))
+        self.assertNotIn("scripts/brand_new.py", rust_test_policy_manifest.monorepo_files(self.root))
+        self.assertIn("scripts/brand_new.py", rust_test_policy_manifest.monorepo_watched(self.root))
+        self.write({"scripts/brand_new.py": "import imported\n"})
+        self.assertIn("scripts/brand_new.py", rust_test_policy_manifest.monorepo_files(self.root))
+
+    def test_deleted_but_called_helper_stays_watched(self):
+        (self.root / "scripts/imported.py").unlink()
+        (self.root / "scripts/selection.py").unlink()
+        watched = rust_test_policy_manifest.monorepo_watched(self.root)
+        self.assertIn("scripts/selection.py", watched)
+        self.assertNotIn("scripts/selection.py", rust_test_policy_manifest.monorepo_files(self.root))
+
+    def test_deleted_imported_helper_stays_watched(self):
+        # #10741 review: an import-only dependency (resumable_nextest.py ->
+        # gate_storage.py, _vendor) dropped out of the watch list on deletion,
+        # so a PR deleting it did not select the test.
+        (self.root / "scripts/imported.py").unlink()
+        shutil.rmtree(self.root / "scripts/_vendor")
+        watched = rust_test_policy_manifest.monorepo_watched(self.root)
+        self.assertIn("scripts/imported.py", watched)
+        self.assertIn("scripts/_vendor", watched)
+        files = rust_test_policy_manifest.monorepo_files(self.root)
+        self.assertNotIn("scripts/imported.py", files)
+        self.assertNotIn("scripts/_vendor", files)
+        # Standard-library imports name no helper.
+        self.assertNotIn("scripts/os.py", watched)
+        self.assertNotIn("scripts/os", watched)
+
+    def test_recipe_forms_make_allows(self):
+        # #10741 review: forms GNU make accepts that the first walk missed.
+        makefile = self.root / "Makefile"
+        makefile.write_text(makefile.read_text().replace("fixture:\n", (
+            "fixture:\n"
+            "\t@echo start \\\n"
+            "  && bash scripts/untabbed-continuation.sh\n"
+            "ifeq ($(X),1)\n"
+            "\t@echo x\n"
+            "else\n"
+            "\t@echo y\n"
+            "endif\n"
+            "\t@./scripts/dot-slash.sh \"$(CURDIR)\"/scripts/quoted-curdir.sh\n"
+            "\t$(MAKE) $(QUIET) \"MODE=a b\" first second\n"
+            "\tpython3 scripts/relative_import.py\n"
+            "first:\n\tbash scripts/first.sh\n"
+            "second:\n\tbash scripts/second.sh\n")))
+        self.write({"scripts/untabbed-continuation.sh": "", "scripts/dot-slash.sh": "",
+                    "scripts/quoted-curdir.sh": "", "scripts/first.sh": "", "scripts/second.sh": "",
+                    "scripts/relative_import.py": "try:\n    from . import relative_dep\nexcept ImportError:\n    pass\n",
+                    "scripts/relative_dep.py": ""})
+        files = rust_test_policy_manifest.monorepo_files(self.root)
+        for path in ("scripts/untabbed-continuation.sh", "scripts/dot-slash.sh", "scripts/quoted-curdir.sh",
+                     "scripts/first.sh", "scripts/second.sh", "scripts/relative_dep.py",
+                     "scripts/order-only.sh"):
+            self.assertIn(path, files)
+
+    def test_monorepo_targets_cover_the_targets_this_suite_runs(self):
+        # MONOREPO_TARGETS is the one hand-kept input: every root target this
+        # file drives must be in it or reached from it.
+        source = Path(__file__).read_text()
+        named = set()
+        for call in re.findall(r"(?:self\.(?:make|launch)\(|for \w+ in |goals in )\(?([^:\n]*)", source):
+            named |= set(re.findall(r"[\"']([a-z][\w-]*)[\"']", call))
+        rules, _ = rust_test_policy_manifest._makefile((ROOT / "Makefile").read_text())
+        driven = {name for name in named if name in rules}
+        self.assertTrue({"test", "test-select", "test-changed", "gate"} <= driven, driven)
+        reached = rust_test_policy_manifest.reachable_targets(
+            (ROOT / "Makefile").read_text(), rust_test_policy_manifest.MONOREPO_TARGETS)
+        self.assertEqual(sorted(driven - reached), [],
+                         "add these to MONOREPO_TARGETS in scripts/rust_test_policy_manifest.py")
+
+    def test_component_paths_prose_and_suites_are_not_helpers(self):
+        watched = rust_test_policy_manifest.monorepo_watched(self.root)
+        for path in ("scripts/with-test-policy.sh", "scripts/also-intentd.sh", "scripts/unrelated.py",
+                     "scripts/commented.py", "scripts/prereq-via-variable.test.sh",
+                     "scripts/data.txt", "scripts/node-check.mjs"):
+            self.assertNotIn(path, watched)
+
+    def test_cli_needs_no_component(self):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "scripts/rust_test_policy_manifest.py"),
+             "--component", str(self.root / "missing"), "--repo-root", str(self.root), "--monorepo"],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), rust_test_policy_manifest.monorepo_watched(self.root))
+
+    def test_real_makefile_reaches_the_helpers_the_recipes_run(self):
+        files = rust_test_policy_manifest.monorepo_files(ROOT)
+        for path in ("scripts/resumable_nextest.py", "scripts/gate_storage.py", "scripts/check_watch_capacity.py",
+                     "scripts/bootstrap-dev-host.sh", "scripts/intentd_tree_preflight.py",
+                     "scripts/postgres_store_hint.py", "scripts/source_lint_selection.py", "scripts/_vendor"):
+            self.assertIn(path, files)
 
 
 @skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for transfer launcher integration")

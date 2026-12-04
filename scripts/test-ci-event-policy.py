@@ -7,6 +7,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import shlex
 import subprocess
 import tempfile
@@ -42,13 +43,26 @@ PY_MODULE = re.compile(r'\bscripts\.(test_\w+)')
 
 
 def python_tests_pathspec(step='Select Python test changes'):
-    """The pathspec of a python-tests selection step's `git diff`, unquoted."""
+    """The pathspec of a python-tests selection step's `git diff`, unquoted.
+
+    A `$name` word is expanded from the step's `name=$(command)`, run here
+    (the intentd step derives its helpers with rust_test_policy_manifest.py).
+    """
     steps = workflow('ci.yml')['jobs']['python-tests']['steps']
     command = next(s['run'] for s in steps if s.get('name') == step)
     match = re.search(r'git diff --name-only [^\n]*? -- ([^\n)]*)\)', command)
     if not match:
         raise AssertionError(f'no `git diff --name-only ... -- <pathspec>)` in {step}')
-    return shlex.split(match.group(1))
+    pathspec = []
+    for word in shlex.split(match.group(1)):
+        if not word.startswith('$'):
+            pathspec.append(word)
+            continue
+        assignment = re.search(rf'^\s*{re.escape(word[1:])}=\$\(([^)\n]*)\)\s*$', command, re.M)
+        if not assignment:
+            raise AssertionError(f'{step}: {word} in the pathspec has no `{word[1:]}=$(...)` assignment')
+        pathspec += subprocess.check_output(shlex.split(assignment.group(1)), cwd=ROOT, text=True).split()
+    return pathspec
 
 
 def tracked_entries():
@@ -831,7 +845,16 @@ class EventPolicy(unittest.TestCase):
             git('config', 'user.name', 'Fixture')
             git('config', 'user.email', 'fixture@example.invalid')
             git('config', 'commit.gpgsign', 'false')
-            (root/'Makefile').write_text('a\n')
+            # The step derives its helpers from the Makefile with the manifest,
+            # following them (resumable_nextest.py imports gate_storage), so the
+            # base holds the real files as a PR checkout would.
+            for path in python_tests_pathspec('Select intentd test changes'):
+                source, target = ROOT/path, root/path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_dir():
+                    shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                elif source.is_file():
+                    shutil.copy(source, target)
             git('add', '.')
             git('commit', '-qm', 'test: base')
             def run(event):
@@ -854,8 +877,18 @@ class EventPolicy(unittest.TestCase):
                 self.assertEqual(run('pull_request'), 'selected=false\n', path)
             for path in ('Makefile', '.github/workflows/ci.yml', 'scripts/test_rust_test_policy.py',
                          'scripts/resumable_nextest.py', 'scripts/intentd_checkout.py',
+                         'scripts/source_lint_selection.py', 'scripts/gate_storage.py',
                          'scripts/_vendor/tomli/LICENSE', 'docs/protocol/fixtures/transfer-selection/contract.json'):
                 pr_merge(path)
+                self.assertEqual(run('pull_request'), 'selected=true\n', path)
+            # #10741 review: deleting a helper reached only through an import
+            # (resumable_nextest.py -> gate_storage.py, _vendor) still selects.
+            for path in ('scripts/gate_storage.py', 'scripts/_vendor'):
+                git('checkout', '-q', '-B', 'pr', 'main')
+                git('rm', '-rq', path)
+                git('commit', '-qm', 'test: delete ' + path)
+                git('checkout', '-q', '--detach', 'main')
+                git('merge', '-q', '--no-ff', '--no-edit', 'pr')
                 self.assertEqual(run('pull_request'), 'selected=true\n', path)
             # The queue's shell-tests runs these with intentd; do not run them twice.
             self.assertEqual(run('merge_group'), 'selected=false\n')
