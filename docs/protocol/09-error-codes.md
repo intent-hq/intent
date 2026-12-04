@@ -210,6 +210,12 @@ adopt a folder on an orchestrator — see
 [local folders on an orchestrator](./methods/workspace.md#local-folders-on-an-orchestrator)).
 No new numeric error is introduced.
 
+[Isolated sub-agents](./methods/nodes.md#isolated-sub-agents) add the
+`placement-unavailable` reason `no-isolated-place` (no place can give the agent
+its own checkout) and the `-32602` `data.code` `isolated-conflict` (`isolated: true`
+with `isolation`, `placement.target: "local"` or a shared `placement.checkout`).
+No new numeric error is introduced.
+
 An orchestrator started as a **replica** (`INTENTD_ORCHESTRATOR_REPLICA=1`; off by
 default, test deployments only) serves a tenant whose lease another instance holds.
 It runs only the methods proven safe there and refuses every other method, router and

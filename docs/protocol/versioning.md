@@ -78,6 +78,18 @@ is detected by exact integer `machineStrategy: 1`; older daemons return `-32601`
 and clients hide the picker. No store migration; the router surface gains one
 method.
 
+Also within 18.1 (additive option, capability and error reason; capability-gated,
+so no version bump): **isolated sub-agents**. `agent.create`, `agent.delegate`
+(single, batch top level and object entries) and `agent.wakeOrCreate`'s `create`
+take `isolated: true`: the agent gets its own checkout and is never placed in a
+shared one. A sub-agent on its parent's machine or sandbox gets a new checkout from
+a copy of the parent's work instead of the parent's checkout; "This computer" counts
+only through a local runner. The `placement-unavailable` reason `no-isolated-place`
+and the `-32602` `isolated-conflict` code are new
+([isolated sub-agents](./methods/nodes.md#isolated-sub-agents)). Support is detected
+by exact integer `isolatedPlacement: 1`. No store migration and no nodeProtocol
+version.
+
 Also within 18.1 (behavior change, no new field, so no version bump): **effective
 provider enablement** ([rule](./methods/settings.md#effective-provider-enablement)).
 With a saved `providers.enabled` map, a disableable provider without an entry is

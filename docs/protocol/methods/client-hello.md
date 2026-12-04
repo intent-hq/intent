@@ -300,6 +300,13 @@ the `{ order }` event, and ranks the list by load under `leastBusy`
 with `machineOrder: 1`. Clients show the strategy picker only when it is exactly
 `1`; it grants no caller authority.
 
+**Isolated placement (additive, docs first).** Exact integer
+`server.capabilities.isolatedPlacement: 1` means the backend takes `isolated: true`
+on agent create routes and never places such an agent in a shared checkout
+([isolated sub-agents](./nodes.md#isolated-sub-agents)). It is advertised only
+together with `machineOrder: 1`. Clients and agent tools offer the option only when
+it is exactly `1`; it grants no caller authority.
+
 **Workspace discussions (additive extension).**
 Exactly integer `server.capabilities.discussionConversations: 1` advertises the
 [§5.55 contract](./multiplayer.md#555-workspace-discussions): conversation and

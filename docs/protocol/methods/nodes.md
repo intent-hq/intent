@@ -956,6 +956,56 @@ sub-agent:
    final stop when the sandbox's `cloud.agentId` ends for good, and the
    sandbox is deleted ([sandbox lifecycle](#sandbox-lifecycle)).
 
+##### Isolated sub-agents
+
+*(Additive, docs first.)* `client.hello.server.capabilities.isolatedPlacement: 1`
+means the backend implements this section. It is advertised only together with
+`machineOrder: 1`. The flag grants no authority.
+
+**Request.** `isolated: true` asks for an agent with **its own checkout**: it
+never shares a checkout or a workspace worktree with another agent, so parallel
+agents cannot see or break each other's files, builds, ports or dev servers.
+It is a boolean create option on `agent.create`, single `agent.delegate`, batch
+`agent.delegate` (top level, the default for every task, and on an object
+entry, which overrides it for that task) and `agent.wakeOrCreate`'s
+`create.isolated` (creation branch only; a wake keeps the agent's place).
+`false` and an omitted value keep the rules above. Before any write, the
+create fails with `-32602` and `data: { code: "isolated-conflict" }` when
+`isolated: true` comes with `isolation` (any value), `placement.target:
+"local"`, or `placement.checkout` `"shared"` or `"worktree"`; a non-boolean
+value fails with `-32602`.
+
+**Resolution.** An isolated create with an [open placement](#ordered-machine-list)
+follows the same precedence, with one rule added: **no shared place**.
+
+1. **The parent's place first**, when an agent creates the sub-agent:
+   1. a remote parent's machine, or a cloud parent's sandbox: the child runs
+      there in a **new checkout** that starts from a copy of the parent's work,
+      as a child on another machine does (no `sharedCheckoutOf`);
+   2. a local parent's place, "This computer": only through a
+      [local runner](#local-runners) when the backend advertises
+      `localRunners: 1`; otherwise it is skipped.
+2. **The ordered list**, in the strategy's order: "This computer" as in 1.2, an
+   exposed machine in a new checkout (as today), a cloud entry as a new sandbox
+   (as today).
+3. When no row passes, the refusal of the first row tried that refused; when
+   nothing refused, `-32602` `placement-unavailable` reason
+   `no-isolated-place` with the message "No place can give this agent its own
+   checkout. Add a machine or a cloud machine entry under Settings → Machines,
+   or create it without isolated." It is never placed in a shared checkout.
+
+An explicit placement keeps its rules and never falls back. With
+`isolated: true`, a placement that names the parent's own machine or sandbox
+gives the child a new checkout there instead of the parent's. A new sandbox
+(`target: "e2b"` or `"cloud"`) is already isolated.
+
+**Result.** The child is a placed agent like any other (`runsOn`, `nodeId`,
+`placement`, `effectiveIsolation`). The result's `notice` says that it has its
+own checkout, starting from a copy of the parent's work, and that its commits
+reach the parent through its `head` ref, which is merged as usual. A batch
+`held:conflict` row's `reason` adds that delegating the task with
+`isolated: true` runs it in parallel in its own checkout.
+
 ##### Placement across machines
 
 The agent's provider reference must first pass the **launch rules**, before any
