@@ -2976,6 +2976,39 @@ partial checkout, so the next launch starts fresh, and setup does not run. The
 machine streams one progress line per module ("Fetching packages/intentd…") as
 [setup output](#setup-status-and-output) while it prepares the checkout.
 
+#### Cache seeding from GitHub
+
+Before it fetches a **new** checkout from the backend, the machine may seed its
+caches from GitHub's default branch, so the backend's upload-pack sends only
+objects that branch lacks: unpushed commits, and commits that are only on other
+GitHub branches or tags. This is machine-local and changes no frame.
+
+1. **Source.** The superproject's URL is `launch.forge.remoteUrl`, else
+   `launch.forgeFetch.remoteUrl`; a pin's is the `remoteUrl` of the
+   `forgeModules` / `forgeFetchModules` entry with its `moduleKey`. No URL: no
+   seeding for that repository.
+2. **When.** Only for a cache (superproject or pin) that does not hold the commit
+   about to be checked out (`baseCommit`, or the pin's `commit`). A machine that
+   keeps its caches seeds once per repository and then only for new commits; a
+   new cloud machine seeds every time.
+3. **Fetch.** The machine daemon fetches GitHub's default branch (`HEAD`) into
+   `refs/intent/forge-seed/HEAD` of that cache, all repositories at once,
+   each bounded by 300 s and stopped sooner when it stalls (under 1 KiB/s for
+   30 s). Other git work on the machine does not wait for it. It offers the machine's
+   [forge token](#forge-token-on-the-machine-nodeprotocol-15) when it holds one
+   (anonymous otherwise). The agent process gets no credential from this. The
+   ref is outside every agent prefix; git offers its history as `have`s in the
+   backend fetch that follows.
+4. **Failure.** A failed or timed-out seed is a warning only: the backend fetch
+   then sends that repository whole, as without seeding.
+5. **Output.** The [setup output](#setup-status-and-output) shows "Fetching from
+   GitHub…", then "Fetched from GitHub in Ns" or "Could not fetch from GitHub;
+   fetching it from the backend", then "Fetched &lt;size&gt; from the backend in Ns"
+   for the superproject fetch.
+
+A home checkout ([workspace homes](#workspace-homes-nodeprotocol-19)) is not
+seeded: `homeOpen` carries no forge URL.
+
 A submodule the agent adds on the machine (`git submodule add`) has no backend
 repository and is not carried back: its gitlink in the superproject push names
 a commit the backend does not have. The turn-end notice says so.
