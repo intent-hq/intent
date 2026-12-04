@@ -182,19 +182,22 @@ runScript(import.meta.url, '${name}', () => fixtureCopyMain(COPY, process.argv.s
   return (await import(pathToFileURL(path.join(root, `scripts/${name}.mjs`)).href)).COPY;
 }
 
-/** The command a failure prints after "from the monorepo root run:". */
-function printedCommand(fn) {
+/** The failure message and the command it prints after "from the monorepo root run:". */
+function printed(fn) {
   try {
     fn();
   } catch (error) {
-    const match = /re-export the copy instead of editing it; from the monorepo root run: (.+)$/m.exec(error.message);
+    assert.match(error.message, /re-export the copy instead of editing it/);
+    const match = /from the monorepo root run: (.+)$/m.exec(error.message);
     assert.ok(match, error.message);
-    return match[1];
+    return { message: error.message, command: match[1] };
   }
   assert.fail('expected the check to fail');
 }
+const printedCommand = (fn) => printed(fn).command;
 
 const sh = (root, command) => execFileSync('sh', ['-c', command], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+const worktrees = (root) => git(root, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length;
 
 test('a hand-edited commit copy prints the export command that repairs it', async (t) => {
   const { root, intentd } = monorepo(t);
@@ -205,10 +208,14 @@ test('a hand-edited commit copy prints the export command that repairs it', asyn
     provenance: 'commit',
     copies: { intentd: { file: 'tests/goldens/toy_cases.json', lock: 'tests/goldens/toy_cases.lock.json' } },
   });
+  git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   const registered = { ...options, registered: [copy] };
-  const expected = `src=$(mktemp -d) && git worktree add -q --detach "$src" ${v2} && node scripts/toy-file-contract.mjs export `
-    + `--source-root "$src" --source-commit ${v2} --component intentd --component-root packages/intentd && git worktree remove --force "$src"`;
+  const exportFrom = (commit) => `(src=$(mktemp -d) || exit; git worktree add -q --detach "$src" ${commit} || { rmdir "$src"; exit 1; }; `
+    + `node scripts/toy-file-contract.mjs export --source-root "$src" --source-commit ${commit} `
+    + '--component intentd --component-root packages/intentd; s=$?; git worktree remove --force "$src"; exit $s)';
+  const expected = exportFrom(v2);
   const edited = jsonBytes({ revision: 2, cases: ['edited'] });
+  const lock = path.join(intentd, 'tests/goldens/toy_cases.lock.json');
 
   // Before adoption: the copy matches no committed version.
   write(intentd, 'tests/goldens/toy_cases.json', edited);
@@ -220,9 +227,23 @@ test('a hand-edited commit copy prints the export command that repairs it', asyn
   // After adoption: the copy no longer matches its lock.
   write(intentd, 'tests/goldens/toy_cases.json', edited);
   assert.equal(printedCommand(() => checkFixtureCopies(root, registered)), expected);
+  // A failed export still removes its worktree and keeps the failure status.
+  fs.rmSync(lock);
+  fs.mkdirSync(lock);
+  assert.throws(() => sh(root, expected), /export target must be a regular file/);
+  assert.equal(worktrees(root), 1);
+  fs.rmdirSync(lock);
   sh(root, expected);
   assert.doesNotThrow(() => checkFixtureCopies(root, registered));
-  assert.equal(git(root, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+  assert.equal(worktrees(root), 1);
+
+  // A fixture change not yet on origin/main cannot be exported: squash merge drops its commit.
+  write(root, FIXTURE, jsonBytes({ revision: 3, cases: [] }));
+  git(root, 'commit', '-q', '-am', 'v3 on a branch');
+  write(intentd, 'tests/goldens/toy_cases.json', edited);
+  const unmerged = printed(() => checkFixtureCopies(root, registered));
+  assert.match(unmerged.message, /replace MERGED_SHA with the origin\/main commit that has the docs\/protocol\/fixtures\/toy\/cases\.json change \(land it first\)/);
+  assert.equal(unmerged.command, exportFrom('MERGED_SHA'));
 });
 
 test('a hand-edited revision copy prints the export command that repairs it', async (t) => {

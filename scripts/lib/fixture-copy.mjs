@@ -213,18 +213,28 @@ export function defineFixtureCopy(spec) {
   /**
    * The command, run from the monorepo root, that re-exports `component`'s
    * copy. Export needs a checkout whose HEAD is the source commit, so a commit
-   * copy exports from a temporary worktree and leaves this checkout alone.
+   * copy exports from a temporary worktree, removed even when export fails.
    */
   function exportCommand(component, sourceCommit) {
     const target = `--component ${component} --component-root packages/${component}`;
     if (provenance !== 'commit') return `node ${script} export --source-root . ${target}`;
-    return `src=$(mktemp -d) && git worktree add -q --detach "$src" ${sourceCommit} && node ${script} export `
-      + `--source-root "$src" --source-commit ${sourceCommit} ${target} && git worktree remove --force "$src"`;
+    return `(src=$(mktemp -d) || exit; git worktree add -q --detach "$src" ${sourceCommit} || { rmdir "$src"; exit 1; }; `
+      + `node ${script} export --source-root "$src" --source-commit ${sourceCommit} ${target}; s=$?; git worktree remove --force "$src"; exit $s)`;
   }
-  const reexport = (component, sourceCommit) =>
-    `re-export the copy instead of editing it; from the monorepo root run: ${exportCommand(component, sourceCommit)}`;
-  /** The commit that last changed the canonical fixture in `root`, which a re-export should name. */
-  const canonicalCommit = (root) => gitText(root, 'log', '-1', '--format=%H', 'HEAD', '--', sourcePath) || '<merged-commit>';
+  /**
+   * The commit a re-export should name: the fixture's last change in `root`
+   * once it is on origin/main, since component CI rejects any other lock
+   * commit and a squash merge drops PR branch commits.
+   */
+  function exportSource(root) {
+    const last = gitText(root, 'log', '-1', '--format=%H', 'HEAD', '--', sourcePath);
+    if (last && gitText(root, 'merge-base', '--is-ancestor', last, 'refs/remotes/origin/main') !== null) return { commit: last };
+    return { commit: 'MERGED_SHA', note: `replace MERGED_SHA with the origin/main commit that has the ${sourcePath} change (land it first)` };
+  }
+  /** `source` is { commit, note? } for commit provenance. */
+  const runHint = (component, source) =>
+    `${source?.note ? `${source.note}; ` : ''}from the monorepo root run: ${exportCommand(component, source?.commit)}`;
+  const reexport = (component, source) => `re-export the copy instead of editing it; ${runHint(component, source)}`;
 
   function copyPaths(componentRoot, component) {
     requireValue(Object.hasOwn(copies, component),
@@ -309,8 +319,8 @@ export function defineFixtureCopy(spec) {
 
   /**
    * A component copy plus its lock: present, well formed and matching its own
-   * hashes. A failure's export command names the fixture's last commit in
-   * `historyRoot` when given, else the lock's commit.
+   * hashes. A failure's export command names the fixture's last merged
+   * commit in `historyRoot` when given, else the lock's commit.
    */
   function inspectCommitCopy(componentRoot, component, historyRoot) {
     const what = `${label} ${component}`;
@@ -318,8 +328,8 @@ export function defineFixtureCopy(spec) {
     const lock = inspectLock(paths.lock, what);
     const bytes = single ? readSingleFile(paths.file, `${what} copy`) : readDirectory(paths.directory, `${what} copy`);
     if (!isDeepStrictEqual(lock, buildLock(bytes, lock.sourceCommit))) {
-      const commit = historyRoot === undefined ? lock.sourceCommit : canonicalCommit(historyRoot);
-      throw new Error(`${what}: copy bytes do not match the SHA-256 hashes in its lock; ${reexport(component, commit)}`);
+      const source = historyRoot === undefined ? { commit: lock.sourceCommit } : exportSource(historyRoot);
+      throw new Error(`${what}: copy bytes do not match the SHA-256 hashes in its lock; ${reexport(component, source)}`);
     }
     return { bytes, lock, paths };
   }
@@ -414,7 +424,7 @@ export function defineFixtureCopy(spec) {
           if (!history?.blobs.has(blobId(bytes))) {
             if (history?.shallow !== true) {
               throw new Error(`${label} ${component}: ${copies[component].file} matches no committed version of ${sourcePath}; `
-                + reexport(component, canonicalCommit(root)));
+                + reexport(component, exportSource(root)));
             }
             warnings.push(`${label} ${component}: pre-adoption copy ${copies[component].file} is not in this shallow checkout's history, so unverified`);
           }
@@ -444,7 +454,7 @@ export function defineFixtureCopy(spec) {
           const locked = gitText(root, 'rev-parse', '--verify', '--quiet', `${commit}:${sourceFile(file)}`);
           if (locked !== blobId(bytes[file])) {
             throw new Error(`${label} ${component}: ${file} differs from ${SOURCE_REPOSITORY}@${commit}, the commit its lock names; `
-              + reexport(component, canonicalCommit(root)));
+              + reexport(component, exportSource(root)));
           }
         }
       }
@@ -453,7 +463,7 @@ export function defineFixtureCopy(spec) {
         state = ancestry === 'ancestor'
           ? 'behind canonical (re-export to pick up the change)'
           : 'differs from canonical; lock commit not in this checkout, so ancestry is unverified';
-        const hint = ancestry === 'ancestor' ? `; from the monorepo root run: ${exportCommand(component, canonicalCommit(root))}` : '';
+        const hint = ancestry === 'ancestor' ? `; ${runHint(component, exportSource(root))}` : '';
         warnings.push(`${label} ${component}: copy at ${commit} is ${state}${hint}`);
       }
       lines.push(`${component}: adopted copy valid at ${commit}, ${state}; provenance is verified in component CI`);
@@ -498,7 +508,7 @@ export function defineFixtureCopy(spec) {
     }
     if (at < canonical[revisionField]) {
       const behind = `${label} ${component}: copy is at ${revisionField} ${at}, behind ${sourcePath} (${canonical[revisionField]}); `
-        + `re-export it from the monorepo root: ${exportCommand(component)}`;
+        + `re-export it; ${runHint(component)}`;
       if (bytes && history && !history.blobs.has(blobId(bytes))) {
         if (!history.shallow) {
           return { fail: `${label} ${component}: copy at ${revisionField} ${at} matches no committed version of ${sourcePath}; ${reexport(component)}` };
