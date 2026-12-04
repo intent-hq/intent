@@ -182,7 +182,12 @@ jobs:
           if [ "$EVENT" != pull_request ]; then
             selected=false
           elif git rev-parse -q --verify HEAD^2 >/dev/null; then
-            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/resumable_nextest.py scripts/gate_storage.py scripts/check_watch_capacity.py scripts/bootstrap-dev-host.sh scripts/intentd_tree_preflight.py scripts/postgres_store_hint.py scripts/source_lint_selection.py scripts/lint-fixed-sleeps.sh scripts/check-transfer-selection-contract.mjs scripts/_vendor docs/protocol/fixtures/transfer-selection)
+            # The monorepo helpers the Makefile test recipes call, derived so a
+            # new one needs no edit here (intent#10698); fails the step if it fails.
+            # Split on purpose: the manifest prints one [A-Za-z0-9_./-] path per line.
+            helpers=$(python3 -S -B scripts/rust_test_policy_manifest.py --monorepo)
+            # shellcheck disable=SC2086
+            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/check-transfer-selection-contract.mjs docs/protocol/fixtures/transfer-selection $helpers)
             if [ -z "$changed" ]; then selected=false; fi
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
