@@ -3045,8 +3045,10 @@ interface WarmCommand {         // closed: unknown or mistyped members are node-
    one build per repository at a time, and the agent never waits for it. The
    script runs in the template with the setup script's shell and environment
    plus `INTENT_REPO_CACHE_WARM=1`, in its own process group, for at most an
-   hour; its output stays in the machine's log. On exit 0 the new template
-   replaces the old one; otherwise the old one stays.
+   hour. Its output is not sent to the backend; on a failure the machine logs
+   its last 4 KiB. On exit 0 the new template replaces the old one. Otherwise
+   the old one stays, and the machine does not run the same script again for
+   `refreshHours` (a changed script is built at the next new checkout).
 4. **Copy.** In a new checkout with `warm`, after the submodules and before
    the setup script, the machine copies the template's **ignored directories**
    (`git ls-files --others --ignored --exclude-standard --directory`), in the
