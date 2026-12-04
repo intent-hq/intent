@@ -2566,6 +2566,7 @@ interface LaunchCommand {
   resumedFromDisk?: true;          // any protocol; see Cloud machines
   harnessVersion?: string;         // any protocol; see below
   sessionMeta?: { new?: object; load?: object }; // protocol 21 only; provider session _meta, see below
+  warm?: WarmCommand;               // any protocol, only with checkout; see Warm checkouts
   agentName?: string;              // any protocol; display label, see Display labels
   workspaceTitle?: string;         // any protocol; display label, see Display labels
 }
@@ -3008,6 +3009,59 @@ GitHub branches or tags. This is machine-local and changes no frame.
 
 A home checkout ([workspace homes](#workspace-homes-nodeprotocol-19)) is not
 seeded: `homeOpen` carries no forge URL.
+
+#### Warm checkouts
+
+A new checkout can start with the build output of an earlier one, as a local
+workspace starts from a warmed repository cache (`cacheWarmScript`). The
+launch member below needs no nodeProtocol version: a machine from before
+ignores it and runs setup cold.
+
+```ts
+interface LaunchCommand {
+  // ...
+  warm?: WarmCommand;           // any protocol; only with checkout
+}
+interface WarmCommand {         // closed: unknown or mistyped members are node-link-protocol
+  script: string;               // cacheWarmScript of the workspace checkout
+  refreshHours: number;         // workspace.repoCacheRefreshHours, 1 or more
+}
+```
+
+1. **When sent.** With `checkout`, when the workspace worktree's
+   `.intent/config.json` sets a non-blank `cacheWarmScript` and
+   `workspace.repoCacheRefreshHours` is not 0, at every launch. Never with a
+   [home](#workspace-homes-nodeprotocol-19) or a
+   [shared checkout](#shared-checkout). The machine never reads the script from
+   the repository itself.
+2. **Template.** Per `repoKey`, the machine keeps at most one warm template: a
+   detached worktree of the checkout cache at some agent's `baseCommit`, with
+   each pin checked out at its `commit`, in which the script ran. It is
+   machine-local and is not an agent checkout: never pushed, swept or listed.
+3. **Build.** After it creates an agent's own checkout with `warm`, the
+   machine builds a new template in the background when the repository has
+   none, its template was built with another script, or it is
+   `refreshHours` old or more. The build uses that agent's `baseCommit` and pins,
+   one build per repository at a time, and the agent never waits for it. The
+   script runs in the template with the setup script's shell and environment
+   plus `INTENT_REPO_CACHE_WARM=1`, in its own process group, for at most an
+   hour. Its output is not sent to the backend; on a failure the machine logs
+   its last 4 KiB. On exit 0 the new template replaces the old one. Otherwise
+   the old one stays, and the machine does not run the same script again for
+   `refreshHours` (a changed script is built at the next new checkout).
+4. **Copy.** In a new checkout with `warm`, after the submodules and before
+   the setup script, the machine copies the template's **ignored directories**
+   (`git ls-files --others --ignored --exclude-standard --directory`), in the
+   superproject and in each pin both have, to the same paths in the checkout.
+   It copies only a directory that the checkout's own ignore rules also
+   ignore (`git check-ignore`; the template may be at another commit), skips a
+   path the checkout already has and never copies through a symlink. Files, untracked paths that are not ignored and git state are never
+   copied, so the checkout's git status is unchanged. The setup output shows
+   "Copied the warm build output in Ns"; a failed copy shows "Could not copy
+   the warm build output; setup runs without it" and the launch goes on.
+5. **Copy on write only.** The machine builds and copies only where its disk
+   can copy on write from the checkout caches to its checkouts (APFS, Btrfs,
+   XFS, ReFS). Elsewhere `warm` changes nothing.
 
 A submodule the agent adds on the machine (`git submodule add`) has no backend
 repository and is not carried back: its gitlink in the superproject push names
