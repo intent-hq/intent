@@ -112,12 +112,12 @@ For clean archived workspaces that exist in the database, deletion retires the c
 
 #### `storage.runCleanup`
 
-Runs one immediate evaluation pass of the proactive cleanup algorithm, deleting eligible items in priority order (`tier ASC, bytes DESC`) until `availableBytes >= storage.targetFreeSpaceGb` (or all eligible items are exhausted). With `dryRun: true`, computes and returns the deletion plan without removing files.
+Runs one immediate evaluation pass of the proactive cleanup algorithm, deleting eligible items in priority order (`tier ASC, bytes DESC`, at most 100 items per call) until `availableBytes >= storage.targetFreeSpaceGb` (re-checking available volume space between deletions) or all eligible items are exhausted. If `availableBytes` already meets or exceeds `storage.targetFreeSpaceGb`, deletes nothing and returns an empty `deleted` array. With `dryRun: true`, computes and returns the exact same target-bounded deletion plan (capped at 100 items) without removing files.
 
 #### Priority tiers and exclusions
 
-1. **Tier 1** — Orphaned trash and OS temp directories (`*.deleting-*`, `.export-staging`, `.import-staging`, `<data_dir>/pulls`, stale per-agent folders inside `<temp_dir>/intentd-tmp-*`, and stale Intent-owned directories in both `std::env::temp_dir()` and `/tmp` such as `intentd-codex-home-*`, `intentd-npx-*`, `intentd-test-*`, `intentd-askpass-*`, `intentd-sandbox-*`, `intentd-git-*`, `intent-acp-*`, `intent-live-rig-*`, `cloudlands-*`).
-2. **Tier 2** — Caches, old logs, and spilled outputs (per-repo `<workspaces_root>/.repo-cache/<owner>/<repo>` slots, spilled `tool-outputs/` in inactive workspaces, old per-workspace `script-output/` and `agent-logs/`, rotated `intentd.*.log`).
+1. **Tier 1** — Orphaned trash and OS temp directories (`*.deleting-*`, `.export-staging`, `.import-staging`, `.repo-cache/.trash`, `<data_dir>/pulls`, stale per-agent folders inside `<temp_dir>/intentd-tmp-*`, and stale Intent-owned directories in both `std::env::temp_dir()` and `/tmp` such as `intentd-codex-home-*`, `intentd-npx-*`, `intentd-test-*`, `intentd-askpass-*`, `intentd-sandbox-*`, `intentd-git-*`, `intent-acp-*`, `intent-live-rig-*`, `cloudlands-*`).
+2. **Tier 2** — Caches, old logs, and spilled outputs (per-repo `<workspaces_root>/.repo-cache/<owner>/<repo>` slots evicted through the repo-cache eviction lifecycle so origin recovery metadata in `.repo-cache/.evicted` is preserved, spilled `tool-outputs/` in inactive workspaces, old per-workspace `script-output/` and `agent-logs/`, rotated `intentd.*.log`).
 3. **Tier 3** — Verified-untracked build artifacts inside archived, retired-residual, or orphaned workspaces.
 4. **Tier 4** — Verified-untracked build artifacts inside idle active workspaces (no active agents/scripts, idle ≥ `storage.idleArtifactAgeHours`).
 5. **Tier 5** — Clean archived or orphaned workspaces (zero uncommitted changes, zero unpushed/local-only commits).
