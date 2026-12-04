@@ -12,6 +12,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 export const COPY = defineFixtureCopy({
   name: 'checkout-repo-config',
+  script: 'scripts/checkout-repo-config-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {

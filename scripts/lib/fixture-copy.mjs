@@ -129,7 +129,9 @@ function relative(file) {
 /**
  * Describe one copied fixture.
  *
- * Common fields: `name` (kebab-case, used in messages), `sourcePath`
+ * Common fields: `name` (kebab-case, used in messages), `script` (the
+ * contract script that defines the spec, `scripts/<file>.mjs`; failures print
+ * the export command that runs it), `sourcePath`
  * (repo-relative, under docs/protocol/fixtures), `provenance` ('commit' |
  * 'revision'), `copies` ({ component: paths }) and `validate(location)`, which
  * checks today's canonical fixture and returns a one-line summary. Copies are
@@ -158,10 +160,14 @@ function relative(file) {
  */
 export function defineFixtureCopy(spec) {
   const {
-    name, sourcePath, provenance, copies, validate,
+    name, script, sourcePath, provenance, copies, validate,
     files = [], lockFields, sameSourceAcrossComponents = false, revisionField = 'revision',
   } = spec;
   requireValue(typeof name === 'string' && NAME.test(name), 'fixture copy name must be kebab-case');
+  const scriptRule = `${name}: script must be the contract script, scripts/<file>.mjs`;
+  requireValue(typeof script === 'string', scriptRule);
+  relative(script);
+  requireValue(/^scripts\/[^/]+\.mjs$/.test(script), scriptRule);
   requireValue(['commit', 'revision'].includes(provenance), `${name}: provenance must be 'commit' or 'revision'`);
   relative(sourcePath);
   requireValue(sourcePath.startsWith('docs/protocol/fixtures/'), `${name}: sourcePath must be under docs/protocol/fixtures/`);
@@ -203,6 +209,22 @@ export function defineFixtureCopy(spec) {
     sourceCommit,
     ...(lockFields ?? defaultLockFields)(bytes),
   });
+
+  /**
+   * The command, run from the monorepo root, that re-exports `component`'s
+   * copy. Export needs a checkout whose HEAD is the source commit, so a commit
+   * copy exports from a temporary worktree and leaves this checkout alone.
+   */
+  function exportCommand(component, sourceCommit) {
+    const target = `--component ${component} --component-root packages/${component}`;
+    if (provenance !== 'commit') return `node ${script} export --source-root . ${target}`;
+    return `src=$(mktemp -d) && git worktree add -q --detach "$src" ${sourceCommit} && node ${script} export `
+      + `--source-root "$src" --source-commit ${sourceCommit} ${target} && git worktree remove --force "$src"`;
+  }
+  const reexport = (component, sourceCommit) =>
+    `re-export the copy instead of editing it; from the monorepo root run: ${exportCommand(component, sourceCommit)}`;
+  /** The commit that last changed the canonical fixture in `root`, which a re-export should name. */
+  const canonicalCommit = (root) => gitText(root, 'log', '-1', '--format=%H', 'HEAD', '--', sourcePath) || '<merged-commit>';
 
   function copyPaths(componentRoot, component) {
     requireValue(Object.hasOwn(copies, component),
@@ -285,14 +307,20 @@ export function defineFixtureCopy(spec) {
     return lock;
   }
 
-  /** A component copy plus its lock: present, well formed and matching its own hashes. */
-  function inspectCommitCopy(componentRoot, component) {
+  /**
+   * A component copy plus its lock: present, well formed and matching its own
+   * hashes. A failure's export command names the fixture's last commit in
+   * `historyRoot` when given, else the lock's commit.
+   */
+  function inspectCommitCopy(componentRoot, component, historyRoot) {
     const what = `${label} ${component}`;
     const paths = copyPaths(componentRoot, component);
     const lock = inspectLock(paths.lock, what);
     const bytes = single ? readSingleFile(paths.file, `${what} copy`) : readDirectory(paths.directory, `${what} copy`);
-    requireValue(isDeepStrictEqual(lock, buildLock(bytes, lock.sourceCommit)),
-      `${what}: copy bytes do not match the SHA-256 hashes in its lock; re-export the copy instead of editing it`);
+    if (!isDeepStrictEqual(lock, buildLock(bytes, lock.sourceCommit))) {
+      const commit = historyRoot === undefined ? lock.sourceCommit : canonicalCommit(historyRoot);
+      throw new Error(`${what}: copy bytes do not match the SHA-256 hashes in its lock; ${reexport(component, commit)}`);
+    }
     return { bytes, lock, paths };
   }
 
@@ -384,8 +412,10 @@ export function defineFixtureCopy(spec) {
           const bytes = readSingleFile(paths.file, `${label} ${component} copy`)[names[0]];
           const history = historyBlobs(root, sourcePath);
           if (!history?.blobs.has(blobId(bytes))) {
-            requireValue(history?.shallow === true,
-              `${label} ${component}: ${copies[component].file} matches no committed version of ${sourcePath}; re-export the copy instead of editing it`);
+            if (history?.shallow !== true) {
+              throw new Error(`${label} ${component}: ${copies[component].file} matches no committed version of ${sourcePath}; `
+                + reexport(component, canonicalCommit(root)));
+            }
             warnings.push(`${label} ${component}: pre-adoption copy ${copies[component].file} is not in this shallow checkout's history, so unverified`);
           }
           lines.push(`${component}: pre-adoption pin (copy without lock ${copies[component].lock}); conformance not claimed`);
@@ -394,7 +424,7 @@ export function defineFixtureCopy(spec) {
         lines.push(`${component}: ${uninspected(componentRoot, component)}; conformance not claimed`);
         continue;
       }
-      adopted.push({ component, ...inspectCommitCopy(componentRoot, component) });
+      adopted.push({ component, ...inspectCommitCopy(componentRoot, component, root) });
     }
     if (sameSourceAcrossComponents && adopted.length > 1) {
       for (const other of adopted.slice(1)) {
@@ -412,8 +442,10 @@ export function defineFixtureCopy(spec) {
         // Tree lookups only: blob ids need no blob download in a partial clone.
         for (const file of names) {
           const locked = gitText(root, 'rev-parse', '--verify', '--quiet', `${commit}:${sourceFile(file)}`);
-          requireValue(locked === blobId(bytes[file]),
-            `${label} ${component}: ${file} differs from ${SOURCE_REPOSITORY}@${commit}, the commit its lock names; re-export the copy instead of editing it`);
+          if (locked !== blobId(bytes[file])) {
+            throw new Error(`${label} ${component}: ${file} differs from ${SOURCE_REPOSITORY}@${commit}, the commit its lock names; `
+              + reexport(component, canonicalCommit(root)));
+          }
         }
       }
       let state = 'current';
@@ -421,7 +453,8 @@ export function defineFixtureCopy(spec) {
         state = ancestry === 'ancestor'
           ? 'behind canonical (re-export to pick up the change)'
           : 'differs from canonical; lock commit not in this checkout, so ancestry is unverified';
-        warnings.push(`${label} ${component}: copy at ${commit} is ${state}`);
+        const hint = ancestry === 'ancestor' ? `; from the monorepo root run: ${exportCommand(component, canonicalCommit(root))}` : '';
+        warnings.push(`${label} ${component}: copy at ${commit} is ${state}${hint}`);
       }
       lines.push(`${component}: adopted copy valid at ${commit}, ${state}; provenance is verified in component CI`);
     }
@@ -459,22 +492,23 @@ export function defineFixtureCopy(spec) {
   function revisionVerdict(canonical, copy, component, { bytes, history } = {}) {
     const at = copy[revisionField];
     const ahead = `land the ${sourcePath} change first`;
-    if (!Number.isInteger(at) || at < 1) return { fail: `${label} ${component}: copy has no positive integer ${revisionField}; re-export it` };
+    if (!Number.isInteger(at) || at < 1) return { fail: `${label} ${component}: copy has no positive integer ${revisionField}; ${reexport(component)}` };
     if (at > canonical[revisionField]) {
       return { fail: `${label} ${component}: copy is at ${revisionField} ${at}, ahead of ${sourcePath} (${canonical[revisionField]}); ${ahead}` };
     }
     if (at < canonical[revisionField]) {
-      const behind = `${label} ${component}: copy is at ${revisionField} ${at}, behind ${sourcePath} (${canonical[revisionField]}); re-export it`;
+      const behind = `${label} ${component}: copy is at ${revisionField} ${at}, behind ${sourcePath} (${canonical[revisionField]}); `
+        + `re-export it from the monorepo root: ${exportCommand(component)}`;
       if (bytes && history && !history.blobs.has(blobId(bytes))) {
         if (!history.shallow) {
-          return { fail: `${label} ${component}: copy at ${revisionField} ${at} matches no committed version of ${sourcePath}; re-export the copy instead of editing it` };
+          return { fail: `${label} ${component}: copy at ${revisionField} ${at} matches no committed version of ${sourcePath}; ${reexport(component)}` };
         }
         return { warn: `${behind} (not found in this shallow checkout's history, so unverified)` };
       }
       return { warn: behind };
     }
     if (!isDeepStrictEqual(copy, canonical)) {
-      return { fail: `${label} ${component}: copy differs from ${sourcePath} at the same ${revisionField} ${at}; bump ${revisionField} when changing the cases, or re-export the copy` };
+      return { fail: `${label} ${component}: copy differs from ${sourcePath} at the same ${revisionField} ${at}; bump ${revisionField} when changing the cases, or ${reexport(component)}` };
     }
     return {};
   }
@@ -528,6 +562,7 @@ export function defineFixtureCopy(spec) {
   return Object.freeze({
     [BRAND]: true,
     name,
+    script,
     sourcePath,
     provenance,
     components,

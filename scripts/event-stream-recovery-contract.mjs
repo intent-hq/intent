@@ -12,6 +12,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 export const COPY = defineFixtureCopy({
   name: 'event-stream-recovery',
+  script: 'scripts/event-stream-recovery-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {

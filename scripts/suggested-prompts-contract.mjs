@@ -130,6 +130,7 @@ export function readCases(directory, { validate = true } = {}) {
 
 export const COPY = defineFixtureCopy({
   name: 'suggested-prompts',
+  script: 'scripts/suggested-prompts-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   files: [CASES_FILE],

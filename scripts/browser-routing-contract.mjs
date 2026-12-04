@@ -12,6 +12,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 export const COPY = defineFixtureCopy({
   name: 'browser-routing',
+  script: 'scripts/browser-routing-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'revision',
   copies: {

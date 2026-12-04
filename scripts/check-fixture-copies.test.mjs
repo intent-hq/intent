@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REGISTERED, checkFixtureCopies } from './check-fixture-copies.mjs';
 import { defineFixtureCopy, jsonBytes } from './lib/fixture-copy.mjs';
 
@@ -42,6 +42,7 @@ function monorepo(t) {
 
 const toy = defineFixtureCopy({
   name: 'toy',
+  script: 'scripts/toy-contract.mjs',
   sourcePath: FIXTURE,
   provenance: 'revision',
   copies: { intentd: { file: 'tests/fixtures/toy.json' } },
@@ -140,6 +141,7 @@ test('a single-file commit spec owns its copy before and after adoption', (t) =>
   const { root, intentd } = monorepo(t);
   const single = defineFixtureCopy({
     name: 'toy-file',
+    script: 'scripts/toy-file-contract.mjs',
     sourcePath: FIXTURE,
     provenance: 'commit',
     copies: { intentd: { file: 'tests/goldens/toy_cases.json', lock: 'tests/goldens/toy_cases.lock.json' } },
@@ -168,11 +170,83 @@ test('a single-file commit spec owns its copy before and after adoption', (t) =>
   assert.equal(result.warnings.length, 1);
 });
 
+/** Commit a contract script at scripts/<name>.mjs exposing `spec` through the shared CLI; returns its COPY. */
+async function contractScript(root, name, spec) {
+  const lib = pathToFileURL(path.join(ROOT, 'scripts/lib/fixture-copy.mjs')).href;
+  write(root, `scripts/${name}.mjs`, `import { defineFixtureCopy, fixtureCopyMain, runScript } from '${lib}';
+export const COPY = defineFixtureCopy({ name: '${spec.name}', script: 'scripts/${name}.mjs', ...${JSON.stringify(spec)}, validate: () => 'ok' });
+runScript(import.meta.url, '${name}', () => fixtureCopyMain(COPY, process.argv.slice(2), { script: '${name}.mjs', defaultRoot: '.' }));
+`);
+  git(root, 'add', '--', `scripts/${name}.mjs`);
+  git(root, 'commit', '-q', '-m', name);
+  return (await import(pathToFileURL(path.join(root, `scripts/${name}.mjs`)).href)).COPY;
+}
+
+/** The command a failure prints after "from the monorepo root run:". */
+function printedCommand(fn) {
+  try {
+    fn();
+  } catch (error) {
+    const match = /re-export the copy instead of editing it; from the monorepo root run: (.+)$/m.exec(error.message);
+    assert.ok(match, error.message);
+    return match[1];
+  }
+  assert.fail('expected the check to fail');
+}
+
+const sh = (root, command) => execFileSync('sh', ['-c', command], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+test('a hand-edited commit copy prints the export command that repairs it', async (t) => {
+  const { root, intentd } = monorepo(t);
+  const v2 = git(root, 'rev-parse', 'HEAD');
+  const copy = await contractScript(root, 'toy-file-contract', {
+    name: 'toy-file',
+    sourcePath: FIXTURE,
+    provenance: 'commit',
+    copies: { intentd: { file: 'tests/goldens/toy_cases.json', lock: 'tests/goldens/toy_cases.lock.json' } },
+  });
+  const registered = { ...options, registered: [copy] };
+  const expected = `src=$(mktemp -d) && git worktree add -q --detach "$src" ${v2} && node scripts/toy-file-contract.mjs export `
+    + `--source-root "$src" --source-commit ${v2} --component intentd --component-root packages/intentd && git worktree remove --force "$src"`;
+  const edited = jsonBytes({ revision: 2, cases: ['edited'] });
+
+  // Before adoption: the copy matches no committed version.
+  write(intentd, 'tests/goldens/toy_cases.json', edited);
+  assert.equal(printedCommand(() => checkFixtureCopies(root, registered)), expected);
+  sh(root, expected);
+  assert.equal(fs.readFileSync(path.join(intentd, 'tests/goldens/toy_cases.json'), 'utf8'), V2.toString());
+  assert.match(checkFixtureCopies(root, registered).report, new RegExp(`intentd: adopted copy valid at ${v2}, current`));
+
+  // After adoption: the copy no longer matches its lock.
+  write(intentd, 'tests/goldens/toy_cases.json', edited);
+  assert.equal(printedCommand(() => checkFixtureCopies(root, registered)), expected);
+  sh(root, expected);
+  assert.doesNotThrow(() => checkFixtureCopies(root, registered));
+  assert.equal(git(root, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+});
+
+test('a hand-edited revision copy prints the export command that repairs it', async (t) => {
+  const { root, intentd } = monorepo(t);
+  const copy = await contractScript(root, 'toy-contract', {
+    name: 'toy', sourcePath: FIXTURE, provenance: 'revision', copies: { intentd: { file: 'tests/fixtures/toy.json' } },
+  });
+  write(intentd, 'tests/fixtures/toy.json', jsonBytes({ revision: 1, cases: ['edited'] }));
+  const command = printedCommand(() => checkFixtureCopies(root, { ...options, registered: [copy] }));
+  assert.equal(command, 'node scripts/toy-contract.mjs export --source-root . --component intentd --component-root packages/intentd');
+  sh(root, command);
+  assert.deepEqual(checkFixtureCopies(root, { ...options, registered: [copy] }).warnings, []);
+});
+
 test('the real registry covers every adopted copy', () => {
   assert.deepEqual(REGISTERED.map((copy) => copy.name).sort(), [
     'backend-keychain', 'browser-routing', 'checkout-repo-config', 'event-stream-recovery', 'hello-capabilities', 'note-truncated-read',
     'scripts-compact', 'suggested-prompts', 'turn-start',
   ]);
+  // Each spec names the script that defines it, so its printed export command runs that script.
+  for (const copy of REGISTERED) {
+    assert.match(fs.readFileSync(path.join(ROOT, copy.script), 'utf8'),
+      new RegExp(`defineFixtureCopy\\(\\{\\s*name: '${copy.name}',`), copy.script);
+  }
   const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts/check-fixture-copies.mjs')],
     { encoding: 'utf8', env: { ...process.env, DD_TRACE_ENABLED: 'false' } });
   assert.equal(result.status, 0, result.stderr);

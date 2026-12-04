@@ -12,6 +12,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 export const COPY = defineFixtureCopy({
   name: 'note-truncated-read',
+  script: 'scripts/note-truncated-read-contract.mjs',
   sourcePath: SOURCE_PATH,
   provenance: 'commit',
   copies: {
