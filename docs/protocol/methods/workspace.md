@@ -767,7 +767,8 @@ workspace visibility. The seed captures an initial `v1` version snapshot and pub
 idempotency scope (§6.5) between `workspace:created` and initial-agent orchestration —
 a replayed create returns the stored result and does not re-seed. The seeded title is
 only a default: `note.updateMetadata` can rename the spec, and it keeps the id `"spec"`
-(older daemons skip a spec title change with `skipped: true`).
+(older daemons never rename it: a title-only call returns `skipped: true`, and a call
+that also sends tags writes the tags and drops the title silently).
 
 **Setup script execution (`workspace.create`).** The `setupScript` parameter is
 **execute-only**: when supplied, the daemon executes the script as provided for that
