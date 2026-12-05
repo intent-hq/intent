@@ -39,6 +39,10 @@ done
 # probe) from $GH_STUB_DIR/intentd-fix-prs.json;
 # $GH_STUB_DIR/old-gh makes it reject
 # --allow-escape-sequences like gh releases before that flag.
+# Sitter carriage reads an intentd commit's changed files (post --jq) from
+# $GH_STUB_DIR/intentd-files/<sha> (default: one daemon file), sitter-v tag
+# refs from $GH_STUB_DIR/sitter-tags and each sitter release's draft flag from
+# $GH_STUB_DIR/sitter-releases/<tag> (missing = HTTP 404, no release).
 # The intentd Release (cargo-dist) probe reads tag push runs of v-release.yml
 # from $GH_STUB_DIR/intentd-release-runs.json, their jobs and logs from the
 # same jobs/ and logs/ directories.
@@ -97,8 +101,18 @@ case "$1 $2" in
         file="$GH_STUB_DIR/intentd-head.next"
       fi
       : >"$GH_STUB_DIR/intentd-head.read"
+    elif [[ "$bare" == intent-hq/intentd/commits/* && "$*" == *"--jq .files[].filename"* ]]; then
+      [[ "$*" == *" --paginate"* ]] || { echo "stub: commit files fetched without --paginate" >&2; exit 1; }
+      file="$GH_STUB_DIR/intentd-files/${bare##*/}"
+      [[ -f "$file" ]] || { echo crates/intentd/src/main.rs; exit 0; }
     elif [[ "$bare" == intent-hq/intentd/commits/* ]]; then
       file="$GH_STUB_DIR/intentd-tags/${bare##*/}"
+    elif [[ "$bare" == intent-hq/intentd/git/matching-refs/tags/sitter-v ]]; then
+      [[ "$*" == *" --paginate"* ]] || { echo "stub: sitter tags fetched without --paginate" >&2; exit 1; }
+      file="$GH_STUB_DIR/sitter-tags"
+    elif [[ "$bare" == intent-hq/intentd/releases/tags/sitter-v* ]]; then
+      file="$GH_STUB_DIR/sitter-releases/${bare##*/}"
+      [[ -f "$file" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     elif [[ "$bare" == intent-hq/intentd/pulls ]]; then
       [[ "$path" == *"state=open&per_page=100" && "$*" == *" --paginate"* ]] || { echo "stub: unexpected pulls call $*" >&2; exit 1; }
       file="$GH_STUB_DIR/intentd-prs"
@@ -391,6 +405,82 @@ run_script intentd "$sha"
 [[ "$stdout" == "v2.2.0 intentdVersion=0.9.5" ]] || fail "intentd hit printed '$stdout'"
 [[ "$(grep -c "^api repos/intent-hq/intentd/compare/$sha...v0.9.5 " "$temp_dir/gh.log")" -eq 1 ]] || fail "intentd compare was not deduplicated per pinned version"
 ! grep -q '^api repos/intent-hq/cloudlands-fe/' "$temp_dir/gh.log" || fail "intentd lookup compared against cloudlands-fe"
+
+# Sitter changes ship only in a sitter-v release, not with the daemon pin
+# (intentd#4072's respawn fix was reported shipped in cloudlands-fe v2.423.0
+# while installs still ran sitter 0.1.24).
+fe_sha=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567
+set_sitter() {
+  mkdir -p "$stub_dir/intentd-files" "$stub_dir/sitter-releases"
+  printf 'crates/intentd-sitter/src/main.rs\n' >"$stub_dir/intentd-files/$sha"
+  printf 'refs/tags/sitter-v0.1.9\nrefs/tags/sitter-v0.1.24-rc.1\nrefs/tags/sitter-v0.1.10\nrefs/tags/sitter-v0.1.24\nrefs/tags/sitter-vbad\n' >"$stub_dir/sitter-tags"
+  for tag in sitter-v0.1.9 sitter-v0.1.10 sitter-v0.1.24; do
+    echo false >"$stub_dir/sitter-releases/$tag"
+  done
+  echo ahead >"$intentd_compare/$sha...v0.9.0"
+}
+
+reset_stub
+set_sitter
+echo behind >"$intentd_compare/$sha...sitter-v0.1.24"
+run_script intentd "$sha"
+[[ "$status" -eq 3 ]] || fail "sitter commit without a sitter release exited $status (expected 3): $stderr"
+[[ -z "$stdout" ]] || fail "sitter commit without a sitter release printed '$stdout'"
+[[ "$stderr" == *"$sha touches the sitter and is not carried by the newest sitter release (sitter-v0.1.24)"* ]] || fail "uncarried sitter message: $stderr"
+! grep -q "compare/$sha...sitter-v0.1.10 " "$temp_dir/gh.log" || fail "uncarried sitter commit compared older sitter tags"
+! grep -q 'rc.1' "$temp_dir/gh.log" || fail "a sitter prerelease tag was compared"
+
+reset_stub
+set_sitter
+printf 'scripts/install.ps1\n' >"$stub_dir/intentd-files/$sha"
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo identical >"$intentd_compare/$sha...sitter-v0.1.10"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.9"
+run_script intentd "$sha"
+[[ "$status" -eq 0 ]] || fail "installer commit with a sitter release exited $status: $stderr"
+[[ "$stdout" == "v2.1.0 intentdVersion=0.9.0 sitterVersion=0.1.10" ]] || fail "installer commit printed '$stdout' (versions must sort numerically)"
+
+reset_stub
+set_sitter
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.10"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.9"
+rm "$stub_dir/sitter-releases/sitter-v0.1.10"
+run_script intentd "$sha"
+[[ "$status" -eq 0 ]] || fail "unpublished oldest sitter carrier exited $status: $stderr"
+[[ "$stdout" == "v2.1.0 intentdVersion=0.9.0 sitterVersion=0.1.24" ]] || fail "unpublished oldest sitter carrier printed '$stdout'"
+
+reset_stub
+set_sitter
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.10"
+echo true >"$stub_dir/sitter-releases/sitter-v0.1.24"
+run_script intentd "$sha"
+[[ "$status" -eq 3 ]] || fail "draft-only sitter carrier exited $status (expected 3): $stderr"
+[[ "$stderr" == *"sitter-v0.1.24 carries $sha but has no published release yet"* ]] || fail "draft-only sitter message: $stderr"
+
+reset_stub
+set_sitter
+printf 'scripts/install-release-plz.sh\ncrates/intentd-sitter-proto/src/lib.rs\n' >"$stub_dir/intentd-files/$sha"
+run_script intentd "$sha"
+[[ "$status" -eq 0 && "$stdout" == "v2.1.0 intentdVersion=0.9.0" ]] || fail "near-miss sitter paths exited $status, printed '$stdout': $stderr"
+! grep -q 'sitter-v' "$temp_dir/gh.log" || fail "a daemon-only commit looked up sitter tags"
+
+reset_stub
+set_sitter
+echo ahead >"$fe_compare/$fe_sha...v2.3.0"
+echo behind >"$fe_compare/$fe_sha...v2.2.0"
+echo behind >"$fe_compare/$fe_sha...v2.1.0"
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.10"
+run_script cloudlands-fe "$fe_sha" intentd "$sha"
+[[ "$status" -eq 0 && "$stdout" == "v2.3.0 intentdVersion=0.9.0 sitterVersion=0.1.24" ]] || fail "fe + sitter pairs exited $status, printed '$stdout': $stderr"
+! grep -q "commits/$fe_sha" "$temp_dir/gh.log" || fail "a cloudlands-fe pair was checked for sitter files"
+
+reset_stub
+set_sitter
+GH_STUB_FAIL=5xx GH_STUB_FAIL_ON="api repos/intent-hq/intentd/commits/$sha" run_script intentd "$sha"
+[[ "$status" -eq 4 ]] || fail "transient commit-files failure exited $status (expected 4): $stderr"
 
 reset_stub
 echo ahead >"$intentd_compare/$sha...v0.9.0"

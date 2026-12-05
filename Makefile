@@ -389,7 +389,7 @@ event-catalog-check: ## Check the protocol event-type sidecar against the intent
 # as `Error 3` / `Error 5` / `Error 6` / `Error 4`); background hooks should
 # invoke scripts/shipped-in.sh directly so they can branch on those codes.
 # `LIMIT=N` widens the scan window past the newest 10 releases.
-shipped-in: ## Print the first cloudlands-releases tag carrying COMPONENT=intentd|cloudlands-fe SHA=<commit>, or every pair in PAIRS="intentd:<sha> cloudlands-fe:<sha>" (script exit 3 = not yet, 5 = not yet and a person must re-run a release run or fix a repeated failure, 6 = no intentd release needed, 4 = transient gh failure)
+shipped-in: ## Print the first cloudlands-releases tag (plus the sitter-v release for intentd sitter commits) carrying COMPONENT=intentd|cloudlands-fe SHA=<commit>, or every pair in PAIRS="intentd:<sha> cloudlands-fe:<sha>" (script exit 3 = not yet, 5 = not yet and a person must re-run a release run or fix a repeated failure, 6 = no intentd release needed, 4 = transient gh failure)
 	@set -- $(if $(COMPONENT)$(SHA),"$(COMPONENT)" "$(SHA)",); \
 	for pair in $(PAIRS); do \
 		case "$$pair" in \

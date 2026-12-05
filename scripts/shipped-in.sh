@@ -21,6 +21,11 @@
 # newest tag misses the intentd commit, so the scan stops there and exits 3
 # (rather than printing an older carrying tag) until a newer release carries
 # it again. This is deliberate -- the current alpha does not ship the change.
+# An intentd commit that touches crates/intentd-sitter/ or scripts/install.*
+# also ships in the sitter, which has its own release line: it counts as
+# carried only once a published intentd `sitter-vX.Y.Z` release also carries
+# it, and the output then ends with ` sitterVersion=<X.Y.Z>` (the oldest such
+# release); until then the script exits 3.
 #
 # Exit codes: 0 = printed a carrying tag; 3 = no scanned release carries every
 # pair yet (stdout empty; stderr names the pairs the newest scanned release
@@ -833,5 +838,74 @@ if [[ -z "$first_hit" ]]; then
   exit 3
 fi
 
+# The sitter (crates/intentd-sitter, plus the scripts/install.* installers it
+# publishes) ships only in its own sitter-vX.Y.Z release, never with the daemon
+# pin: intentd#4072's sitter fix was reported shipped in cloudlands-fe v2.423.0
+# while installs still ran sitter 0.1.24. An intentd pair whose commit touches
+# those paths also needs a published, non-draft sitter-v release that carries
+# it; the newest $limit stable sitter tags are scanned the same way as above.
+sitter_paths='^(crates/intentd-sitter/|scripts/install\.)'
+sitter_idx=()
+for ((i = 0; i < pair_count; i++)); do
+  [[ "${components[i]}" == intentd ]] || continue
+  files=$(gh api "repos/$intentd_repo/commits/${shas[i]}" --paginate --jq '.files[].filename' 2>"$gh_err") ||
+    gh_fail "gh api commit ${shas[i]} on $intentd_repo failed"
+  ! grep -qE "$sitter_paths" <<<"$files" || sitter_idx+=("$i")
+done
+
+sitter_hit=""
+if ((${#sitter_idx[@]} > 0)); then
+  sitter_refs=$(gh api "repos/$intentd_repo/git/matching-refs/tags/sitter-v" --paginate --jq '.[].ref' 2>"$gh_err") ||
+    gh_fail "gh api sitter-v tags on $intentd_repo failed"
+  sitter_tags=()
+  while IFS= read -r tag; do
+    sitter_tags+=("$tag")
+  done < <(printf '%s\n' "$sitter_refs" | python3 -c '
+import re, sys
+tags = [m.group(1) for m in (re.fullmatch(r"refs/tags/(sitter-v([0-9]+)\.([0-9]+)\.([0-9]+))", line.strip())
+                             for line in sys.stdin) if m]
+tags.sort(key=lambda tag: tuple(int(n) for n in tag[len("sitter-v"):].split(".")), reverse=True)
+print("\n".join(tags[:int(sys.argv[1])]))
+' "$limit")
+  [[ -n "${sitter_tags[0]:-}" ]] || fail "gh api sitter-v tags on $intentd_repo returned no sitter-vX.Y.Z tags"
+  # Newest first; carriage is monotonic, so stop at the first tag that misses.
+  sitter_carriers=()
+  for tag in "${sitter_tags[@]}"; do
+    uncarried=""
+    for i in "${sitter_idx[@]}"; do
+      carries "$(compare_status "$intentd_repo" "${shas[i]}" "$tag")" ||
+        uncarried+="${uncarried:+, }$(describe_pair "$i")"
+    done
+    if [[ -n "$uncarried" ]]; then
+      if ((${#sitter_carriers[@]} == 0)); then
+        verb=touches
+        [[ "$uncarried" != *", "* ]] || verb=touch
+        echo "shipped-in: $uncarried $verb the sitter and is not carried by the newest sitter release ($tag); sitter changes ship only in a sitter-vX.Y.Z release from intentd's release-sitter.yml" >&2
+        exit 3
+      fi
+      break
+    fi
+    sitter_carriers+=("$tag")
+  done
+  # The oldest carrying tag whose GitHub release is published; a tag whose
+  # Release sitter run has not finished (or failed) has no release yet.
+  for ((j = ${#sitter_carriers[@]} - 1; j >= 0; j--)); do
+    tag=${sitter_carriers[j]}
+    if draft=$(gh api "repos/$intentd_repo/releases/tags/$tag" --jq .draft 2>"$gh_err"); then
+      [[ "$draft" != false ]] || { sitter_hit=$tag; break; }
+    elif ! grep -qE 'HTTP 404|Not Found' "$gh_err"; then
+      gh_fail "gh api release $tag on $intentd_repo failed"
+    fi
+  done
+  if [[ -z "$sitter_hit" ]]; then
+    pending=""
+    for i in "${sitter_idx[@]}"; do
+      pending+="${pending:+, }$(describe_pair "$i")"
+    done
+    echo "shipped-in: ${sitter_carriers[0]} carries $pending but has no published release yet; check its Release sitter run (release-sitter.yml) on $intentd_repo" >&2
+    exit 3
+  fi
+fi
+
 hit_version=$(manifest_version "$first_hit")
-printf '%s intentdVersion=%s\n' "$first_hit" "$hit_version"
+printf '%s intentdVersion=%s%s\n' "$first_hit" "$hit_version" "${sitter_hit:+ sitterVersion=${sitter_hit#sitter-v}}"
