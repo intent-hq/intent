@@ -50,8 +50,12 @@ note-scale, SQLite holds blobs natively, and full snapshots make `getVersion`/
 store prunes to the newest **50** versions per note (`MAX_NOTE_VERSIONS`). Versions are
 captured on every content mutation (`note.create`, `note.update` with `content`,
 `note.add`, `note.edit`, `note.editLines`, `note.setContent`, `note.restoreVersion`);
-metadata-only updates do not create versions. `note.*` writes carry no author context
-on the wire yet, so every version is stamped with the system author
+metadata-only updates do not create versions. Wire `note.*` writes carry no
+agent caller context and stamp the user author
+(`{ id:"user", name:"User", type:"user" }`); agent-originated MCP note writes
+stamp the acting agent (`{ id:<agentId>, name:<agentName>, type:"agent" }`);
+daemon-internal writes (workspace-seed spec note, linked-checkbox
+materialization) stamp the system author
 (`{ id:"system", name:"intentd", type:"system" }`).
 
 **Three-way merge on stale `expectedVersion` (§5.2 / A5).** `note.setContent`
@@ -234,7 +238,9 @@ Absent or `null` keeps responses byte-identical to a daemon without this contrac
   The line feed is kept, so a `\r\n` pair is never split.
 - If no line feed falls within the first `L` bytes, `content` is the longest prefix
   of `S` that is at most `L` bytes and ends on a UTF-8 character boundary.
-  It may be empty when the first character is longer than `L`.
+  It may be empty when the first character is longer than `L` (this base cut rule
+  applies to `note.subscribe`; see `note.get` under `boundedReads: 1` below for its
+  at-least-one-character progress rule).
   If that boundary falls between a `\r` and the `\n` that follows it, the cut steps
   back one byte, so a `\r\n` pair is never split here either.
 - A truncated note adds `contentTruncated: true` and `contentBytes`, the full UTF-8
@@ -393,7 +399,10 @@ always on a character boundary, or `null` once `content` reaches the end). Pass
 `contentOffset` is marked `contentTruncated` and carries `contentBytes`. Concatenating
 the `content` of the reads, in order, rebuilds the note byte for byte; compare `rev`
 across the reads and restart if the note changed. `maxContentBytes` still caps each
-read. `contentOffset` that is not a positive integer is `-32602`
+read, except that `note.get` always serves at least one character from non-empty
+remaining content so `nextContentOffset` strictly advances (when the first character
+at offset `0` exceeds `maxContentBytes` and is the entire note, it is returned whole
+without `contentTruncated`/`contentBytes`). `contentOffset` that is not a positive integer is `-32602`
 (`contentOffset must be a positive integer`); one that is not a character boundary
 strictly inside the content is `-32602`
 (`contentOffset (<n>) is not a character boundary inside the note content (<len> bytes)`).
@@ -446,8 +455,7 @@ unchanged:
 Keys of `attributions` are stringified 1-based line numbers (only lines the algorithm
 attributed to a stored version are present). `timestamp` is milliseconds since the Unix
 epoch. `author.type` is `user` / `agent` / `system`; `turnNumber` is emitted when
-available (currently omitted because `note.*` writes still stamp the system author —
-see §5.2 version-history extensions).
+available (currently omitted because note versions do not record per-turn numbers).
 
 **Bounded loads** *(behaviour change; `boundedReads: 1`)*. Every load fits the 500 KiB
 read payload budget. It carries the attributed lines from `startLine` (default 1), in line
