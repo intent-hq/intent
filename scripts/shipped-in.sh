@@ -878,8 +878,8 @@ print("\n".join(tags[:int(sys.argv[1])]))
     done
     if [[ -n "$uncarried" ]]; then
       if ((${#sitter_carriers[@]} == 0)); then
-        verb=touches
-        [[ "$uncarried" != *", "* ]] || verb=touch
+        verb="touches"
+        [[ "$uncarried" != *", "* ]] || verb="touch"
         echo "shipped-in: $uncarried $verb the sitter and is not carried by the newest sitter release ($tag); sitter changes ship only in a sitter-vX.Y.Z release from intentd's release-sitter.yml" >&2
         exit 3
       fi
