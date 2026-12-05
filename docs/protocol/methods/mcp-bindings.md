@@ -91,6 +91,8 @@ ws.app.proposal.show(proposal) → ProposalCard
 
 ```text
 ws.app.question.ask({ header, question, options, explanation?, multiSelect? }) → { ok, attachmentId, message }
+ws.app.question.dismiss() → { ok, dismissed, messageId? }
+ws.app.question.list() → { ok, questions, messageId? }
 ```
 
 ### ws.app.settings
