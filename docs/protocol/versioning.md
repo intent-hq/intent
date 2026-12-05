@@ -141,7 +141,7 @@ Also within 18.1 (additive methods, setting and capability; capability-gated, so
 no version bump): **local Whisper transcription**
 ([§5.41](./methods/voice.md), [§5.12](./methods/settings.md)).
 `server.capabilities.localWhisper: 1`, sent only by a regular daemon built with the
-in-process whisper.cpp engine (macOS and Linux builds, not Windows), gates the `whisper` value of `voice.provider` and of
+in-process whisper.cpp engine (macOS, Linux and x86_64 Windows MSVC builds; earlier Windows builds lack it), gates the `whisper` value of `voice.provider` and of
 the `voice.transcribe` `provider` param (WAV audio only; result
 `provider: "whisper"`), the TOML-backed setting `voice.whisper.model` (`tiny` |
 `base` | `base.en` | `small` | `small.en` | `large-v3-turbo-q5_0`, default `base`)
