@@ -27,7 +27,9 @@
 # misses); 5 = same, but the release pipeline needs a human: re-run the
 # workflow run named on stderr -- intentd's Release-plz run for main HEAD
 # failed once, or intentd's Release (cargo-dist) run for the newest tag, which
-# carries an uncarried intentd commit, failed --, fix intentd when the same
+# carries an uncarried intentd commit, failed and no newer intentd tag or open
+# Release PR carries that commit too (when one does, exit 3 names it) --, fix
+# intentd when the same
 # error failed Release-plz on two or more main commits or the Release run on
 # two or more tags (stderr says a re-run will not help and lists open intentd
 # PRs that name a failing run, or mention release-plz or cargo-dist and were
@@ -541,6 +543,21 @@ for pr in prs:
   done <<<"$prs"
 }
 
+# The [package] version of a Cargo.toml on stdin.
+cargo_version_py='
+import re, sys
+section = None
+for line in sys.stdin:
+    header = re.match(r"\s*\[([^]]+)\]\s*$", line)
+    if header:
+        section = header.group(1).strip()
+    elif section == "package":
+        match = re.match(r"\s*version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"\s*$", line)
+        if match:
+            print(match.group(1))
+            break
+'
+
 release_plz_verdict() {
   local intentd_idx=() i head prs run run_id run_url run_state run_conclusion verdict
   local kind detail job job_id manifest version tag_sha status pending="" pending_count=0 pending_fe=0 run_number run_created
@@ -608,19 +625,7 @@ for job in jobs:
   manifest=$(gh api "repos/$intentd_repo/contents/crates/intentd/Cargo.toml?ref=$head" \
     -H "Accept: application/vnd.github.raw+json" 2>"$gh_err") ||
     { release_plz_skipped "gh api crates/intentd/Cargo.toml on $intentd_repo main $head failed"; return 0; }
-  version=$(printf '%s\n' "$manifest" | python3 -c '
-import re, sys
-section = None
-for line in sys.stdin:
-    header = re.match(r"\s*\[([^]]+)\]\s*$", line)
-    if header:
-        section = header.group(1).strip()
-    elif section == "package":
-        match = re.match(r"\s*version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"\s*$", line)
-        if match:
-            print(match.group(1))
-            break
-' 2>"$gh_err") || version=""
+  version=$(printf '%s\n' "$manifest" | python3 -c "$cargo_version_py" 2>"$gh_err") || version=""
   [[ -n "$version" ]] ||
     { : >"$gh_err"; release_plz_skipped "could not read the intentd version on $intentd_repo main $head"; return 0; }
   if [[ "$kind" == noop ]]; then
@@ -684,14 +689,108 @@ for line in sys.stdin:
 # polls answered "not yet" for ~6 h. A run in flight (or being re-run),
 # cancelled or passed, a newer tag's run, a tag that does not carry the
 # commit, or an older tag whose Release run passed and carries it (the fe pin
-# has not caught up yet) -> plain exit 3.
+# has not caught up yet) -> plain exit 3. A newer intentd tag or open Release
+# PR that carries the commit too (release_superseder) -> exit 3 naming it.
 release_run_skipped() {
   probe_skipped "intentd Release probe" "$@"
 }
 
+# A newer intentd release that carries every pending commit makes a re-run of
+# the failed one pointless. 2026-12-04: Release run 47331266031 for v0.11.352
+# failed on a build bug intentd#4085 had already fixed, and the open Release
+# PR intentd#4088 (v0.11.353) carried the same commits, yet this script asked
+# for a re-run that would fail again on the old code. Candidates: the version
+# on intentd main HEAD when it is newer than the failed tag and tagged, then
+# each open release-plz-* Release PR on intentd itself. Takes the failed tag,
+# then the pending indexes; sets superseder. Best-effort: a failed lookup
+# notes why and keeps the re-run advice.
+superseder_skipped() {
+  probe_skipped "intentd superseding-release probe" "$@"
+}
+
+version_newer() {
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<<"${1#v}"
+  IFS=. read -r b1 b2 b3 <<<"${2#v}"
+  # A prerelease or build suffix ("1-rc.1") is not part of the comparison.
+  a3=${a3%%[!0-9]*} b3=${b3%%[!0-9]*}
+  ((10#$a1 != 10#$b1)) && { ((10#$a1 > 10#$b1)); return; }
+  ((10#$a2 != 10#$b2)) && { ((10#$a2 > 10#$b2)); return; }
+  ((10#$a3 > 10#$b3))
+}
+
+# Succeeds when every pending commit is carried by $1, a ref on intentd; a
+# missing ref (HTTP 404) is not a carrier.
+carries_pending() {
+  local i status
+  for i in "${pending_idx[@]}"; do
+    if ! status=$(gh api "repos/$intentd_repo/compare/${shas[i]}...$1" --jq .status 2>"$gh_err"); then
+      grep -qE 'HTTP 404|Not Found' "$gh_err" && return 1
+      superseder_skipped "gh api compare ${shas[i]}...$1 on $intentd_repo failed"
+      return 2
+    fi
+    carries "$status" || return 1
+  done
+}
+
+release_superseder() {
+  local failed=$1 head manifest version prs number sha url title rc
+  superseder=""
+  head=$(gh api "repos/$intentd_repo/git/ref/heads/main" --jq .object.sha 2>"$gh_err") ||
+    { superseder_skipped "gh api main ref on $intentd_repo failed"; return 1; }
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] ||
+    { : >"$gh_err"; superseder_skipped "unexpected main ref '$head' on $intentd_repo"; return 1; }
+  manifest=$(gh api "repos/$intentd_repo/contents/crates/intentd/Cargo.toml?ref=$head" \
+    -H "Accept: application/vnd.github.raw+json" 2>"$gh_err") ||
+    { superseder_skipped "gh api crates/intentd/Cargo.toml on $intentd_repo main $head failed"; return 1; }
+  version=$(printf '%s\n' "$manifest" | python3 -c "$cargo_version_py" 2>"$gh_err") || version=""
+  [[ -n "$version" ]] ||
+    { : >"$gh_err"; superseder_skipped "could not read the intentd version on $intentd_repo main $head"; return 1; }
+  if version_newer "$version" "$failed"; then
+    rc=0
+    carries_pending "v$version" || rc=$?
+    ((rc != 2)) || return 1
+    if ((rc == 0)); then
+      superseder="the newer intentd tag v$version"
+      return 0
+    fi
+  fi
+  prs=$(gh api "repos/$intentd_repo/pulls?state=open&per_page=100" --paginate 2>"$gh_err") ||
+    { superseder_skipped "gh api open pulls on $intentd_repo failed"; return 1; }
+  prs=$(printf '%s\n' "$prs" | python3 -c '
+import json, sys
+text = sys.stdin.read()
+decoder = json.JSONDecoder()
+pos, prs = 0, []
+while True:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        break
+    page, pos = decoder.raw_decode(text, pos)
+    prs.extend(page)
+for pr in sorted(prs, key=lambda pr: pr["number"], reverse=True):
+    head = pr["head"]
+    if head["ref"].startswith("release-plz-") and (head.get("repo") or {}).get("full_name") == sys.argv[1]:
+        print("%d\t%s\t%s\t%s" % (pr["number"], head["sha"], pr["html_url"], pr["title"]))
+' "$intentd_repo" 2>"$gh_err") ||
+    { superseder_skipped "could not read the open pulls on $intentd_repo"; return 1; }
+  while IFS=$'\t' read -r -u 3 number sha url title; do
+    [[ -n "$number" ]] || continue
+    rc=0
+    carries_pending "$sha" || rc=$?
+    ((rc != 2)) || return 1
+    if ((rc == 0)); then
+      superseder="the open intentd Release PR #$number $title ($url)"
+      return 0
+    fi
+  done 3<<<"$prs"
+  return 1
+}
+
 release_run_verdict() {
-  local intentd_idx=() i runs_path run run_id run_url run_state run_conclusion run_number run_created head published
-  local verdict detail job job_id what status pending=""
+  local intentd_idx=() pending_idx=() i runs_path run run_id run_url run_state run_conclusion run_number run_created head published
+  local verdict detail job job_id what status pending="" superseder
   for i in ${newest_uncarried_idx[@]+"${newest_uncarried_idx[@]}"}; do
     [[ "${components[i]}" != intentd ]] || intentd_idx+=("$i")
   done
@@ -728,8 +827,13 @@ if runs:
       ! carries "$status" || continue
     fi
     pending+="${pending:+, }${shas[i]}"
+    pending_idx+=("$i")
   done
   [[ -n "$pending" ]] || return 0
+  if release_superseder "$head"; then
+    echo "shipped-in: the intentd Release run for $head failed ($run_url), but $superseder also carries $pending -- no re-run needed, waiting on that release" >&2
+    return 0
+  fi
   verdict=$(gh api "repos/$intentd_repo/actions/runs/$run_id/jobs?per_page=100" --paginate 2>"$gh_err") ||
     { release_run_skipped "gh api jobs for Release run $run_id on $intentd_repo failed"; return 0; }
   verdict=$(printf '%s\n' "$verdict" | python3 -c "$jobs_pages_py"'

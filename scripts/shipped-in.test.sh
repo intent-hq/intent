@@ -35,7 +35,8 @@ done
 # $GH_STUB_DIR/intentd-head.next (if any) answers later reads (main moved).
 # The repeated-failure probe reads recent main Release-plz runs from
 # $GH_STUB_DIR/intentd-history.json, job logs from $GH_STUB_DIR/logs/<job id>
-# and every open PR (raw pulls JSON) from $GH_STUB_DIR/intentd-fix-prs.json;
+# and every open PR (raw pulls JSON, also read by the superseding-release
+# probe) from $GH_STUB_DIR/intentd-fix-prs.json;
 # $GH_STUB_DIR/old-gh makes it reject
 # --allow-escape-sequences like gh releases before that flag.
 # The intentd Release (cargo-dist) probe reads tag push runs of v-release.yml
@@ -1142,6 +1143,73 @@ for shape in rerunning rerun-passed cancelled newer-tag not-carried published; d
   [[ "$stderr" == "$intentd_not_carried_line" ]] || fail "$shape Release run changed stderr: $stderr"
   [[ "$shape" == not-carried ]] || ! grep -qE "actions/runs/($rel_run_id|46520000000)/jobs" "$temp_dir/gh.log" || fail "$shape Release run fetched the failed run's jobs"
 done
+
+# A newer release that carries the commit supersedes the failed run: a re-run
+# would rebuild the old code. 2026-12-04: Release run 47331266031 for
+# v0.11.352 failed on a build bug intentd#4085 had fixed, and the open Release
+# PR intentd#4088 (v0.11.353) carried the same commits, yet every poll asked
+# for a re-run. Each spec is "<number>|<head ref>|<head sha>|<head repo>|<title>".
+set_release_prs() {
+  python3 -c '
+import json, sys
+prs = []
+for spec in sys.argv[1:]:
+    number, ref, sha, repo, title = spec.split("|", 4)
+    prs.append({"number": int(number), "title": title, "body": None, "created_at": "2026-12-04T09:00:00Z",
+                "head": {"ref": ref, "sha": sha, "repo": {"full_name": repo}},
+                "html_url": "https://github.com/intent-hq/intentd/pull/" + number})
+print(json.dumps(prs))
+' "$@" >"$stub_dir/intentd-fix-prs.json"
+}
+release_pr_sha=4088aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+fork_pr_sha=4087bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+superseded_line() {
+  printf 'shipped-in: the intentd Release run for v0.9.1 failed (%s), but %s also carries %s -- no re-run needed, waiting on that release\n' \
+    "$rel_run_url" "$1" "$sha2"
+}
+for shape in release-pr newer-tag; do
+  reset_stub
+  set_failed_release_build
+  set_intentd_version 0.9.1
+  echo 4088 >"$stub_dir/intentd-prs"
+  set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" \
+    "4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2"
+  echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
+  expected="the open intentd Release PR #4088 chore: release v0.9.2 (https://github.com/intent-hq/intentd/pull/4088)"
+  if [[ "$shape" == newer-tag ]]; then
+    set_intentd_version 0.9.2
+    echo ahead >"$intentd_compare/$sha2...v0.9.2"
+    expected="the newer intentd tag v0.9.2"
+  fi
+  run_script intentd "$sha2"
+  [[ "$status" -eq 3 ]] || fail "$shape superseding a failed Release run exited $status (expected 3): $stderr"
+  [[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(superseded_line "$expected")" ]] || fail "$shape superseding a failed Release run message: $stderr"
+  ! grep -q "actions/runs/$rel_run_id/jobs" "$temp_dir/gh.log" || fail "$shape superseding a failed Release run fetched its jobs"
+  ! grep -q "compare/$sha2...$fork_pr_sha" "$temp_dir/gh.log" || fail "$shape superseding a failed Release run trusted a fork PR"
+done
+
+# No superseder: a Release PR from a fork, one that does not carry the commit,
+# a non-release PR that does, and a newer main version not tagged yet keep the
+# re-run advice; so does a failed lookup, with a note.
+reset_stub
+set_failed_release_build
+set_intentd_version 0.9.2
+echo @404 >"$intentd_compare/$sha2...v0.9.2"
+set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" \
+  "4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2" \
+  "4089|fix/build|$fork_pr_sha|intent-hq/intentd|fix: repair the build"
+echo behind >"$intentd_compare/$sha2...$release_pr_sha"
+echo ahead >"$intentd_compare/$sha2...$fork_pr_sha"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "unsuperseded failed Release run exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(release_build_line 'job "plan" concluded failure')" ]] || fail "unsuperseded failed Release run message: $stderr"
+reset_stub
+set_failed_release_build
+GH_STUB_FAIL=1 GH_STUB_FAIL_ON="api repos/intent-hq/intentd/pulls?state=open&per_page=100" run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "failed superseder lookup exited $status (expected 5): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line
+shipped-in: intentd superseding-release probe skipped: gh api open pulls on intent-hq/intentd failed: stub: gh unavailable
+$(release_build_line 'job "plan" concluded failure')" ]] || fail "failed superseder lookup message: $stderr"
 
 # The same error in the same job on two tags: a re-run will not help, and
 # open fixes that name a failing run or mention cargo-dist are listed. The
