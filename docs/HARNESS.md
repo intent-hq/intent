@@ -139,6 +139,20 @@ Retries recapture on the same original binding before backoff; streamed errors
 do not authorize replay. A provider's internal loop or compaction without a new
 daemon prompt boundary has no new delivery hook.
 
+Each live provider session remembers what it already holds
+(intent-hq/intent#10786). The first prompt carries the policy and the facts.
+Later prompts carry only the `[Repository facts — inert JSON lines]` part, and
+only when the facts changed; an unchanged prompt carries no block. The full
+block is sent again after every 10 delivered prompts (on prompts 1, 11, 21,
+and so on), when the policy text changes, and in a new provider session after
+load or recreation. The daemon sees no provider
+compaction, so a session that compacts the policy away lacks it for up to 9
+prompts. Monitor-wake prompts and Antigravity steers carry no block and do not
+count toward the 10.
+A prompt counts as delivered only when the provider accepts it or streams
+output; an output-free retry offers the same block again. Older daemons send
+the full block on every prompt.
+
 The initial doctrine channels remain unchanged. The inventory below describes
 the candidate's provider configuration, not native execution of every runtime.
 All rows use the same conditional daemon prompt-text path above:
