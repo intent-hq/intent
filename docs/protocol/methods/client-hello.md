@@ -66,8 +66,8 @@ on an older link still refuses with `machine-update-required`. Missing, malforme
 unknown values show no retry action.
 
 **Local Whisper.** Exact integer `server.capabilities.localWhisper: 1`, sent only by a
-regular daemon built with the in-process Whisper engine (macOS and Linux builds;
-never Windows), advertises the
+regular daemon built with the in-process Whisper engine (macOS, Linux and x86_64
+Windows MSVC builds; earlier Windows builds lack it), advertises the
 [local Whisper contract](./voice.md) (§5.41 "Local Whisper"):
 the `whisper` value of `voice.provider` and the `voice.transcribe` `provider` param,
 the `voice.whisper.model` setting and `voice.whisperModels.*`. Clients offer Local
