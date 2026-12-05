@@ -803,7 +803,8 @@ start turns as usual and the marker survives them — the wizard stays sticky on
 the transcript tail, so a later turn cannot dismiss it. (From v2.8 through v9.4 those deliveries
 parked in the queue with `heldForQuestions: true` instead; that hold and its result field are
 removed from the wire.) Neither a plain user send nor an automatic delivery resolves the marker
-(only the answer tag does), and `agent.dismissQuestions` resolves it — since intentd#892 (within
+(only the answer tag does), and `agent.dismissQuestions` or the agent's own
+`ws.app.question.dismiss()` (no notice; `ws.app.question.list()` reads the set) resolves it — since intentd#892 (within
 v4.3) the dismissal also delivers a system-origin notice to the model ("User dismissed your N
 questions without answering...", `questions_dismissed` `messageMetadata`) so the agent learns
 the questions were dismissed and does not re-ask. Full contract in §5.5 ("Pending questions").

@@ -268,8 +268,8 @@ method inventory:
 | `file.pull` | On the machine: the bytes come from the backend with the internal `file.pullData` frame (below), and the copy lands in the agent's own checkout |
 | `workspace.info` | On the machine: `{ id, path }`, where `path` is the agent's own checkout on the machine |
 | `note.*`, `task.*`, `agent.*`, `pr.*` (and its `mr.*` alias), `comment.*`, `event.*`, `script.*`, `primitive.*`, `discussion.*`, `crossWorkspace.*`, `hook.*`, `browser.*`, `desktop.*`, `mcp.*`, `rpc.*` | Forwarded to the backend as one `workspace.call` link request with params `{ method, args }` |
-| `workspace.details`, `workspace.setTitle`, `workspace.setAgentName`, `workspace.setStatusMessage`, `workspace.setStatusImage`, `workspace.proposeSibling`, `workspace.applyProposal`, `workspace.archive`, `workspace.unarchive`, `workspace.retrySetup`, `workspace.context`, `workspace.referenceDocs`, `workspace.timeline`, `workspace.emitNotification`, `git.listRoots`, `terminal.list`, `terminal.readOutput`, `search.workspace` (`ws.search`), `app.question.ask` | Forwarded the same way, method by method |
-| `app.*` other than `app.question.ask` | Refused: `remote-agent-unsupported: ws.app.* is for the Assistant workspace, whose agents run on the backend.` |
+| `workspace.details`, `workspace.setTitle`, `workspace.setAgentName`, `workspace.setStatusMessage`, `workspace.setStatusImage`, `workspace.proposeSibling`, `workspace.applyProposal`, `workspace.archive`, `workspace.unarchive`, `workspace.retrySetup`, `workspace.context`, `workspace.referenceDocs`, `workspace.timeline`, `workspace.emitNotification`, `git.listRoots`, `terminal.list`, `terminal.readOutput`, `search.workspace` (`ws.search`), `app.question.ask`, `app.question.list`, `app.question.dismiss` | Forwarded the same way, method by method |
+| `app.*` other than `app.question.ask`, `list` and `dismiss` | Refused: `remote-agent-unsupported: ws.app.* is for the Assistant workspace, whose agents run on the backend.` |
 | `git.registerRoot`, `git.unregisterRoot`, and a `gitRootId` on `git.commit` | Refused: `remote-agent-unsupported: secondary git roots are registered on the backend; ws.git.listRoots lists this agent's submodules at their paths on its machine, so work in them by path (for example git -C <path> through ws.host.exec), not by gitRootId.` |
 | `secret.request`, `secret.list`, `secret.forget` | Forwarded the same way on nodeProtocol 14 or later; the values stay on the machine ([secrets on the machine](./node-link.md#secrets-on-the-machine-nodeprotocol-14)). On an older link: refused with `remote-agent-unsupported:` |
 | `host.exec` with `secretEnv` | On the machine, from the agent's own secrets held there (nodeProtocol 14 or later); on an older link it fails as when secret requests are off |
@@ -375,7 +375,9 @@ the backend as the remote agent:
    for the agent's current turn and drains it onto that turn's assistant message on
    the backend, with the same `trailingBlocks` delivery as a local agent's question
    ([question blocks](./07-agent-streaming.md)). The user's answers reach the agent
-   as its next user message.
+   as its next user message. Forwarded `app.question.list` and `app.question.dismiss`
+   read and withdraw the agent's pending questions on the backend under the same gates;
+   an older backend answers them with an unknown-method error.
 3. **Browser and desktop.** `browser.*` and `desktop.*` act on the user's client
    connected to the backend, as they do for a local agent (they never act on the
    machine). Desktop control asks for the same consent, keyed by the remote agent's

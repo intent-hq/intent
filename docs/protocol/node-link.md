@@ -3546,7 +3546,7 @@ for the provider's [user MCP servers](#user-mcp-servers-nodeprotocol-11);
 `ws.mcp.*` is a plain forwarded namespace. On protocol 14 the agent's
 `ws.secret.request`, `list` and `forget` calls are forwarded too
 ([secrets on the machine](#secrets-on-the-machine-nodeprotocol-14)). Hooks,
-`app.question.ask`, the browser and the desktop are forwarded too: a remote
+`app.question.ask` (with `list` and `dismiss`), the browser and the desktop are forwarded too: a remote
 agent's hook runs on the backend (its `ws.host.exec` sees the backend's worktree,
 not the machine's checkout), and its wakes reach the agent as agent messages. On
 protocol 10 the machine replaces `setupStatus` in the forwarded
