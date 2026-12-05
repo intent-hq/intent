@@ -3140,7 +3140,10 @@ result carries a proposal resource block of kind `rpc-call`:
 
 It is recorded in `pendingProposals` like any proposal. Clients render every call with its backend,
 method, summary and full params, grouped by backend, and resolve it only with
-`agent.resolveRpcProposal`. `agent.resolveProposal` refuses `outcome: "applied"` for such an id
+`agent.resolveRpcProposal`. A call item may also carry an additive optional `diff` preview
+(`{ fileName?, language?, oldContent?, newContent?, patch? }`, attached by the daemon for
+`rules.update` when the text changes) so clients can render a unified diff alongside collapsible
+raw params. `agent.resolveProposal` refuses `outcome: "applied"` for such an id
 (`-32602`, nothing runs); `dismissed` drops the held calls. A client that does not know the kind tells
 the user to approve on a desktop app. `ws.app.proposal.show` refuses this kind.
 
