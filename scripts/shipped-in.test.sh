@@ -1144,11 +1144,11 @@ for shape in rerunning rerun-passed cancelled newer-tag not-carried published; d
   [[ "$shape" == not-carried ]] || ! grep -qE "actions/runs/($rel_run_id|46520000000)/jobs" "$temp_dir/gh.log" || fail "$shape Release run fetched the failed run's jobs"
 done
 
-# A newer release that carries the commit supersedes the failed run: a re-run
-# would rebuild the old code. 2026-12-04: Release run 47331266031 for
-# v0.11.352 failed on a build bug intentd#4085 had fixed, and the open Release
-# PR intentd#4088 (v0.11.353) carried the same commits, yet every poll asked
-# for a re-run. Each spec is "<number>|<head ref>|<head sha>|<head repo>|<title>".
+# An open Release PR that carries the commit supersedes a one-off failed run:
+# a re-run would rebuild the old code. 2026-12-04: Release run 47331266031
+# for v0.11.352 failed on a build bug intentd#4085 had fixed, and the open
+# Release PR intentd#4088 (v0.11.353) carried the same commits, yet every poll
+# asked for a re-run. Each spec is "<number>|<head ref>|<head sha>|<head repo>|<title>".
 set_release_prs() {
   python3 -c '
 import json, sys
@@ -1163,40 +1163,27 @@ print(json.dumps(prs))
 }
 release_pr_sha=4088aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fork_pr_sha=4087bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-superseded_line() {
-  printf 'shipped-in: the intentd Release run for v0.9.1 failed (%s), but %s also carries %s -- no re-run needed, waiting on that release\n' \
-    "$rel_run_url" "$1" "$sha2"
-}
-for shape in release-pr newer-tag; do
-  reset_stub
-  set_failed_release_build
-  set_intentd_version 0.9.1
-  echo 4088 >"$stub_dir/intentd-prs"
-  set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" \
-    "4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2"
-  echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
-  expected="the open intentd Release PR #4088 chore: release v0.9.2 (https://github.com/intent-hq/intentd/pull/4088)"
-  if [[ "$shape" == newer-tag ]]; then
-    set_intentd_version 0.9.2
-    echo ahead >"$intentd_compare/$sha2...v0.9.2"
-    expected="the newer intentd tag v0.9.2"
-  fi
-  run_script intentd "$sha2"
-  [[ "$status" -eq 3 ]] || fail "$shape superseding a failed Release run exited $status (expected 3): $stderr"
-  [[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(superseded_line "$expected")" ]] || fail "$shape superseding a failed Release run message: $stderr"
-  ! grep -q "actions/runs/$rel_run_id/jobs" "$temp_dir/gh.log" || fail "$shape superseding a failed Release run fetched its jobs"
-  ! grep -q "compare/$sha2...$fork_pr_sha" "$temp_dir/gh.log" || fail "$shape superseding a failed Release run trusted a fork PR"
-done
+release_pr="4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2"
+reset_stub
+set_failed_release_build
+echo 4088 >"$stub_dir/intentd-prs"
+set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" "$release_pr"
+echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
+run_script intentd "$sha2"
+[[ "$status" -eq 3 ]] || fail "Release PR superseding a failed Release run exited $status (expected 3): $stderr"
+[[ "$stderr" == "$intentd_not_carried_line"$'\n'"shipped-in: the intentd Release run for v0.9.1 failed: job \"plan\" concluded failure ($rel_run_url), but the open intentd Release PR #4088 \"chore: release v0.9.2\" (https://github.com/intent-hq/intentd/pull/4088) also carries $sha2 -- no re-run needed, waiting on that release" ]] ||
+  fail "Release PR superseding a failed Release run message: $stderr"
+! grep -q "compare/$sha2...$fork_pr_sha" "$temp_dir/gh.log" || fail "superseding Release PR check trusted a fork PR"
 
-# No superseder: a Release PR from a fork, one that does not carry the commit,
-# a non-release PR that does, and a newer main version not tagged yet keep the
-# re-run advice; so does a failed lookup, with a note.
+# No superseder keeps the re-run advice: a Release PR from a fork, one that
+# does not carry the commit, a non-release PR that does, and a newer tag that
+# carries it but has no Release run of its own (it is not on its way); so does
+# a failed lookup, with a note.
 reset_stub
 set_failed_release_build
 set_intentd_version 0.9.2
-echo @404 >"$intentd_compare/$sha2...v0.9.2"
-set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" \
-  "4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2" \
+echo ahead >"$intentd_compare/$sha2...v0.9.2"
+set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" "$release_pr" \
   "4089|fix/build|$fork_pr_sha|intent-hq/intentd|fix: repair the build"
 echo behind >"$intentd_compare/$sha2...$release_pr_sha"
 echo ahead >"$intentd_compare/$sha2...$fork_pr_sha"
@@ -1240,6 +1227,13 @@ shipped-in: open intentd PRs that may fix it -- wait on or help with them instea
 shipped-in:   #3990 fix(release): repair dist-workspace.toml (https://github.com/intent-hq/intentd/pull/3990)"
 [[ "$stderr" == "$expected_release_repeat" ]] || fail "repeated Release failure message: $stderr"
 ! grep -q 'runs/46518900000/jobs\|runs/46500000000/jobs' "$temp_dir/gh.log" || fail "Release repeat probe read a cancelled or successful run's jobs"
+# A repeated failure would break the next release too: a carrying Release PR
+# does not hide it.
+set_release_prs "$release_pr" "3990|fix-dist|$fork_pr_sha|intent-hq/intentd|fix(release): repair dist-workspace.toml"
+echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
+run_script intentd "$sha2"
+[[ "$status" -eq 5 ]] || fail "repeated Release failure with a Release PR exited $status (expected 5): $stderr"
+[[ "$stderr" == "$expected_release_repeat" ]] || fail "repeated Release failure with a Release PR message: $stderr"
 
 # A download error that repeats is still worth a re-run.
 reset_stub
