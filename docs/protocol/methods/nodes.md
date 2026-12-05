@@ -1506,6 +1506,22 @@ The machine answers a `forgeToken` frame it cannot accept with the fixed code
 `forge-token-invalid`. It is a link reply code, not a public error: no method
 returns it.
 
+##### GitLab token for remote agents
+
+On a link that negotiated nodeProtocol 24, the backend also passes its GitLab
+token for the bound instance to the machine
+([GitLab on the machine](../node-link.md#gitlab-on-the-machine-nodeprotocol-24)),
+gated by `sourceControl.gitlab.shareTokenWithRemoteMachines` (default on).
+
+- **Every remote agent** gets `GITLAB_TOKEN` and `GITLAB_HOST` (the
+  instance, gitlab.com included), so `glab` works on the machine.
+- **A top-level agent** of a workspace whose `origin` is on the bound GitLab
+  instance gets `origin`, the workspace branch as its upstream and a credential
+  helper for that instance only, so `git push` and
+  `glab mr create --source-branch <branch>` work.
+- **A new checkout** is seeded from the GitLab default branch with that token,
+  so private GitLab repositories seed too.
+
 ##### Commit identity for remote agents
 
 Every remote agent, sub-agents included, commits with the `user.name` and

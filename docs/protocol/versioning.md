@@ -164,6 +164,19 @@ which tracks the workspace branch, and the agent gets the credential helper
 offer `{ min: 7, max: 23 }`. On an older link a home agent fetches through the
 backend as before. No store migration and no router change.
 
+Also within 18.1 (node link and one setting, no router change): **remote agents
+on GitLab**. **nodeProtocol 24** lets the backend send its GitLab token in a
+`forgeToken` frame whose `host` is the bound GitLab instance root, and adds
+`launch.forge.gitlab`: remote agents get `GITLAB_TOKEN` (and `GITLAB_HOST` for a
+self-managed instance), a top-level agent of a GitLab workspace gets `origin`,
+the workspace branch and a credential helper for that instance, and the machine
+seeds its checkout caches from GitLab
+([link contract](./node-link.md#gitlab-on-the-machine-nodeprotocol-24)). The new
+setting `sourceControl.gitlab.shareTokenWithRemoteMachines` (boolean, default
+`true`) gates it ([§5.12](./methods/settings.md)). Daemons offer
+`{ min: 7, max: 24 }`; on an older link GitLab workspaces start as before. No
+store migration and no router change.
+
 Also within 18.1 (additive row field, no capability change): **conversation goal
 attribution** ([§5.5](./methods/agents.md#conversation-goal-attribution)). The
 presence-detected `goalSetBy: { principalId, displayName, login }` rides `AgentLite`,

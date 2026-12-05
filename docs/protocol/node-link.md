@@ -2074,6 +2074,14 @@ version. A daemon that implements it offers `{ min: 7, max: 23 }` on both
 sides. On a link below 23 the backend sends no `forge` with a home, and the
 agent fetches through the backend as before.
 
+**nodeProtocol 24** is protocol 23 plus [GitLab on the machine](#gitlab-on-the-machine-nodeprotocol-24):
+a `forgeToken` for a GitLab instance and `launch.forge.gitlab`. A machine
+from before answers such a `forgeToken` with `forge-token-invalid` and rejects
+`forge.gitlab` (a closed body), so it needs a new version. A daemon that
+implements it offers `{ min: 7, max: 24 }` on both sides. On a link below 24 the
+backend sends no GitLab `forgeToken` and no GitLab `forge`, and agents of a
+GitLab workspace start as before.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -2977,10 +2985,10 @@ partial checkout, so the next launch starts fresh, and setup does not run. The
 machine streams one progress line per module ("Fetching packages/intentd…") as
 [setup output](#setup-status-and-output) while it prepares the checkout.
 
-#### Cache seeding from GitHub
+#### Cache seeding from the forge
 
 Before it fetches a **new** checkout from the backend, the machine may seed its
-caches from GitHub's default branch, so the backend's upload-pack sends only
+caches from GitHub's (or, on protocol 24, a GitLab instance's) default branch, so the backend's upload-pack sends only
 objects that branch lacks: unpushed commits, and commits that are only on other
 GitHub branches or tags. This is machine-local and changes no frame.
 
@@ -2996,8 +3004,10 @@ GitHub branches or tags. This is machine-local and changes no frame.
    `refs/intent/forge-seed/HEAD` of that cache, all repositories at once,
    each bounded by 300 s and stopped sooner when it stalls (under 1 KiB/s for
    30 s). Other git work on the machine does not wait for it. It offers the machine's
-   [forge token](#forge-token-on-the-machine-nodeprotocol-15) when it holds one
-   (anonymous otherwise). The agent process gets no credential from this. The
+   [forge token](#forge-token-on-the-machine-nodeprotocol-15) for that URL's
+   forge when it holds one (anonymous otherwise): the GitHub token for
+   `https://github.com/`, the [GitLab token](#gitlab-on-the-machine-nodeprotocol-24)
+   for a URL under the held GitLab instance root. The agent process gets no credential from this. The
    ref is outside every agent prefix; git offers its history as `have`s in the
    backend fetch that follows.
 4. **Failure.** A failed or timed-out seed is a warning only: the backend fetch
@@ -3005,7 +3015,8 @@ GitHub branches or tags. This is machine-local and changes no frame.
 5. **Output.** The [setup output](#setup-status-and-output) shows "Fetching from
    GitHub…", then "Fetched from GitHub in Ns" or "Could not fetch from GitHub;
    fetching it from the backend", then "Fetched &lt;size&gt; from the backend in Ns"
-   for the superproject fetch.
+   for the superproject fetch. For a GitLab URL the lines say "GitLab" in
+   place of "GitHub".
 
 A home checkout ([workspace homes](#workspace-homes-nodeprotocol-19)) is not
 seeded: `homeOpen` carries no forge URL.
@@ -3729,7 +3740,8 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
    written to disk. The machine drops it on a `null` token, when the
    `headSession` changes, when the credential becomes inactive, and on a machine
    restart. A `forgeToken` for a held value replaces it.
-6. **Validation.** A `host` other than `"github.com"`, or a token that is empty,
+6. **Validation.** A `host` other than `"github.com"` (or, on protocol 24, a
+   [GitLab instance root](#gitlab-on-the-machine-nodeprotocol-24)), or a token that is empty,
    longer than 16 KiB or holds whitespace or control characters, replies
    `failed` with `forge-token-invalid` and changes nothing. A malformed frame is
    rejected as `node-link-frame-invalid` without echoing its content.
@@ -3887,11 +3899,98 @@ sub-agent does. A machine that receives `forge` with a home on a link below 23
 rejects the frame (`node-link-protocol`); one from before 23 fails the launch
 with `node-checkout-failed`.
 
+#### GitLab on the machine (nodeProtocol 24)
+
+On a protocol 24 link the backend also gives the machine its GitLab token, so
+remote agents of a GitLab workspace can fetch, push and use `glab`, and the
+machine can [seed](#cache-seeding-from-the-forge) private GitLab repositories.
+The rules above apply, with these changes:
+
+```ts
+interface ForgeTokenFrame {
+  // ...as above; on protocol 24 `host` may also be a GitLab instance root
+  host: string;                  // "github.com" | "<host>[:<port>][/<path>]"
+}
+interface ForgeLaunch {          // still closed
+  remoteUrl: string;             // GitLab: "https://<root>/<group>[/<subgroup>...]/<project>.git"
+  branch: string;
+  gitlab?: string;               // protocol 24: the instance root, as in forgeToken.host
+}
+```
+
+1. **Instance root.** The backend binds one GitLab instance
+   (`sourceControl.gitlab.instanceBaseUrl`, else `https://<sourceControl.gitlab.host>`).
+   `host` is that root without `https://` and without a trailing `/`: a
+   lowercase host, an optional port and an optional installation path, for
+   example `gitlab.com` or `gitlab.acme.test:8443/gitlab`. A `host` that is
+   not `"github.com"` names this root. Its host part must not be `github.com`
+   (with or without a port), a port must be 1–65535, and it must not hold
+   userinfo, a query, a fragment, `%`, `\`, whitespace, control characters, or
+   an empty, `.` or `..` path segment, and must be at most 2048 bytes;
+   otherwise the reply is `forge-token-invalid`.
+2. **One GitLab value per binding.** The machine holds at most one GitLab value
+   per credential, beside the GitHub one. A `forgeToken` with a token for a
+   GitLab root replaces the held GitLab value, also when it held another root's.
+   A `forgeToken` with a GitLab root and `token: null` drops the held GitLab
+   value, whatever its root.
+3. **When sent.** On a protocol 24 link the backend sends, right after every
+   bind, the GitHub frame of rule 2 and then a GitLab frame: the bound root and
+   its token, or `null` when none resolves. Change detection (rule 3) runs per
+   forge; the GitLab digest covers the root and the token, so a new bound
+   instance or a refreshed device-grant token is sent again within the
+   refresh interval. A launch that
+   would carry a GitLab `forge` waits for the bind's GitLab reply as rule 2
+   says.
+4. **Token and gate.** The token is the backend's GitLab credential: the
+   `sourceControl.gitlab.token` secret, then `GITLAB_TOKEN` (host credentials
+   only). The setting `sourceControl.gitlab.shareTokenWithRemoteMachines`
+   (default on) gates it: when it is off, the backend sends `null`.
+5. **Spawn.** With a held GitLab value, every agent of the binding gets
+   `GITLAB_TOKEN` and `GITLAB_HOST` = `https://<root>` (also for
+   `gitlab.com`, so an inherited `GITLAB_HOST` never points the token at
+   another instance), as Intent's own launch wiring (rule 7). Without a held
+   GitLab value the machine leaves both variables as the agent's profile has
+   them. `GITLAB_TOKEN`
+   joins `GH_TOKEN` on the MCP environment denylist, and the GitLab value is
+   masked like the GitHub one (rule 10).
+6. **Top-level agents.** The backend sends `launch.forge` with `gitlab` (the
+   held root) under rule 8, with "the workspace checkout's `origin` is a
+   repository under the bound GitLab root" in place of GitHub, and the GitLab
+   value confirmed (with that root) in place of the GitHub one. `remoteUrl` is
+   `https://<root>/<project path>.git`: an HTTPS `origin` must be under the
+   root (host compared case-insensitively, userinfo dropped); an SSH or
+   scp-style `origin` matches on the root's host alone and its path is the
+   project path as is, since GitLab SSH paths never hold the installation
+   path. The machine sets the branch and `origin` as rule 8 says. Its
+   credential helper is configured for `https://<root>` and carries the root
+   itself (`--gitlab-root <root>`); it asks the machine for exactly that root
+   and answers with the live GitLab token (username `oauth2`) only while the
+   machine holds the token for that same root. The machine's answer is
+   authoritative: a held value for another root, or none, gets no answer. The
+   spawn-time `GITLAB_TOKEN` is used only when the machine's intentd cannot be
+   reached and `GITLAB_HOST` is `https://<root>`. The machine's own helpers
+   for that root are reset, as for github.com. The
+   agent's first turn names `glab mr create --source-branch <branch>`.
+7. **Validation of `forge.gitlab`.** `gitlab` must be a root as in item 1 and
+   `remoteUrl` must start with `https://<gitlab>/`, end in `.git` and name a
+   project path of at least two segments of `[A-Za-z0-9._-]`, none starting
+   with `.`; otherwise the launch fails with `node-checkout-failed`. A machine
+   that receives `forge.gitlab` on a link below 24 rejects the frame
+   (`node-link-protocol`).
+8. **Submodules.** With a GitLab `forge`, `forgeModules` entries are the pins
+   whose `origin` is under the same root, with the same URL form; the checks of
+   [submodule origins](#submodule-origins-of-a-top-level-agent) apply with that
+   form in place of GitHub's.
+9. **Not on GitLab.** Sub-agents of a GitLab workspace get `GITLAB_TOKEN` but no
+   `forgeFetch` (it stays GitHub only), so their own checkouts have no `origin`.
+   A workspace home gets a GitLab `forge` as it gets a GitHub one
+   ([forge in a home](#forge-in-a-home-nodeprotocol-23)).
+
 Reply error codes:
 
 | Code | Meaning |
 | --- | --- |
-| `forge-token-invalid` | The `host` is not `"github.com"`, or the token is empty, over 16 KiB, or holds whitespace or control characters |
+| `forge-token-invalid` | The `host` is not `"github.com"` or (on protocol 24) a valid GitLab instance root, or the token is empty, over 16 KiB, or holds whitespace or control characters |
 
 ### Checkout files (nodeProtocol 16)
 
