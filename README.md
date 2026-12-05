@@ -35,7 +35,7 @@ There are already many ways to run coding agents, and most of them tie you to on
 
 - **Specialists that plan and delegate.** Start a workspace with any specialist. The Developer, for example, does small tasks itself and plans bigger ones in a spec before delegating. Intent ships with more specialists, and you can write your own.
 - **Bring your own agents.** Use the coding agents and subscriptions you already have, side by side in one workspace. Intent doesn't proxy or resell model access.
-- **Bring your own compute.** Run agents on your laptop, on other machines you own (a Mac for the Xcode build, a Windows PC for the Windows checks), or in cloud sandboxes on E2B or your own VMs.
+- **Bring your own compute.** Run agents on your laptop, on other machines you own (a Mac for the Xcode build, a Windows PC for the Windows checks), or in cloud sandboxes on E2B or your own VMs. Other machines and cloud sandboxes are in preview: turn them on in **Settings → Advanced → Labs → Remote agents**.
 - **Built for teams.** Share a workspace, talk it through in one discussion with the agents, and get a ping on your phone when an agent needs you.
 - **Open source and local-first.** Apache 2.0, no product analytics or crash reporting, and your workspaces live on your machine.
 
@@ -95,7 +95,7 @@ Write your own specialists in Settings and choose which one starts a workspace o
             │ Agent Client Protocol         │ MCP (workspace API)
             ▼                               │
    Claude Code · Codex · Cursor · OpenCode · local models
-   on this machine, on your other machines, or in E2B sandboxes
+   on this machine, on your other machines, or in E2B sandboxes (preview)
 ```
 
 Clients are thin: all state and business logic, including the agent runtime, live in `intentd`, which persists to SQLite and serves JSON-RPC 2.0 over a local socket and WSS/TLS. Each agent gets its own MCP bridge back to the daemon, so agents can edit the spec, delegate, message each other and run scripts, and every action is attributable. Each workspace gets its own isolated checkout of your repository on its own branch (copy-on-write where the filesystem supports it). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the backend design and [docs/protocol/](docs/protocol/README.md) for the wire contract.
