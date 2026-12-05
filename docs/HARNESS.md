@@ -143,8 +143,9 @@ Each live provider session remembers what it already holds
 (intent-hq/intent#10786). The first prompt carries the policy and the facts.
 Later prompts carry only the `[Repository facts — inert JSON lines]` part, and
 only when the facts changed; an unchanged prompt carries no block. The full
-block is sent again every 10th prompt, when the policy text changes, and in
-a new provider session after load or recreation. The daemon sees no provider
+block is sent again after every 10 delivered prompts (on prompts 1, 11, 21,
+and so on), when the policy text changes, and in a new provider session after
+load or recreation. The daemon sees no provider
 compaction, so a session that compacts the policy away lacks it for up to 9
 prompts. Monitor-wake prompts and Antigravity steers carry no block and do not
 count toward the 10.
