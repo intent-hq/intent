@@ -101,8 +101,8 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `spawn_auto_retire_loop` | loop | owner | Hourly purge of long-archived workspaces. |
 | `spawn_auto_archive_loop` | loop | owner | Hourly archive of idle workspaces. |
 | `spawn_execution_context_loop` | loop | owner | Recomputes provider execution readiness (backend upkeep; runs in node mode too). |
-| `spawn_tenant_retention_loop` | loop | owner | Event retention store sweep (TenantRuntime only). |
-| `spawn_tenant_reap_loop` | loop | owner | Idempotency reaper store sweep (TenantRuntime only). |
+| `spawn_tenant_retention_loop` | loop | owner | Event retention store sweep (TenantRuntime only). Since this snapshot it is the job `store.event-retention` on the tenant's job runner (intentd#4089): its due time is a `job` row, durable across restarts. |
+| `spawn_tenant_reap_loop` | loop | owner | Idempotency reaper store sweep (TenantRuntime only). Since this snapshot it is the job `store.idempotency-reap` on the tenant's job runner (intentd#4089). |
 
 ## Fields: owner
 

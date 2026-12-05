@@ -1355,6 +1355,7 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Tenant state | [intentd#3836](https://github.com/intent-hq/intentd/pull/3836) | `intent-store/src/tenant_state.rs`, `postgres/lease.rs`, `intentd-orchestrator/src/serve.rs` |
 | Settings and GitLab pair in the store | [intentd#3780](https://github.com/intent-hq/intentd/pull/3780) | `intent-services/src/settings_registry.rs`, `settings_store_follower.rs`, `intent-store/src/postgres/tenant_config.rs` |
 | Agent queues from the store | [intentd#3782](https://github.com/intent-hq/intentd/pull/3782) | `intent-store/src/agent_queue_merge.rs`, `agent_queue_repo.rs`, `intent-services/src/agent_ops.rs` |
+| Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089) | `intent-store/src/job_repo.rs`, `postgres/jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `retention.rs` |
 | Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-orchestrator/tests/request_write_scope.rs` |
 | Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064) | `intentd-orchestrator/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`), `intentd-orchestrator/tests/replica_two_process_e2e.rs` |
 
@@ -1480,17 +1481,111 @@ not depend on which process owns the tenant.
       lease) and `"gitlab-credential-refresh"` (per host, plus a version
       check on the stored refresh token; a token a peer already rotated is a
       transient error, not a disconnect).
+   7. Background jobs (scopes `"job.<kind>"`, see
+      [Background jobs](#background-jobs)): taken only through
+      `acquire_job_lease`, under the per-tenant job cap.
 7. `LeaseKeeper::guard_writes(fut)` makes every owner-checked Postgres
    write inside `fut` guard the lease in its own transaction, so work that
    lost its lease writes nothing late.
 
 Limits:
 
-1. The other 23 tenant loops do not use leases yet.
+1. The other 21 tenant loops do not use leases yet. Event retention and the
+   idempotency reap run as [background jobs](#background-jobs).
 2. The token-usage scan's writes still go through `begin_write`, so they
    still pass the tenant-owner fence.
 3. The SQLite `guard_lease` is a check when the write starts, not a row
    lock. That is enough for one process.
+
+### Background jobs
+
+Background work that any process of a tenant can run is kept as rows of the
+`job` table, one per `(kind, job_key)` (`intent-store/src/job_repo.rs`,
+Postgres `postgres/jobs.rs`). A row holds the schedule: `period_ms` (NULL for
+a one-shot job), `due_at`, `attempt` (runs since the last success),
+`last_error`, `last_token` and `last_lease_id` (the run's lease, matched by
+`finish_job`, so a run records one result and a restarted process cannot
+finish a dead process's run), and `state` (`scheduled` or `dead`). It has no
+live lease columns: the lease is the `lease` row `("job.<kind>", job_key)`.
+
+1. `Store::ensure_job` creates the row, due after its first delay, or updates
+   only its period, so the due time and attempt survive a restart or a tenant
+   takeover. It refuses to change a kind between one-shot and periodic; a
+   kind whose shape changes takes a new name.
+2. `Store::due_jobs(kinds, limit)` and `Store::next_job_due_in(kinds)` read
+   due rows of the given kinds by the store's clock (the database clock on
+   Postgres; the wall clock on SQLite, one process per file).
+3. `Store::acquire_job_lease(kind, key, ttl, tenant_cap)` acquires the job
+   lease unless the tenant already holds `tenant_cap` live job leases.
+   Postgres counts them in the acquire's own transaction, under the tenant
+   writer lock, so the cap holds across processes; SQLite counts them under
+   the in-process lease map's lock. `Store::acquire_lease` refuses `job.*`
+   scopes, so every job lease is capped, and a job lease renews only before
+   its TTL passes, so a lapsed one cannot take back a cap place. Every delay
+   is bounded by `JOB_DELAY_MAX` (10 years).
+4. `Store::start_job(lease, retry_after)` re-checks under the lease that the
+   row is still due, counts the attempt, records the lease token and moves
+   `due_at` to the retry time. A run that never finishes (crash, lost lease)
+   is due again then, as its next attempt, so a crashing job backs off
+   instead of spinning every TTL.
+5. `Store::finish_job(lease, result)` records `Done` (next due time, attempt
+   reset; a one-shot row is deleted), `Failed` (error up to 2 KiB, retry
+   time) or `Dead` (one-shot only; kept for diagnostics, never due).
+6. `start_job` and `finish_job` guard the job lease in their transaction, so
+   a runner whose lease lapsed writes nothing (`Error::LeaseLost`). Job writes
+   are owner work: they take the owner fence and refuse a request handle.
+7. Delivery is at least once. Every handler must be safe to repeat, and its
+   own writes run under `LeaseKeeper::guard_writes`.
+
+**The runner** (`intent-services/src/jobs.rs`, loop in `jobs/runner.rs`). A
+`JobHandler` names its job (`JobSpec`: kind, key, period or one-shot, first
+delay, lease TTL of 60 s, `max_attempts` of 5 for one-shot jobs, payload) and
+does one run, returning `JobNext::Period` or `JobNext::After(delay)`.
+`Services::spawn_job_runner(handlers, JobLimits)` seeds every handler's job,
+then on each pass reads the due jobs of its kinds (oldest first, up to
+`4 × tenant_cap`). For each one it has a free local slot for, it acquires the
+job lease (`tenant_cap`, default 2), keeps it with a `LeaseKeeper`, calls
+`start_job` with the retry time, and runs the handler on its own task inside
+`guard_writes`. The result goes to `finish_job`, then the lease is released.
+The runner sleeps until the next due time, clamped to 1 s and 30 s, or until
+a run ends.
+
+1. **Backoff:** 30 s doubling, capped at the period (1 h for a one-shot job),
+   with ±10 % jitter. A periodic job never goes dead.
+2. **Seeding:** a seed the store refuses for a shape change drops that kind
+   with a WARN; the other kinds run.
+3. **Stopping:** the settings drain stops taking jobs, cancels running
+   handlers at their next await and releases their leases within 5 s; a
+   cancelled run records nothing and is due again at its retry time. The
+   tenant's self-fence and a `NotOwner` refusal stop the runner. While the
+   tenant is not `open`, the runner takes no job and polls every 30 s.
+4. **Replicas** never run jobs: `spawn_job_runner` calls `refuse_owner_start`
+   first and returns `None`.
+
+**Jobs today.** A tenant runtime starts one job runner
+(`intent_app::tenant::start_job_runner`) with the orchestrator's two store
+sweeps (`intent-services/src/retention.rs`):
+
+| Kind | Handler | First run | Next run |
+|---|---|---|---|
+| `store.event-retention` | `EventRetentionJob`: one retention tick with the live `events.streamRetentionHours` and tool-payload settings | 30 s after the row is first seeded | the retention interval for the hours read on that run (period 1 h) |
+| `store.idempotency-reap` | `IdempotencyReapJob`: one reap of idempotency keys and usage-rate buckets past their retention | at once | its period, 1 h |
+
+Both delete by cutoff in bounded batches, so a repeated run deletes nothing
+extra. A failed sweep is logged at WARN and the run still succeeds. The job
+rows keep their due times, so the cadence survives a restart or a takeover:
+an overdue sweep runs on the next holder's first pass. The desktop daemon
+still runs its own retention and reaper loops, which also run SQLite vacuum
+and optimize. A tenant stop aborts the runner with the tenant's other loops,
+so a run in flight keeps its job lease until the TTL (60 s), and the next
+holder takes that job only after it lapses.
+
+Limits: only the process that started the tenant runtime runs jobs, so jobs
+do not yet spread across processes; a pool of non-owner runners needs a job
+write role (a fence that checks the tenant state and the lease guard, not the
+owner). There is no process-wide cap across tenants, no per-tenant or
+per-kind rate limit and no priorities. Due rows of a kind with no handler
+are skipped; remove a kind's rows when its handler goes.
 
 ### Tenant ownership as a lease
 
@@ -1714,7 +1809,8 @@ moves off the lease only when it gets its own claim.
 | Owned work | Where | Why it needs one owner |
 |---|---|---|
 | Tenant lease bookkeeping | `lease.rs`: `claim_tenant`, `TenantLeaseKeeper` | It is how the fence changes. |
-| Tenant loops not on leases (23 of 24) | `intent-app/src/tenant.rs`: `spawn_pr_refresh_loop`, `spawn_pr_monitor_loop`, `spawn_completion_delivery_loop`, `spawn_auto_commit_loop`, `spawn_push_publisher`, `spawn_auto_archive_loop`, `spawn_auto_retire_loop`, `spawn_tenant_retention_loop`, ... | Two runners double forge calls, wakes, commits and pushes. |
+| Tenant loops not on leases or jobs (21 of 24) | `intent-app/src/tenant.rs`: `spawn_pr_refresh_loop`, `spawn_pr_monitor_loop`, `spawn_completion_delivery_loop`, `spawn_auto_commit_loop`, `spawn_push_publisher`, `spawn_auto_archive_loop`, `spawn_auto_retire_loop`, ... | Two runners double forge calls, wakes, commits and pushes. |
+| Job runner (`start_job_runner`) | `intent-app/src/tenant.rs`; jobs in `intent-services/src/retention.rs` | Each job takes its own lease, but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
 | Startup rehydration | `rehydrate_hooks`, `rehydrate_pr_monitors`, `heal_event_subscriptions_on_startup` | They start timers and delivery tasks in this process. A second process would deliver again. |
 | Machine links (start only) | `resume_exposed_machines` | Each link holds its own lease (`LeaseLinkOwnership`), but connectors still start only in the owner. |
 | Git receive hooks | head's git hub, installed by `serve_tenant` (`intentd-orchestrator/src/serve.rs`; test `tests/node_git_hooks.rs`) | Hub repositories are on the owner's local disk. |
