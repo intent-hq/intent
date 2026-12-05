@@ -2915,8 +2915,17 @@ additionally delivers the system-origin **dismissal notice** to the model (immed
 idle; otherwise promoted to the absolute queue head with `interruptPriority: true`, ahead of every
 queued entry including pre-existing interrupts — best-effort under a concurrent drain race; see
 the `agent.dismissQuestions` row for the wording, `questions_dismissed` metadata, ordering,
-idempotency, and fail-soft contract); or (3) a **newer** question-bearing assistant turn
-overwrites the single-slot marker. The dismissal RPC kicks the queue drain so entries parked for
+idempotency, and fail-soft contract); (3) a **newer** question-bearing assistant turn
+overwrites the single-slot marker; or (4) the asking agent withdraws its own questions with the
+MCP binding **`ws.app.question.dismiss()`** (behavior only, no version bump): it drops the
+questions queued earlier in the current turn (they never reach the transcript) and persists the
+same dismissal marker on the shown set, emitting the same `agent:updated`, so clients hide the
+cards with no new wire shape. It delivers **no** dismissal notice (the model withdrew them
+itself), takes the notice claim so a later user `agent.dismissQuestions` of that set stays silent,
+and leaves the message's secret requests pending. The companion **`ws.app.question.list()`**
+returns `{ ok, questions, messageId? }` — each question's stored payload plus `state: "queued"`
+(asked this turn) or `"shown"` (on the pending message `messageId`); `numQuestionsAsked` (§7.1
+snapshot) counts the same set. Both are top-level-only, need a live agent turn (hooks are refused), and are gated like `ws.app.question.ask`; the dismissal write is skipped when a newer set became pending after the call read the shown one. The dismissal RPC kicks the queue drain so entries parked for
 other reasons (a busy race, the notice enqueued by the dismissal itself) resume without waiting
 for the next end-of-turn drain. Pendingness feeds the workspace's derived `displayStatus`: a
 top-level foreground agent with pending questions promotes it to `needs_attention` (§5.1 step 2),

@@ -2346,8 +2346,8 @@ ignores those sessions and the transition-only emission suppresses the no-op) an
 **retire** (the turn-begin clear on a qualifying delivery, §5.5); a **question-asking turn
 end** (the turn-end `pendingQuestionsMessageId` marker write arms the pending-questions
 derivation) and each pending-questions **resolution** — within v6.0 only a `question_answers`-tagged
-user row naming the marked message, `agent.dismissQuestions`, or a NEWER question-bearing
-assistant turn releases it (§5.5). The recompute-and-compare still runs after every
+user row naming the marked message, `agent.dismissQuestions`, the agent's own
+`ws.app.question.dismiss()`, or a NEWER question-bearing assistant turn releases it (§5.5). The recompute-and-compare still runs after every
 user-row persist (`agent.sendMessage` direct send, `agent.sendQueuedMessageNow`,
 `agent.editAndRegenerate`'s regenerated message, a drained user-origin queue entry) and
 every transcript mutation via `agent.appendMessage` / `agent.replaceMessages` (§5.5), but
