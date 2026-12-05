@@ -376,8 +376,9 @@ the backend as the remote agent:
    the backend, with the same `trailingBlocks` delivery as a local agent's question
    ([question blocks](./07-agent-streaming.md)). The user's answers reach the agent
    as its next user message. Forwarded `app.question.list` and `app.question.dismiss`
-   read and withdraw the agent's pending questions on the backend under the same gates;
-   an older backend answers them with an unknown-method error.
+   read and withdraw the agent's pending questions on the backend under the same gates
+   (a live agent turn is required, so hooks cannot call them); an older backend or
+   machine refuses them with `remote-agent-unsupported: …`.
 3. **Browser and desktop.** `browser.*` and `desktop.*` act on the user's client
    connected to the backend, as they do for a local agent (they never act on the
    machine). Desktop control asks for the same consent, keyed by the remote agent's

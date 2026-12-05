@@ -2925,7 +2925,7 @@ itself), takes the notice claim so a later user `agent.dismissQuestions` of that
 and leaves the message's secret requests pending. The companion **`ws.app.question.list()`**
 returns `{ ok, questions, messageId? }` — each question's stored payload plus `state: "queued"`
 (asked this turn) or `"shown"` (on the pending message `messageId`); `numQuestionsAsked` (§7.1
-snapshot) counts the same set. Both are top-level-only and gated like `ws.app.question.ask`. The dismissal RPC kicks the queue drain so entries parked for
+snapshot) counts the same set. Both are top-level-only, need a live agent turn (hooks are refused), and are gated like `ws.app.question.ask`; the dismissal write is skipped when a newer set became pending after the call read the shown one. The dismissal RPC kicks the queue drain so entries parked for
 other reasons (a busy race, the notice enqueued by the dismissal itself) resume without waiting
 for the next end-of-turn drain. Pendingness feeds the workspace's derived `displayStatus`: a
 top-level foreground agent with pending questions promotes it to `needs_attention` (§5.1 step 2),
