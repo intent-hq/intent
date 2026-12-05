@@ -836,6 +836,12 @@ also emitted with `records: []` on every start and stop; it is delivered to owne
 connections only. Records are redacted
 before they are kept.
 
+[Machine transfer](./methods/nodes.md#machine-transfer) defines
+`savedHosts:changed`: `{ action: "updated" | "imported" | "removed", count: number, hosts: SavedHost[] }`.
+It is delivered to owner connections only, never carries bearer tokens, and lets
+a connected desktop app import newly transferred hosts into its local connection
+list.
+
 #### Shared-host delivery and invalidation *(10.9)*
 
 [§5.49](./methods/shared-host-membership.md#live-events-and-resynchronization) defines

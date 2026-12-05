@@ -330,6 +330,14 @@ isolated checkouts through a second intentd it starts and pairs as an ordinary
 machine ([local runners](./nodes.md#local-runners)). It is advertised only together
 with `isolatedPlacement: 1`; it grants no caller authority.
 
+**Machine transfer (additive, docs first).** Exact integer
+`server.capabilities.machineTransfer: 1` means the backend implements
+[machine transfer](./nodes.md#machine-transfer): `remoteMachines.transferExport`,
+`remoteMachines.transferImport`, and the owner-only `savedHosts.*` store
+(`savedHosts.list`, `savedHosts.upsert`, `savedHosts.remove`,
+`savedHosts.exportSecrets`). It is advertised only together with
+`remoteMachines: 1` (never in node mode); it grants no caller authority.
+
 **Workspace discussions (additive extension).**
 Exactly integer `server.capabilities.discussionConversations: 1` advertises the
 [§5.55 contract](./multiplayer.md#555-workspace-discussions): conversation and
