@@ -1164,16 +1164,32 @@ print(json.dumps(prs))
 release_pr_sha=4088aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 fork_pr_sha=4087bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 release_pr="4088|release-plz-2026-12-04|$release_pr_sha|intent-hq/intentd|chore: release v0.9.2"
+set_superseded_release_build() {
+  set_failed_release_build "$@"
+  set_build_log "$rel_job_id" 'error: could not compile `intentd` (lib) due to 1 previous error'
+  echo 4088 >"$stub_dir/intentd-prs"
+  set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" "$release_pr"
+  echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
+}
 reset_stub
-set_failed_release_build
-echo 4088 >"$stub_dir/intentd-prs"
-set_release_prs "4087|release-plz-fork|$fork_pr_sha|someone/intentd|chore: release v0.9.2" "$release_pr"
-echo ahead >"$intentd_compare/$sha2...$release_pr_sha"
+set_superseded_release_build
 run_script intentd "$sha2"
 [[ "$status" -eq 3 ]] || fail "Release PR superseding a failed Release run exited $status (expected 3): $stderr"
 [[ "$stderr" == "$intentd_not_carried_line"$'\n'"shipped-in: the intentd Release run for v0.9.1 failed: job \"plan\" concluded failure ($rel_run_url), but the open intentd Release PR #4088 \"chore: release v0.9.2\" (https://github.com/intent-hq/intentd/pull/4088) also carries $sha2 -- no re-run needed, waiting on that release" ]] ||
   fail "Release PR superseding a failed Release run message: $stderr"
 ! grep -q "compare/$sha2...$fork_pr_sha" "$temp_dir/gh.log" || fail "superseding Release PR check trusted a fork PR"
+
+# A transient failure (the download error, a timed-out job) ships sooner on a
+# re-run than behind a Release PR waiting to merge.
+for detail in failure timed_out; do
+  reset_stub
+  set_superseded_release_build "$detail"
+  [[ "$detail" == timed_out ]] ||
+    set_build_log "$rel_job_id" 'error: failed to download dist from https://github.com/axodotdev/cargo-dist/releases: Connection reset by peer'
+  run_script intentd "$sha2"
+  [[ "$status" -eq 5 ]] || fail "transient $detail with a Release PR exited $status (expected 5): $stderr"
+  [[ "$stderr" == "$intentd_not_carried_line"$'\n'"$(release_build_line "job \"plan\" concluded $detail")" ]] || fail "transient $detail with a Release PR message: $stderr"
+done
 
 # No superseder keeps the re-run advice: a Release PR from a fork, one that
 # does not carry the commit, a non-release PR that does, and a newer tag that

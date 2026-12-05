@@ -28,7 +28,8 @@
 # workflow run named on stderr -- intentd's Release-plz run for main HEAD
 # failed once, or intentd's Release (cargo-dist) run for the newest tag, which
 # carries an uncarried intentd commit, failed and no open Release PR carries
-# that commit too (when one does, exit 3 names it) --, fix intentd when the same
+# that commit too (when one does and the failure is neither transient nor
+# repeated, exit 3 names it) --, fix intentd when the same
 # error failed Release-plz on two or more main commits or the Release run on
 # two or more tags (stderr says a re-run will not help and lists open intentd
 # PRs that name a failing run, or mention release-plz or cargo-dist and were
@@ -451,7 +452,10 @@ repeated_failure() {
   IFS=$'\t' read -r key repeat_line <<<"$current"
   # Network, 5xx and runner-level errors (cancellation, timeout, a lost or
   # shut-down runner) repeat by chance; a re-run still helps.
-  ! grep -qiE "$transient_pattern|$runner_error_pattern" <<<"$key" || return 1
+  if grep -qiE "$transient_pattern|$runner_error_pattern" <<<"$key"; then
+    failure_transient=1
+    return 1
+  fi
   runs=$(gh api "repos/$intentd_repo/actions/workflows/$runs_path" 2>"$gh_err") ||
     { repeat_skipped "gh api recent $label runs on $intentd_repo failed"; return 1; }
   runs=$(printf '%s\n' "$runs" | python3 -c '
@@ -685,14 +689,15 @@ for line in sys.stdin:
 # polls answered "not yet" for ~6 h. A run in flight (or being re-run),
 # cancelled or passed, a newer tag's run, a tag that does not carry the
 # commit, or an older tag whose Release run passed and carries it (the fe pin
-# has not caught up yet) -> plain exit 3. A one-off failure whose commits an
-# open Release PR also carries (release_superseder) -> exit 3 naming it.
+# has not caught up yet) -> plain exit 3. A one-off, non-transient failure
+# whose commits an open Release PR also carries (release_superseder) -> exit 3
+# naming it.
 release_run_skipped() {
   probe_skipped "intentd Release probe" "$@"
 }
 
 # An open Release PR that carries every pending commit makes a re-run of a
-# one-off failure pointless. 2026-12-04: Release run 47331266031 for
+# one-off build failure pointless. 2026-12-04: Release run 47331266031 for
 # v0.11.352 failed on a build bug intentd#4085 had already fixed, and the open
 # Release PR intentd#4088 (v0.11.353) carried the same commits, yet this script
 # asked for a re-run that would fail again on the old code. Only release-plz-*
@@ -744,7 +749,7 @@ for pr in sorted(prs, key=lambda pr: pr["number"], reverse=True):
 
 release_run_verdict() {
   local intentd_idx=() pending_idx=() i runs_path run run_id run_url run_state run_conclusion run_number run_created head published
-  local verdict detail job job_id what status pending="" superseder
+  local verdict detail job job_id what status pending="" superseder failure_transient=0
   for i in ${newest_uncarried_idx[@]+"${newest_uncarried_idx[@]}"}; do
     [[ "${components[i]}" != intentd ]] || intentd_idx+=("$i")
   done
@@ -807,9 +812,10 @@ for job in jobs:
     report_fix_prs 'cargo[-_ ]?dist|dist-workspace|v-release|release (build|workflow)' "cargo-dist or the Release workflow"
     exit 5
   fi
-  # A repeated failure above would break the next release too; a one-off is
-  # rebuilt by a newer release already on its way.
-  if release_superseder; then
+  # A repeated failure above would break the next release too, and a re-run
+  # ships a transient one (network, runner, timeout) sooner than a Release PR
+  # waiting to merge; any other one-off is rebuilt by the newer release.
+  if [[ "$detail" != timed_out && "$failure_transient" != 1 ]] && release_superseder; then
     echo "shipped-in: the intentd Release run for $head failed: $what ($run_url), but $superseder also carries $pending -- no re-run needed, waiting on that release" >&2
     return 0
   fi
