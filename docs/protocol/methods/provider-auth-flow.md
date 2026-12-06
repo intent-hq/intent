@@ -11,7 +11,8 @@ any secret token on the wire.
 All methods are **daemon-global** (no `workspaceId`) and **owner-only** (administrator-only).
 Support is gated by exact integer `server.capabilities.providerAuthFlow: 1` (§5.17); `regular`
 daemons advertise it, while `orchestrator` and `node` daemons omit it (`orchestrator` refuses
-`providers.authFlow.start` with `-32003` `{ code: "orchestrator-mode" }`).
+`providers.authFlow.start` with `-32003` `{ code: "orchestrator-mode" }`, and `node` refuses all
+`providers.authFlow.*` methods with `-32003` `{ code: "node-mode" }`).
 
 | Method | Params | Result |
 | --- | --- | --- |
@@ -134,9 +135,13 @@ shortened manual-code URL printed on stdout into `manualAuthUrl`.
   deleting any temporary shim or config directory. Daemon shutdown reaps any active flow.
 - `providers.authFlow.cancel` with `flowId` cancels only if the active flow matches `flowId`
   (stale ids return `{ ok: true, cancelled: false }`); omitting `flowId` cancels any active flow.
-- **Secret hygiene:** `sk-ant-oat…` tokens, `code` / `state` query parameters, and raw `submitCode`
-  / `deliverCallback` inputs are never logged, never returned in RPC responses or errors, and
-  never included in `providers:auth-flow-changed` events.
+- **Secret hygiene:** `sk-ant-oat…` tokens, inbound callback `code` / `state` query parameters,
+  and raw `submitCode` / `deliverCallback` inputs are never logged, never echoed back in RPC
+  responses or error diagnostics, and never included in `providers:auth-flow-changed` events.
+  Validated outbound authorization URLs (`browserAuthUrl` and `manualAuthUrl`, allowlisted HTTPS
+  Anthropic `/oauth/` URLs) intentionally carry their outbound OAuth `state` parameter in
+  `ProviderAuthFlowSnapshot` responses and events so the browser round trip correlates with the
+  CLI's callback listener, and are never written to daemon logs or `error.diagnostic`.
 
 #### Events
 
@@ -150,7 +155,10 @@ administrator-only `providers:auth-flow-changed` event (§6.5) whose `data` is t
   or empty `code`/`query` → `-32602`.
 - Unknown or incompatible `profileId` (wrong base provider, or missing `CLAUDE_CONFIG_DIR` for
   `authLogin`) → `-32602`.
-- Orchestrator daemon (`daemon.mode = orchestrator`) → `-32003` `{ code: "orchestrator-mode" }`.
+- Orchestrator daemon (`daemon.mode = orchestrator`) on `providers.authFlow.start` → `-32003`
+  `{ code: "orchestrator-mode" }`.
+- Node daemon (`daemon.mode = node`) on any `providers.authFlow.*` method → `-32003`
+  `{ code: "node-mode" }`.
 - `submitCode` / `deliverCallback` for a non-active or non-waiting `flowId` → `-32602`
   `{ code: "flow-not-waiting" }`.
 - Non-administrator caller → `-32003`.

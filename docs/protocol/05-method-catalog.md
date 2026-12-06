@@ -157,7 +157,7 @@ The [guided provider auth flow contract (§5.62)](./methods/provider-auth-flow.m
 administrator-only router methods (`providers.authFlow.start`, `status`, `submitCode`,
 `deliverCallback`, `cancel`) and the global `providers:auth-flow-changed` event for driving the
 official Claude Code CLI inside a private daemon PTY. `providerAuthFlow: 1` gates support (omitted
-by orchestrator daemons).
+by orchestrator and node daemons).
 
 The documented surface reserves **564 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
