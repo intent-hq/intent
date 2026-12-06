@@ -662,12 +662,23 @@ test('parsePreparedBindings validates entries and live PREPARED_BINDINGS entries
   assert.ok(parsed.some((b) => b.name === 'ws.workspace.retrySetup'));
   assert.ok(parsed.some((b) => b.name === 'ws.agent.machineModels'));
 
-  for (const bad of ['ws.app.question.list()', 'notws.foo() → { ok }', 'ws.a.b() → { ok }\n  ws.a.c() → { ok }']) {
+  for (const bad of [
+    'ws.app.question.list()',
+    'ws.a.b() →',
+    'ws.a.b() ->',
+    'ws.a.b() →   // comment',
+    'notws.foo() → { ok }',
+    'ws.a.b() → { ok }\n  ws.a.c() → { ok }',
+  ]) {
     assert.throws(
       () => parsePreparedBindings([bad]),
       (error) => error instanceof CheckError && error.message.includes('PREPARED_BINDINGS'),
     );
   }
+  assert.throws(
+    () => parsePreparedBindings(['ws.a.b(x) → { ok }', 'ws.a.b(x, y) → { ok }']),
+    (error) => error instanceof CheckError && error.message.includes('duplicate PREPARED_BINDINGS entry') && error.message.includes('ws.a.b'),
+  );
 
   const doc = `${VALID_DOC}\nRemote agents call \`ws.workspace.retrySetup()\` and \`ws.agent.machineModels(nodeId, { provider })\`.\n`;
   const result = await runChecks(await withIndex({ 'methods/agents.md': doc, 'other.md': 'Also `ws.workspace.retrySetup()`.\n' }));

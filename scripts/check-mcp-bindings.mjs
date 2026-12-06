@@ -216,6 +216,7 @@ export function parseBindings(helpText) {
 /** Parse `PREPARED_BINDINGS` entries (`ws.<name>(<params>) → <result>`, leading indent and ASCII `->` accepted). */
 export function parsePreparedBindings(entries) {
   const bindings = [];
+  const seen = new Set();
   for (const entry of entries) {
     const trimmed = String(entry).trim();
     if (!trimmed) continue;
@@ -225,12 +226,19 @@ export function parsePreparedBindings(entries) {
       ? trimmed
       : `${trimmed.slice(0, close + 1)}${trimmed.slice(close + 1).replace(/^\s*->\s*/, ' → ')}`;
     const parsed = trimmed.includes('\n') ? [] : parseBindings(`  ${normalized}`);
-    if (parsed.length !== 1) {
+    if (parsed.length !== 1 || parsed[0].signature.endsWith(' → ')) {
       throw new CheckError(
         `invalid PREPARED_BINDINGS entry in scripts/check-mcp-bindings.mjs: ${JSON.stringify(entry)} — expected "ws.<namespace>.<method>(<params>) → <result>"`,
       );
     }
-    bindings.push(parsed[0]);
+    const [binding] = parsed;
+    if (seen.has(binding.name)) {
+      throw new CheckError(
+        `duplicate PREPARED_BINDINGS entry in scripts/check-mcp-bindings.mjs: ${binding.name}`,
+      );
+    }
+    seen.add(binding.name);
+    bindings.push(binding);
   }
   return bindings;
 }
