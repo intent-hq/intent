@@ -37,68 +37,16 @@ export const RENAMED_BINDINGS = new Map([
   ['ws.agent.spawnPeer', 'ws.agent.create({ topLevel: true })'], // renamed in v8.1
 ]);
 
-// Prepared agent file pull binding (docs lead the intentd change).
-const PREPARED_FILE_PULL_BINDING =
-  '  ws.file.pull({ fromAgentId, path, to? }) → { path, kind, size, sha256, files, skipped }';
-
-// Prepared §5.56 secret-request bindings, mentioned by more than one protocol doc.
-const PREPARED_SECRET_BINDINGS = [
-  '  ws.secret.request({ name, reason }) → { ok, requestId, message }',
-  '  ws.secret.list() → { secrets, pendingRequests }',
-  '  ws.secret.forget(name) → { ok, forgotten }',
-].join('\n');
-
-// Prepared remote setup retry binding (docs lead the intentd change).
-const PREPARED_SETUP_RETRY_BINDING =
-  '  ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }';
-
-// Prepared experimental machine model lookup (docs lead the intentd change).
-const PREPARED_MACHINE_MODELS_BINDING =
-  '  ws.agent.machineModels(nodeId?, { provider?, model? }?) → { machines }';
-
-// Prepared Assistant generic RPC bindings (docs lead the intentd change).
-const PREPARED_RPC_BINDINGS = [
-  '  ws.rpc.info() → { backend, daemonVersion, protocolVersion, source, protocolDocs, docsNote, cli }',
-  '  ws.rpc.methods({ prefix?, class? }?) → { count, methods }',
-  '  ws.rpc.call(method, params?, { backend?, title? }?) → result',
-  '  ws.rpc.batch([{ method, params?, backend? }], { title? }?) → { ok, status, proposalId, calls }',
-  '  ws.rpc.backends() → { backends }',
-].join('\n');
-
-// Docs-first contract: only this canonical proposal may mention these helpers
-// before they ship. Once help declares one, its real signature takes precedence.
-export const PREPARED_BINDINGS = new Map([
-  ['docs/protocol/methods/multiplayer.md', [
-    '  ws.discussion.conversations({ beforeId?, limit? }?) → { conversations, hasMore }',
-    '  ws.discussion.list(conversationId, { beforeSequence?, afterSequence?, limit? }?) → { messages, hasMore, conversation }',
-    '  ws.discussion.react(conversationId, messageId, reaction, active) → { messageId, reactions, reactionVersion }',
-    '  ws.discussion.send(conversationId, body, { messageId, recipientAgentIds?, replyToMessageId? }) → { message, conversation }',
-  ].join('\n')],
-  ['docs/protocol/methods/script-monitors.md', [
-    '  ws.script.monitor(scriptId, { ttlMs, runId?, outputPattern?, lineCount? }) → { ok, monitor? }',
-    '  ws.script.monitors() → [monitors]',
-    '  ws.script.unmonitor(monitorId) → { ok, monitor }',
-    '  ws.script.monitorDetails(monitorId) → monitor',
-  ].join('\n')],
-  ['docs/protocol/methods/files-terminal-browser.md', PREPARED_FILE_PULL_BINDING],
-  ['docs/protocol/workspace-routing.md', PREPARED_FILE_PULL_BINDING],
-  ['docs/protocol/node-link.md', [PREPARED_FILE_PULL_BINDING, PREPARED_SETUP_RETRY_BINDING].join('\n')],
-  ['docs/protocol/versioning.md', [PREPARED_FILE_PULL_BINDING, PREPARED_SETUP_RETRY_BINDING].join('\n')],
-  ['docs/protocol/methods/secrets.md', PREPARED_SECRET_BINDINGS],
-  ['docs/protocol/methods/settings.md', PREPARED_SECRET_BINDINGS],
-  ['docs/protocol/07-agent-streaming.md', PREPARED_SECRET_BINDINGS],
-  ['docs/protocol/methods/nodes.md', [PREPARED_MACHINE_MODELS_BINDING, PREPARED_SETUP_RETRY_BINDING].join('\n')],
-  ['docs/protocol/09-error-codes.md', PREPARED_SETUP_RETRY_BINDING],
-  ['docs/protocol/model-platform-routing.md', PREPARED_MACHINE_MODELS_BINDING],
-  ['docs/protocol/methods/agents.md', PREPARED_RPC_BINDINGS],
-  ['docs/protocol/05-method-catalog.md', PREPARED_RPC_BINDINGS],
-  ['docs/protocol/methods/scripts.md', [
-    '  ws.script.listPage({ archive?, limit?, cursor? }?) → { view, scripts, nextCursor? }',
-    '  ws.script.get(scriptId) → script',
-    '  ws.script.monitorsPage({ state?, limit?, cursor? }?) → { view, monitors, nextCursor? }',
-    '  ws.script.monitorDetails(monitorId) → monitor',
-  ].join('\n')],
-]);
+// Docs-first contract: `ws.*` bindings documented under `docs/protocol/` before the
+// pinned intentd help text declares them (or conditionally installed bindings absent
+// from the static help constants). Add one signature per entry:
+//   'ws.<namespace>.<method>(<params>) → <result>'
+// Once the pinned help text declares a binding, its real signature takes precedence
+// and the entry can be removed here.
+export const PREPARED_BINDINGS = [
+  'ws.agent.machineModels(nodeId?, { provider?, model? }?) → { machines }',
+  'ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }',
+];
 
 const IDENT_SRC = '[A-Za-z_$][A-Za-z0-9_$]*';
 // A complete `ws.<segment>(.<segment>)*` name: full JS identifier segments, no partial match of a longer identifier.
@@ -265,6 +213,36 @@ export function parseBindings(helpText) {
   return bindings;
 }
 
+/** Parse `PREPARED_BINDINGS` entries (`ws.<name>(<params>) → <result>`, leading indent and ASCII `->` accepted). */
+export function parsePreparedBindings(entries) {
+  const bindings = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    const trimmed = String(entry).trim();
+    if (!trimmed) continue;
+    const open = trimmed.indexOf('(');
+    const close = open === -1 ? -1 : matchParen(trimmed, open);
+    const normalized = close === -1
+      ? trimmed
+      : `${trimmed.slice(0, close + 1)}${trimmed.slice(close + 1).replace(/^\s*->\s*/, ' → ')}`;
+    const parsed = trimmed.includes('\n') ? [] : parseBindings(`  ${normalized}`);
+    if (parsed.length !== 1 || parsed[0].signature.endsWith(' → ')) {
+      throw new CheckError(
+        `invalid PREPARED_BINDINGS entry in scripts/check-mcp-bindings.mjs: ${JSON.stringify(entry)} — expected "ws.<namespace>.<method>(<params>) → <result>"`,
+      );
+    }
+    const [binding] = parsed;
+    if (seen.has(binding.name)) {
+      throw new CheckError(
+        `duplicate PREPARED_BINDINGS entry in scripts/check-mcp-bindings.mjs: ${binding.name}`,
+      );
+    }
+    seen.add(binding.name);
+    bindings.push(binding);
+  }
+  return bindings;
+}
+
 /** Union of several binding lists by name; the first occurrence of a name wins. */
 export function mergeBindings(...lists) {
   const byName = new Map();
@@ -376,14 +354,18 @@ export function checkIndex(bindings, committed, { indexPath = INDEX_PATH } = {})
 }
 
 /** Checks 2 + 3 for one doc: stale names and stale options in inline-code signatures. */
-export function checkDoc(file, mentions, bindings, { renamed = RENAMED_BINDINGS } = {}) {
+export function checkDoc(file, mentions, bindings, { renamed = RENAMED_BINDINGS, prepared = PREPARED_BINDINGS } = {}) {
   const errors = [];
-  bindings = mergeBindings(bindings, parseBindings(PREPARED_BINDINGS.get(file) ?? ''));
+  bindings = mergeBindings(bindings, parsePreparedBindings(prepared));
   const byName = new Map(bindings.map((b) => [b.name, b]));
   const isNamespace = (name) => bindings.some((b) => b.name.startsWith(`${name}.`));
   for (const { name, line } of mentions.names) {
     if (byName.has(name) || renamed.has(name) || isNamespace(name)) continue;
-    errors.push({ file, line, message: `${name} is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs` });
+    errors.push({
+      file,
+      line,
+      message: `${name} is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); for a docs-first addition, add its signature ("${name}(<params>) → <result>") to PREPARED_BINDINGS in scripts/check-mcp-bindings.mjs (or to RENAMED_BINDINGS if it was renamed)`,
+    });
   }
   for (const { name, args, line } of mentions.signatures) {
     const binding = byName.get(name);
@@ -501,6 +483,7 @@ export async function runChecks(root, { write = false, pinned = false, allowMiss
   }
   errors.push(...checkIndex(bindings, await readIfExists(indexFile)));
 
+  parsePreparedBindings(PREPARED_BINDINGS);
   const protocolDir = path.join(root, PROTOCOL_DIR);
   for (const rel of await walkMarkdown(protocolDir)) {
     const text = await fs.readFile(path.join(protocolDir, rel), 'utf8');

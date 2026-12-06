@@ -193,8 +193,10 @@ the component PR lands first (the upstream check warns about the now-extra docs 
 removal is rejected as a component extra) and the docs entry is removed after the bump. A
 **rename** is an addition: document the new name first, keeping the old entry, rename in
 the component, then drop the old entry after the bump. `check-mcp-bindings` is advisory
-upstream (the auto-bump regenerates its index in the bump commit, so a help-line change
-needs no manual pin PR). A monorepo PR that calls a component change (a Makefile flag or
+upstream (the auto-bump regenerates its index in the bump commit), **but blocks the
+monorepo `docs-check` job**: for a docs-first new `ws.*` binding, add its signature to
+`PREPARED_BINDINGS` in `scripts/check-mcp-bindings.mjs` so the docs PR lands before
+intentd ([intent#10806](https://github.com/intent-hq/intent/pull/10806)). A monorepo PR that calls a component change (a Makefile flag or
 target, a documented method) merges only once the auto-bump pins that change
 ([intent#8512](https://github.com/intent-hq/intent/pull/8512) waited on
 [cloudlands-fe#4146](https://github.com/intent-hq/cloudlands-fe/pull/4146);
