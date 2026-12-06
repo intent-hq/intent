@@ -1757,8 +1757,11 @@ is at least 30 minutes; `contextUsage.used >= agents.autoCompactThresholdTokens`
 agent is idle with an empty queue, no turn in flight and no pending permission or
 question; `compactable` is present; the agent is not retired; and the time is within
 5 minutes before `cacheExpiresAt` and not after it. Each agent is compacted at most once
-per idle period: a new user or agent turn must run before the next one. A message that
-arrives during the compaction is delivered after it.
+per idle period: a new user or agent turn must run before the next one (an `agent.compact`
+since the last turn counts too). A message that arrives during the compaction is delivered
+after it. The daemon checks about every 30 seconds, starting shortly after startup, so an agent
+already in its window when the daemon starts is considered; the once-per-period rule is
+read from the transcript and survives a restart.
 
 **`agent.handOff`.** Callers: users with lifecycle rights on the source (the same rule as
 `agent.retire`); every agent-origin call is refused with `-32003`, `data.code:
