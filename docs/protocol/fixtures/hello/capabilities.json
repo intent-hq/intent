@@ -10,6 +10,7 @@
       "remoteMachines": true,
       "capabilities": {
         "agentCompact": 1,
+        "agentHandOff": 1,
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
@@ -89,6 +90,7 @@
       "remoteMachines": true,
       "capabilities": {
         "agentCompact": 1,
+        "agentHandOff": 1,
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
@@ -167,6 +169,7 @@
       "remoteMachines": false,
       "capabilities": {
         "agentCompact": 1,
+        "agentHandOff": 1,
         "agentIsolation": 2,
         "agentPlugins": 1,
         "agentRetire": 1,
