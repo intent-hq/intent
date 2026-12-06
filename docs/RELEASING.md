@@ -619,9 +619,10 @@ triggered by a `sitter-vX.Y.Z` tag that intentd's Release-plz release job pushes
   and `sitter-v0.1.14` had to be cut afterwards.
 - **Has a sitter change shipped?** — for an intentd commit touching
   `crates/intentd-sitter/` or `scripts/install.*`, `scripts/shipped-in.sh intentd <sha>`
-  also requires a `sitter-v` tag that carries it and whose Release sitter run succeeded
+  also requires a `sitter-v` tag that carries it, whose Release sitter run succeeded
   (the run creates the release before it uploads assets and refreshes `sitter-latest`),
-  and prints it as `sitterVersion=`. A commit touching only those paths needs no
+  and whose `intent-hq/intentd-releases` mirror has assets (the run skips the mirror
+  without `INTENTD_RELEASES_TOKEN`), and prints it as `sitterVersion=`. A commit touching only those paths needs no
   cloudlands-fe alpha. Workspace dependency bumps (root `Cargo.toml` / `Cargo.lock`)
   change the sitter binary too but are not detected.
 - **Is a sitter release pending?** — a non-empty

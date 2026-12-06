@@ -43,7 +43,9 @@ done
 # $GH_STUB_DIR/intentd-files/<sha> (default: one daemon file), sitter-v tag
 # refs from $GH_STUB_DIR/sitter-tags, Release sitter (release-sitter.yml) push
 # runs from $GH_STUB_DIR/sitter-runs.json and crates/intentd-sitter/Cargo.toml
-# at intentd main HEAD from $GH_STUB_DIR/sitter-cargo.toml.
+# at intentd main HEAD from $GH_STUB_DIR/sitter-cargo.toml, and each sitter
+# tag's public intent-hq/intentd-releases mirror (post --jq "<draft>\t<asset
+# count>") from $GH_STUB_DIR/mirror/<tag> (missing = HTTP 404).
 # The intentd Release (cargo-dist) probe reads tag push runs of v-release.yml
 # from $GH_STUB_DIR/intentd-release-runs.json, their jobs and logs from the
 # same jobs/ and logs/ directories.
@@ -111,6 +113,9 @@ case "$1 $2" in
     elif [[ "$bare" == intent-hq/intentd/git/matching-refs/tags/sitter-v ]]; then
       [[ "$*" == *" --paginate"* ]] || { echo "stub: sitter tags fetched without --paginate" >&2; exit 1; }
       file="$GH_STUB_DIR/sitter-tags"
+    elif [[ "$bare" == intent-hq/intentd-releases/releases/tags/sitter-v* ]]; then
+      file="$GH_STUB_DIR/mirror/${bare##*/}"
+      [[ -f "$file" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     elif [[ "$bare" == intent-hq/intentd/actions/workflows/release-sitter.yml/runs ]]; then
       [[ "$path" == *"?event=push&per_page=100" ]] || { echo "stub: unexpected Release sitter runs query $path" >&2; exit 1; }
       file="$GH_STUB_DIR/sitter-runs.json"
@@ -1566,6 +1571,10 @@ set_sitter() {
   printf 'refs/tags/sitter-v0.1.9\nrefs/tags/sitter-v0.1.24-rc.1\nrefs/tags/sitter-v0.1.10\nrefs/tags/sitter-v0.1.24\nrefs/tags/sitter-vbad\n' >"$stub_dir/sitter-tags"
   set_sitter_runs "sitter-v0.1.24|303|completed|success" "sitter-v0.1.10|302|completed|success" "sitter-v0.1.9|301|completed|success"
   set_sitter_version 0.1.24
+  mkdir -p "$stub_dir/mirror"
+  for tag in sitter-v0.1.9 sitter-v0.1.10 sitter-v0.1.24; do
+    printf 'false\t14\n' >"$stub_dir/mirror/$tag"
+  done
 }
 sitter_not_carried_line="shipped-in: $sha touches the sitter and is not carried by the newest sitter release (sitter-v0.1.24); sitter changes ship only in a sitter-vX.Y.Z release from intentd's release-sitter.yml"
 
@@ -1623,6 +1632,35 @@ for spec in "sitter-v0.1.24|303|in_progress|" "-"; do
   [[ "$status" -eq 3 ]] || fail "unpublished sitter carrier ($spec) exited $status (expected 3): $stderr"
   [[ "$stderr" == "shipped-in: sitter-v0.1.24 carries $sha, but its Release sitter run has not published it yet" ]] || fail "unpublished sitter carrier ($spec) message: $stderr"
 done
+
+# release-sitter.yml succeeds without INTENTD_RELEASES_TOKEN, skipping the
+# public intent-hq/intentd-releases mirror install.sh downloads from: such a
+# tag has not shipped. An older unmirrored carrier yields to a newer mirrored
+# one; an unmirrored newest carrier needs a person.
+reset_stub
+set_sitter
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.10"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.9"
+rm "$stub_dir/mirror/sitter-v0.1.10"
+run_script intentd "$sha"
+[[ "$status" -eq 0 && "$stdout" == "sitter-v0.1.24 sitterVersion=0.1.24" ]] || fail "unmirrored oldest carrier exited $status, printed '$stdout': $stderr"
+for mirror in missing empty; do
+  reset_stub
+  set_sitter
+  echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+  echo behind >"$intentd_compare/$sha...sitter-v0.1.10"
+  if [[ "$mirror" == missing ]]; then rm "$stub_dir/mirror/sitter-v0.1.24"; else printf 'false\t0\n' >"$stub_dir/mirror/sitter-v0.1.24"; fi
+  run_script intentd "$sha"
+  [[ "$status" -eq 5 ]] || fail "$mirror sitter mirror exited $status (expected 5): $stderr"
+  [[ "$stderr" == "shipped-in: sitter-v0.1.24 carries $sha and its Release sitter run succeeded ($(sitter_run_url 303)), but intent-hq/intentd-releases has no published sitter-v0.1.24 assets for install.sh; the run skips the mirror without INTENTD_RELEASES_TOKEN -- fix that and re-run it" ]] || fail "$mirror sitter mirror message: $stderr"
+done
+reset_stub
+set_sitter
+echo ahead >"$intentd_compare/$sha...sitter-v0.1.24"
+echo behind >"$intentd_compare/$sha...sitter-v0.1.10"
+GH_STUB_FAIL=5xx GH_STUB_FAIL_ON="api repos/intent-hq/intentd-releases/releases/tags/sitter-v0.1.24" run_script intentd "$sha"
+[[ "$status" -eq 4 && -z "$stdout" ]] || fail "transient mirror failure exited $status, printed '$stdout': $stderr"
 
 # intentd main raised the sitter version, but its tag never appeared after
 # Release-plz finished on main HEAD (a bump outside a Release PR, or a failed

@@ -23,8 +23,8 @@
 # it again. This is deliberate -- the current alpha does not ship the change.
 # An intentd commit that touches crates/intentd-sitter/ or scripts/install.*
 # ships in the sitter's own release line: it also needs an intentd
-# `sitter-vX.Y.Z` tag that carries it and whose Release sitter run succeeded,
-# and the output ends with ` sitterVersion=<X.Y.Z>` (the oldest such tag among
+# `sitter-vX.Y.Z` tag that carries it, whose Release sitter run succeeded and
+# whose intent-hq/intentd-releases mirror has assets, and the output ends with ` sitterVersion=<X.Y.Z>` (the oldest such tag among
 # the newest N). A commit touching only those paths is judged on the sitter
 # line alone and printed as `sitter-v<X.Y.Z> sitterVersion=<X.Y.Z>`.
 #
@@ -61,6 +61,8 @@ set -euo pipefail
 releases_repo=intent-hq/cloudlands-releases
 fe_repo=intent-hq/cloudlands-fe
 intentd_repo=intent-hq/intentd
+# install.sh and the Homebrew formula download the sitter from this public mirror.
+sitter_mirror_repo=intent-hq/intentd-releases
 
 usage() {
   echo "Usage: $0 <intentd|cloudlands-fe> <commit-sha> [<intentd|cloudlands-fe> <commit-sha>]... [--limit N]" >&2
@@ -881,10 +883,12 @@ if ((fe_pairs > 0)) && [[ -z "$first_hit" ]]; then
 fi
 
 # Sitter line: every pair in sitter_idx needs a sitter-vX.Y.Z tag that carries
-# it AND whose newest Release sitter (release-sitter.yml) run succeeded -- the
-# run creates the GitHub release before uploading the archives, refreshing
-# sitter-latest (the install URLs) and mirroring, so a release object alone is
-# not proof. The newest $limit stable sitter tags are scanned newest-first like
+# it, whose newest Release sitter (release-sitter.yml) run succeeded -- the run
+# creates the GitHub release before uploading the archives, refreshing
+# sitter-latest and mirroring, so a release object alone is not proof -- AND
+# whose public mirror release on $sitter_mirror_repo has assets: the run
+# succeeds without INTENTD_RELEASES_TOKEN while skipping that mirror, which is
+# what install.sh downloads from. The newest $limit stable sitter tags are scanned newest-first like
 # the releases above; the oldest such tag is printed as sitterVersion.
 sitter_probe_skipped() {
   probe_skipped "sitter tag probe" "$@"
@@ -982,11 +986,18 @@ for tag, run in latest.items():
     print(tag, run["status"], run.get("conclusion") or "none", run["html_url"])
 ') || fail "could not read the Release sitter runs on $intentd_repo"
   for ((j = ${#sitter_carriers[@]} - 1; j >= 0; j--)); do
-    run=$(cache_get "$sitter_runs" "${sitter_carriers[j]}") || continue
-    if [[ "$run" == "completed success "* ]]; then
-      sitter_hit=${sitter_carriers[j]}
-      break
+    tag=${sitter_carriers[j]}
+    run=$(cache_get "$sitter_runs" "$tag") || continue
+    [[ "$run" == "completed success "* ]] || continue
+    if mirror=$(gh api "repos/$sitter_mirror_repo/releases/tags/$tag" --jq '[.draft, (.assets | length)] | @tsv' 2>"$gh_err"); then
+      [[ "$mirror" != false$'\t'0 && "$mirror" == false$'\t'* ]] || continue
+    elif grep -qE 'HTTP 404|Not Found' "$gh_err"; then
+      continue
+    else
+      gh_fail "gh api release $tag on $sitter_mirror_repo failed"
     fi
+    sitter_hit=$tag
+    break
   done
   if [[ -z "$sitter_hit" ]]; then
     pending=""
@@ -1000,6 +1011,10 @@ for tag, run in latest.items():
       case "$run_conclusion" in
         failure | timed_out | startup_failure)
           echo "shipped-in: $tag carries $pending, but its Release sitter run concluded $run_conclusion ($run_url); re-run it to publish the sitter" >&2
+          exit 5
+          ;;
+        success)
+          echo "shipped-in: $tag carries $pending and its Release sitter run succeeded ($run_url), but $sitter_mirror_repo has no published $tag assets for install.sh; the run skips the mirror without INTENTD_RELEASES_TOKEN -- fix that and re-run it" >&2
           exit 5
           ;;
       esac
