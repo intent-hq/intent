@@ -42,7 +42,7 @@ The largest namespace. Every `agent.*` method is served daemon-primary by `inten
 | agent.cancelDelete *(v6.7)* | agentId (req), workspaceId? | { cancelled: boolean } — cancels a pending (grace-window) deletion scheduled by `agent.delete` with `undoDelayMs`. A caller-declared `workspaceId` is validated against the session row BEFORE touching the registry (mirroring `agent.delete`), so a stale or cross-workspace-scoped cancel returns NotFound instead of cancelling another workspace's pending deletion. `true` clears the pending deletion, emits `agent:delete-cancelled { agentId, workspaceId }` (§6.5), and drops `pendingDeleteAt` from the projections; `false` is the race-safe non-error when no deletion is pending (never scheduled, already cancelled, or already committed) |
 | agent.retire *(v10.10)* | agentId (req), workspaceId?, reason? | { success: true, retiredAt: string, alreadyRetired?: true } — user-initiated soft retirement; `retiredAt` is the persisted ISO timestamp. May retire the workspace's last active top-level agent. Stops the target if running after the active-descendant guard passes, cancels its wake sources, and preserves its conversation. Repeating retirement returns the original timestamp with `alreadyRetired: true`, without another transition or event. See "Direct user retirement" and "Retire cascade & cleanup" below; independent of `agentFeatures.peerAgents`. |
 | agent.compact *(resume cost)* | agentId (req), thenMessage? { content (req), messageId?, imageBlocks?, fileBlocks?, messageMetadata?, noteIds?, contextReferences? }, workspaceId? | { success: true, compactionId, thenMessageId? } — compacts the agent's context with its adapter's `compact` command, then delivers `thenMessage` as a normal user message. Gated by `agentCompact: 1`. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off). |
-| agent.handOff *(resume cost)* | fromAgentId (req), message (req), provider?, model?, reasoningEffort?, placement?, workspaceId? | { agentId, agentName, retired: boolean, retireSkippedReason?: "active_children" \| "failed", transferred: { prMonitors: number, watches: number, taskNoteId?: string }, failedStep?: string } — creates a successor top-level agent that runs `message` as its first turn, moves the old agent's PR monitors, watches and task assignment to it, and retires the old agent with no model turn. Gated by `agentHandOff: 1`. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off). |
+| agent.handOff *(resume cost)* | fromAgentId (req), message (req), imageBlocks?, fileBlocks?, noteIds?, contextReferences?, provider?, model?, reasoningEffort?, placement?, idempotencyKey?, workspaceId? | { agentId, agentName, retired: boolean, retireSkippedReason?: "active_children" \| "transfer_failed", transferred: { prMonitors: number, watches: number, taskNoteId?: string }, failedStep?: "transfer_pr_monitors" \| "transfer_watches" \| "transfer_task" \| "retire" } — creates a successor top-level agent that runs `message` as its first turn, moves the old agent's PR monitors, watches and task assignment to it, and retires the old agent with no model turn. Gated by `agentHandOff: 1`. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off). |
 | agent.restore *(v7.5)* | agentId (req), workspaceId? | { success: true, restored: boolean } — details below the table. |
 | agent.wakeOrCreate | taskNoteId (req), contextMessage (req), model?, reasoningEffort?, callerAgentId?, delegationDepth?, messageMetadata?, create? { name?, specialist?, provider?, agentType?, model?, reasoningEffort?, contextReferences?, metadata?, skipAutoCommit? } | { ok, agentId, agentName, created, action: "message_queued_to_active_agent" \| "woke_existing" \| "created_new", taskTitle, result, cleanedUpAgentIds?, subscriptionId?, message? } — details below the table. |
 | agent.summary | agentId (req) | quick summary of what the agent did |
@@ -183,10 +183,10 @@ see [workspace discussions](multiplayer.md#555-workspace-discussions).
   Caveat: the stamp only advances on stream traffic, so during a long silent tool call it pins too — combine with `isWaitingOnTool` to avoid misclassifying a healthy-but-slow tool turn.
 - **Context-window occupancy (intent-hq/intent#3797, additive):** `contextUsage?: { used, size, updatedAt }` — the latest ACP `usage_update` notification's required context-occupancy fields for the agent's live session: `used` is the token count currently occupying the model's context window (input + cache — point-in-time occupancy, NOT a cumulative consumption counter), `size` is the model's total context window, and `updatedAt` (RFC-3339) stamps the report the snapshot came from.
 - **Latest-wins, persisted (resume cost, additive):** each report replaces the previous value wholesale. When the daemon advertises `agentCompact: 1` (§5.17), the value is also persisted per agent (migration-backed side table) and survives a daemon restart and the session load/resume that follows. It is cleared on agent delete, on the vanished-session sweep, and on a session recreate that starts a fresh provider context; the field is then **omitted** until the next report (absent, never `null`). Older daemons keep it in memory only. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off).
-- **Cache expiry (resume cost, additive):** `contextUsage.cacheExpiresAt?` (RFC-3339) is `updatedAt` plus the daemon's prompt-cache lifetime for the agent's provider and model family. Omitted when the daemon does not compute it (older daemons). `contextUsage.cacheLifetimeMs` carries the lifetime used. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off).
-- **Compact command (resume cost, additive):** `compactable: true` is present when the agent's adapter advertised a `compact` command in its latest ACP `available_commands_update`; **omitted** otherwise (never `false`). Clients offer *Compact first* only when it is present and `agentCompact: 1` is advertised.
+- **Cache expiry (resume cost, additive):** `contextUsage.cacheExpiresAt?` (RFC-3339) is `updatedAt` plus the daemon's prompt-cache lifetime for the agent's provider and model family. Omitted when the daemon does not compute it (older daemons). `contextUsage.cacheLifetimeMs` carries the lifetime used; the two are present together or both omitted. See [Resume cost](#resume-cost-context-usage-compaction-and-hand-off).
+- **Compact command (resume cost, additive):** `compactable: true` is present when the agent's adapter advertised a `compact` command in its latest ACP `available_commands_update`; **omitted** otherwise (never `false`). It is persisted with `contextUsage` (same side table), so it survives a daemon restart, and it is cleared at the same points (agent delete, vanished-session sweep, fresh-context recreate) until the new session advertises its commands again. Clients offer *Compact first* only when it is present and `agentCompact: 1` is advertised.
   Deliberately DISJOINT from the token tallies: `used`/`size` never feed `workspace.getTokenUsage` (§5.23) — only the same notification's optional `cost` object does — so occupancy is a UI signal (e.g. a context-fullness meter), not a billing counter.
-- **Resume-cost change events (additive):** when `contextUsage` or `compactable` changes, the daemon emits `agent:updated` with data `{ agentId, contextUsage, compactable }`. Both keys are always present: `contextUsage` is the current value (with `cacheExpiresAt` and `cacheLifetimeMs`) or `null` when cleared, and `compactable` is a boolean. On rows, `contextUsage` and `compactable` stay omitted when absent; only the event spells the clear as `null` / `false`, so a client that merges `agent:updated` as a patch deletes its copy on `null` / `false`.
+- **Resume-cost change events (additive):** when `contextUsage` or `compactable` changes, the daemon emits `agent:updated` with data `{ agentId, contextUsage, compactable }`. Both keys are always present: `contextUsage` is the current value (with `cacheExpiresAt` and `cacheLifetimeMs`) or `null` when cleared, and `compactable` is a boolean. On rows, `contextUsage` and `compactable` stay omitted when absent; only the event spells the clear as `null` / `false`, so a client that merges `agent:updated` as a patch deletes its copy on `null` / `false`. Rate: while a turn runs, at most one such event per agent every 10 seconds; the value current at turn end is always emitted when the turn ends, and out-of-turn changes (restart hydration excluded, a clear, a new command list) emit at once. See [06-events.md](../06-events.md).
 - **Corrupted-session flag ([monorepo#940](https://github.com/intent-hq/monorepo/issues/940), additive):** `sessionCorrupted: true` is present only when the session is parked in `error` (`status == "error"` is required for BOTH causes) AND either (a) the failure classifies as session-fatal (provider safety block, deterministic `session/prompt` 400 `invalidArgument` rejection) or (b) the consecutive-identical-failure streak hit the poisoned threshold — the structured signal that `agent.retry` will recreate the provider session (fresh `session/new`) instead of resuming, or that spawning a fresh agent is the right recovery.
   **Derived on emit** over the persisted (status, stop_reason) + the in-memory failure streak — never persisted as a column — and **omitted when `false`** (absent ≠ present-false on the wire).
 - **Idle-visibility (within v3.1, additive):** `waitingOnHooks?: [{ hookId, name, nextRunAt?, expiresAt? }]` — light metadata for the agent's ACTIVE (`scheduled`/`running`) background hooks (§5.40), **omitted when empty** (absent, never `[]`; no code/lastState/logs), overlaid at serve time from one workspace-batched hook query (per-agent on `agent.get`) so clients can tell a hook-waiting idle agent from a stalled one; the same list is stamped on the `agent:idle` event payload and `agent.diagnostics` agent rows (§6.5).
@@ -1704,16 +1704,20 @@ latest `usage_update`, which is close to the last model call.
 **Resume prompt (client rule).** A client shows the prompt before a **user** send from a
 composer when all of these are true: the agent is idle (no turn in flight), `contextUsage`
 is present, `now >= cacheExpiresAt`, `contextUsage.used >= agents.resumePromptThresholdTokens`,
-and `agents.resumePromptEnabled` is `true`. Automated sends (hooks, PR monitors,
+and `agents.resumePromptEnabled` is `true`. *Compact first* is offered only when `compactable` is present; *Hand off* only for top-level agents (no parent) and with `agentHandOff: 1`. Automated sends (hooks, PR monitors,
 agent-to-agent messages, queue flushes) never prompt. The daemon does not enforce the
 prompt.
 
 **`agent.compact`.** Callers: the same as `agent.sendMessage`; refused to agents
-(`-32003`, `forbidden-to-agent`). Errors: `-32602` when the agent is retired, deleted, or
-has no `compactable` command (`"agent has no compact command"`); `-32602` when a turn is
-in flight (`"agent is busy"`). Behavior, in order:
+(`-32003`, `forbidden-to-agent`). Errors, all `-32602` with a `data.code`: the agent is
+retired or deleted (the existing lifecycle messages); `data.code: "no_compact_command"`
+when `compactable` is absent; `data.code: "agent_busy"` when a turn is in flight or the
+queue is draining. On `agent_busy` a client falls back to an ordinary `agent.sendMessage`
+of the draft (the prompt only applies to idle agents). Behavior, in order:
 1. The daemon sends `/compact` as a **bare** prompt turn: no harness prefix, role
-   reminder, system reminder, attachment or queued content.
+   reminder, system reminder, attachment or queued content. When the agent's provider
+   session is not live (for example after a daemon restart), the daemon first starts or
+   resumes it, as for any turn.
 2. A transcript-only notice row records the compaction (below). While the compaction turn
    runs, other messages wait in the queue.
 3. The compaction ends when that prompt turn ends. A "Compact conversation" tool call in
@@ -1724,19 +1728,24 @@ in flight (`"agent is busy"`). Behavior, in order:
    compaction starts (so it survives a daemon restart) and takes the same fields as
    `agent.sendMessage`: `content`, `messageId`, `imageBlocks`, `fileBlocks`,
    `messageMetadata`, `noteIds` and `contextReferences`. `noteIds` and
-   `contextReferences` apply only when the daemon delivers it without restarting in
-   between. The result echoes the queued `thenMessageId`. `agent.stop` during the
-   compaction cancels it and leaves `thenMessage` in the queue.
+   `contextReferences` are kept in memory only, so a daemon restart between queueing and
+   delivery delivers the message without them (the persisted queue entry has no slot for
+   them). The result echoes the queued `thenMessageId`. `agent.stop` during the
+   compaction cancels it (`status: "cancelled"`) and `thenMessage` is still delivered
+   right after, like a failed compaction; to drop it, the user removes it from the queue
+   (`agent.removeQueuedMessage`).
 
 The compaction turn is not an agent completion: it fires no completion-watch wake, no
-`agent:completed` notification for the turn, and no unread mark.
+`agent:completed` notification for the turn, and no unread mark. It does emit the
+ordinary busy-state events (`agent:started`, stream activity, `agent:idle`), so clients
+show the agent as working while it runs.
 
 **Notice rows.** Each compaction persists one transcript-only row: `role: "system"`, one
 text block (`Compacting context…`, then `Context compacted.` / `Compaction failed.` /
 `Compaction cancelled.`), and
 `metadata = { "type": "context_compaction", "compactionId": string, "trigger": "user" | "auto", "status": "running" | "completed" | "failed" | "cancelled", "usedBefore"?: number, "usedAfter"?: number }`.
 The row is updated in place (same `id`) on the terminal status and delivered on
-`agent:message`. It is never replayed to providers and does not advance `updatedAt`.
+`agent:message`. It is never replayed to providers and does not advance the agent's `updatedAt` / `lastActivity`.
 Clients that do not know the type show the text. A row whose compaction was cut off by a
 daemon crash can stay `running`.
 
@@ -1749,32 +1758,50 @@ question; `compactable` is present; the agent is not retired; and the time is wi
 per idle period: a new user or agent turn must run before the next one. A message that
 arrives during the compaction is delivered after it.
 
-**`agent.handOff`.** Callers: the same as `agent.retire`; refused to agents. The source
-must be a top-level, non-retired agent (`-32602` otherwise). `provider`, `model`,
-`reasoningEffort` and `placement` default to the source agent's. Steps, in order:
+**`agent.handOff`.** Callers: users with lifecycle rights on the source (the same rule as
+`agent.retire`); every agent-origin call is refused with `-32003`, `data.code:
+"forbidden-to-agent"`, so an agent cannot hand itself off. The source must be a
+top-level, non-retired agent (`-32602` otherwise). `provider`, `model`,
+`reasoningEffort` and `placement` default to the source agent's. `idempotencyKey?` is
+forwarded to the step-1 create: a retry with the same key reuses the successor it
+created and re-runs only the steps that did not finish (transfers and retirement are
+idempotent), so a retry never creates a second successor.
+
+`message` is the whole kickoff, written by the client: the daemon adds nothing. A client
+that lists the transferred monitors and watches in it (M6) reads them before the call
+(`waitingOnPrMonitors`, `agent.getSubscriptions`); the daemon moves **all** of the
+source's monitors and watches, and the response returns the counts it moved. Steps, in
+order:
 1. Create a top-level agent in the same workspace with the source's name and specialist,
-   and `message` as its first user message (one turn).
+   and `message` as its first user message (one turn). `imageBlocks?`, `fileBlocks?`,
+   `noteIds?` and `contextReferences?` ride on that first message as on
+   `agent.sendMessage`.
 2. Move the source's PR monitors, its outgoing completion watches and the watches that
    target it, and its task-note assignment, to the new agent. Ownership changes in place,
    so monitoring has no gap.
 3. Retire the source agent directly (as `agent.retire`, no model turn), which cancels its
-   remaining wake sources (hooks). When the source has active descendants, this step is
-   skipped: `retired: false`, `retireSkippedReason: "active_children"`.
+   remaining wake sources (hooks). This step is skipped (`retired: false`) when the source
+   has active descendants (`retireSkippedReason: "active_children"`) or when step 2
+   failed (`retireSkippedReason: "transfer_failed"`), so no monitor or watch is lost.
 4. Return the new agent id.
 
-The source receives no message. When step 2 or 3 fails, the new agent stays, the response
-names `failedStep` (`"transfer_pr_monitors"`, `"transfer_watches"`, `"transfer_task"` or
-`"retire"`), and both agents remain usable. When step 1 fails, nothing changed and the
-call errors.
+The source receives no message. Step 2 runs per category (PR monitors, then watches, then
+the task); each category moves completely or not at all, and categories that finished
+stay moved. On a failure the response names `failedStep`
+(`"transfer_pr_monitors"`, `"transfer_watches"`, `"transfer_task"` or `"retire"`), the
+new agent stays, and both agents remain usable; a retirement failure gives
+`retired: false` with `failedStep: "retire"` and no `retireSkippedReason`. When step 1
+fails, nothing changed and the call errors. When retirement is skipped, both agents stay
+active under the same name; clients tell them apart by id and creation time.
 
 **Retired transcript reads.** With `agentHandOff: 1`, the MCP `ws.agent.readConversation`
 and `ws.agent.getMessageBlock` bindings accept a retired agent in the caller's workspace
 (read-only). Every other agent-facing surface still rejects a retired agent.
 
 **Settings.** `agents.resumePromptEnabled` *(boolean, default `true`)*,
-`agents.resumePromptThresholdTokens` *(number, default `200000`, min `10000`)*,
+`agents.resumePromptThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*,
 `agents.autoCompactEnabled` *(boolean, default `false`)* and
-`agents.autoCompactThresholdTokens` *(number, default `200000`, min `10000`)*, TOML-backed
+`agents.autoCompactThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*, TOML-backed
 under `[agents]` ([§5.12](./settings.md)). The daemon reads the auto-compaction keys live;
 the resume-prompt keys are client-consumed.
 
