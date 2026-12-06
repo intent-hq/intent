@@ -14,11 +14,13 @@ import {
   INTENTD_DIR,
   MISSING_INTENTD_MESSAGE,
   MOVED_TOOLS_RS_MESSAGE,
+  PREPARED_BINDINGS,
   PROTOCOL_DIR,
   RENAMED_BINDINGS,
   SKIPPED_MESSAGE,
   TOOLS_RS_IN_INTENTD,
   TOOLS_RS_PATH,
+  checkDoc,
   collectDocMentions,
   describeCheckout,
   extractHelpText,
@@ -29,6 +31,7 @@ import {
   maskLiterals,
   mergeBindings,
   parseBindings,
+  parsePreparedBindings,
   renderIndex,
   runChecks,
   splitArgs,
@@ -292,13 +295,16 @@ test('a stale index line for a binding no longer in the help text fails, and hea
 
 const withIndex = (docs) => makeRoot({ docs, index: renderIndex(allBindings()) });
 
-test('a doc mention of a binding absent from the help text fails with file:line, in nested directories too', async () => {
+const missingBindingError = (file, line, name) =>
+  `${file}:${line}: error: ${name} is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); for a docs-first addition, add its signature ("${name}(<params>) → <result>") to PREPARED_BINDINGS in scripts/check-mcp-bindings.mjs (or to RENAMED_BINDINGS if it was renamed)`;
+
+test('a doc mention of a binding absent from the help text fails with file:line and PREPARED_BINDINGS hint, in nested directories too', async () => {
   const doc = `${VALID_DOC}\nSee \`ws.agent.teleport(agentId)\` and the \`ws.nope\` namespace.\n`;
   const result = await runChecks(await withIndex({ 'methods/agents.md': VALID_DOC, 'guides/nested.md': doc }));
   const line = doc.split('\n').length - 1;
   assert.deepEqual(messages(result), [
-    `${PROTOCOL_DIR}/guides/nested.md:${line}: error: ws.agent.teleport is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs`,
-    `${PROTOCOL_DIR}/guides/nested.md:${line}: error: ws.nope is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs`,
+    missingBindingError(`${PROTOCOL_DIR}/guides/nested.md`, line, 'ws.agent.teleport'),
+    missingBindingError(`${PROTOCOL_DIR}/guides/nested.md`, line, 'ws.nope'),
   ]);
 });
 
@@ -307,8 +313,8 @@ test('an unknown name that extends a known one is rejected in full, not truncate
   const result = await runChecks(await withIndex({ 'methods/agents.md': doc }));
   const line = doc.split('\n').length - 1;
   assert.deepEqual(messages(result), [
-    `${PROTOCOL_DIR}/methods/agents.md:${line}: error: ws.agent.list2 is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs`,
-    `${PROTOCOL_DIR}/methods/agents.md:${line}: error: ws.agent.list_all is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs`,
+    missingBindingError(`${PROTOCOL_DIR}/methods/agents.md`, line, 'ws.agent.list2'),
+    missingBindingError(`${PROTOCOL_DIR}/methods/agents.md`, line, 'ws.agent.list_all'),
   ]);
 });
 
@@ -317,7 +323,7 @@ test('a ws.* name inside a string literal in an inline-code example is not a men
   const result = await runChecks(await withIndex({ 'methods/agents.md': doc }));
   const line = doc.split('\n').length - 1;
   assert.deepEqual(messages(result), [
-    `${PROTOCOL_DIR}/methods/agents.md:${line}: error: ws.example.foo is not a binding in the pinned intentd help text (${TOOLS_RS_PATH}); if it was renamed, add it to RENAMED_BINDINGS in scripts/check-mcp-bindings.mjs`,
+    missingBindingError(`${PROTOCOL_DIR}/methods/agents.md`, line, 'ws.example.foo'),
   ]);
 });
 
@@ -626,40 +632,45 @@ test('--pinned exits 2 with the submodule hint when the pin is absent from the i
   assert.ok(formatOffPinWarning(checkout.ref).includes(`checkout ${checkout.ref.checkout.slice(0, 7)} is off the recorded pin 1111111`));
 });
 
-test('prepared discussion helpers are confined to the canonical discussion contract', async () => {
-  const { checkDoc } = await import('./check-mcp-bindings.mjs');
-  const mentions = collectDocMentions('`ws.discussion.list`, `ws.discussion.send`, and `ws.discussion.conversations`.');
-  const bindings = parseBindings(BASE_HELP);
-  assert.deepEqual(checkDoc('docs/protocol/methods/multiplayer.md', mentions, bindings), []);
-  assert.equal(checkDoc('docs/protocol/methods/agents.md', mentions, bindings).length, 3);
-  const unknown = collectDocMentions('`ws.discussion.subscribe` is not prepared.');
-  assert.equal(checkDoc('docs/protocol/methods/multiplayer.md', unknown, bindings).length, 1);
+test('docs-first prepared bindings pass in any protocol doc, still validate options, and yield to pinned help text', () => {
+  const mention = (text) => collectDocMentions(`\`${text}\``);
+  const unbound = checkDoc('docs/protocol/methods/agents.md', mention('ws.app.question.dismiss()'), [], { prepared: [] });
+  assert.equal(unbound.length, 1);
+  assert.match(unbound[0].message, /PREPARED_BINDINGS in scripts\/check-mcp-bindings\.mjs/);
+  assert.match(unbound[0].message, /"ws\.app\.question\.dismiss\(<params>\) → <result>"/);
+
+  const prepared = [
+    'ws.app.question.dismiss({ reason? }?) → { ok, dismissed }',
+    '  ws.app.question.list() -> { ok, questions }  // ascii arrow + indent',
+  ];
+  for (const file of ['docs/protocol/methods/agents.md', 'docs/protocol/06-events.md', 'docs/protocol/node-link.md']) {
+    assert.deepEqual(checkDoc(file, mention('ws.app.question.dismiss({ reason })'), [], { prepared }), []);
+    assert.deepEqual(checkDoc(file, mention('ws.app.question.list()'), [], { prepared }), []);
+  }
+  assert.equal(checkDoc('docs/protocol/methods/agents.md', mention('ws.app.question.dismiss({ bogus })'), [], { prepared }).length, 1);
+  assert.equal(checkDoc('docs/protocol/methods/agents.md', mention('ws.app.question.dismis()'), [], { prepared }).length, 1);
+
+  const implemented = parseBindings('  ws.app.question.dismiss() → { ok, dismissed }');
+  assert.equal(checkDoc('docs/protocol/methods/agents.md', mention('ws.app.question.dismiss({ reason })'), implemented, { prepared }).length, 1);
+  assert.equal(renderIndex([]).includes('ws.app.question.dismiss'), false);
 });
 
-test('prepared compact script helpers are scoped and still validate options', async () => {
-  const { checkDoc } = await import('./check-mcp-bindings.mjs');
-  const file = 'docs/protocol/methods/scripts.md';
-  const mention = call => collectDocMentions('`' + call + '`');
-  assert.deepEqual(checkDoc(file, mention('ws.script.listPage({ archive, limit, cursor })'), []), []);
-  assert.deepEqual(checkDoc(file, mention('ws.script.monitorsPage({ state, limit, cursor })'), []), []);
-  assert.deepEqual(checkDoc(file, mention('ws.script.get(scriptId)'), []), []);
-  assert.deepEqual(checkDoc(file, mention('ws.script.monitorDetails(monitorId)'), []), []);
-  assert.equal(checkDoc(file, mention('ws.script.listPage({ workspaceId })'), []).length, 1);
-  assert.equal(checkDoc(file, mention('ws.script.monitorsPage({ agentId })'), []).length, 1);
-  assert.equal(checkDoc('docs/protocol/unrelated.md', mention('ws.script.get(scriptId)'), []).length, 1);
-  assert.equal(renderIndex([]).includes('ws.script.listPage'), false);
-});
+test('parsePreparedBindings validates entries and live PREPARED_BINDINGS entries all parse and pass runChecks without entering the index', async () => {
+  assert.ok(Array.isArray(PREPARED_BINDINGS));
+  const parsed = parsePreparedBindings(PREPARED_BINDINGS);
+  assert.equal(parsed.length, PREPARED_BINDINGS.length);
+  assert.ok(parsed.some((b) => b.name === 'ws.workspace.retrySetup'));
+  assert.ok(parsed.some((b) => b.name === 'ws.agent.machineModels'));
 
-test('prepared script monitor helpers are scoped and still validate options', async () => {
-  const { checkDoc } = await import('./check-mcp-bindings.mjs');
-  const file = 'docs/protocol/methods/script-monitors.md';
-  const mention = text => collectDocMentions('`' + text + '`');
-  assert.deepEqual(checkDoc(file, mention('ws.script.monitor(scriptId, { ttlMs, runId? })'), []), []);
-  assert.deepEqual(checkDoc(file, mention('ws.script.monitor(scriptId, { ttlMs, runId?, outputPattern?, lineCount? })'), []), []);
-  assert.equal(checkDoc('docs/protocol/unrelated.md', mention('ws.script.monitor(scriptId, { ttlMs })'), []).length, 1);
-  assert.equal(checkDoc(file, mention('ws.script.monitor(scriptId, { timeoutMs })'), []).length, 1);
-  assert.equal(checkDoc(file, mention('ws.script.monotor(scriptId)'), []).length, 1);
-  const implemented = parseBindings('  ws.script.monitor(scriptId, { ttlMs }) → { ok }');
-  assert.equal(checkDoc(file, mention('ws.script.monitor(scriptId, { runId })'), implemented).length, 1);
-  assert.equal(renderIndex([]).includes('ws.script.monitor'), false);
+  for (const bad of ['ws.app.question.list()', 'notws.foo() → { ok }', 'ws.a.b() → { ok }\n  ws.a.c() → { ok }']) {
+    assert.throws(
+      () => parsePreparedBindings([bad]),
+      (error) => error instanceof CheckError && error.message.includes('PREPARED_BINDINGS'),
+    );
+  }
+
+  const doc = `${VALID_DOC}\nRemote agents call \`ws.workspace.retrySetup()\` and \`ws.agent.machineModels(nodeId, { provider })\`.\n`;
+  const result = await runChecks(await withIndex({ 'methods/agents.md': doc, 'other.md': 'Also `ws.workspace.retrySetup()`.\n' }));
+  assert.deepEqual(messages(result), []);
+  assert.equal(renderIndex(result.bindings).includes('ws.workspace.retrySetup'), false);
 });
