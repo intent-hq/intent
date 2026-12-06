@@ -301,47 +301,124 @@ def build_settings(cwd: Path) -> dict[str, object]:
 
 
 CALLBACK_FIXTURE_ENV = "INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"
-CALLBACK_PACKAGES = {"intent-acp", "intent-services"}
+CALLBACK_FIXTURE_SUITES: dict[str, tuple[str, ...]] = {
+    "intent-acp": ("callback_registration::tests::",),
+    "intent-services": ("agent_manager::repository_origin::callback_delivery::tests::",),
+}
+CALLBACK_PACKAGES = set(CALLBACK_FIXTURE_SUITES)
 
 
-def needs_callback_fixture(plans: list[list[str]]) -> bool:
-    """Recognize the changed-test planner's selectors without compiling.
+def _plan_callback_fixture_mode(plan: list[str]) -> str:
+    """Classify one nextest selection without compiling.
+
+    Returns "none" when static package/target flags exclude every callback
+    library target, "listing" when a filterset (-E/--filterset/--filter-expr)
+    may narrow selection away from callback suites and should be decided from
+    `cargo nextest list`, and "always" when the fixture is required up front.
+    """
+    packages: set[str] = set()
+    targets: set[str] = set()
+    workspace = False
+    has_filterset = False
+    args = iter(plan)
+    for arg in args:
+        if arg.startswith("--package="):
+            packages.add(arg.partition("=")[2])
+        elif arg in ("-p", "--package"):
+            packages.add(next(args, ""))
+        elif arg in ("--test", "--bin"):
+            if not next(args, ""):
+                return "always"
+            targets.add(arg)
+        elif arg.startswith(("--test=", "--bin=")):
+            flag, _, value = arg.partition("=")
+            if not value:
+                return "always"
+            targets.add(flag)
+        elif arg in ("--lib", "--bins", "--tests"):
+            targets.add(arg)
+        elif arg in ("--features", "-F"):
+            if not next(args, ""):
+                return "always"
+        elif arg.startswith(("--features=", "-F")):
+            pass
+        elif arg in ("--all-features", "--no-default-features"):
+            pass
+        elif arg == "--workspace":
+            workspace = True
+        elif arg in ("-E", "--filterset", "--filter-expr"):
+            if not next(args, ""):
+                return "always"
+            has_filterset = True
+        elif arg.startswith(("--filterset=", "--filter-expr=")):
+            if not arg.partition("=")[2]:
+                return "always"
+            has_filterset = True
+        elif arg.startswith("-E") and len(arg) > 2:
+            if not arg[2:].removeprefix("="):
+                return "always"
+            has_filterset = True
+        elif arg == "--run-ignored":
+            if not next(args, ""):
+                return "always"
+        elif arg.startswith("--run-ignored="):
+            if not arg.partition("=")[2]:
+                return "always"
+        else:
+            return "always"
+    if not workspace and packages and all(re.fullmatch(r"[A-Za-z0-9_-]+", p) for p in packages):
+        if not (packages & CALLBACK_PACKAGES) or (
+            targets and not (targets & {"--lib", "--tests"})
+        ):
+            return "none"
+    return "listing" if has_filterset else "always"
+
+
+def callback_fixture_mode(plans: list[list[str]]) -> str:
+    """Whether `plans` require the callback fixture always, never, or per listing."""
+    if not plans:
+        return "always"
+    modes = [_plan_callback_fixture_mode(plan) for plan in plans]
+    if "always" in modes:
+        return "always"
+    if "listing" in modes:
+        return "listing"
+    return "none"
+
+
+def test_needs_callback_fixture(binary_id: str, test_name: str) -> bool:
+    """True when (binary_id, test_name) belongs to a callback-fixture suite."""
+    prefixes = CALLBACK_FIXTURE_SUITES.get(binary_id)
+    return bool(prefixes and any(test_name.startswith(prefix) for prefix in prefixes))
+
+
+def listing_needs_callback_fixture(list_output: str) -> bool:
+    """True when any matched runnable test in a `cargo nextest list` JSON needs the fixture."""
+    members, _ = inventory(list_output)
+    return any(
+        test_needs_callback_fixture(binary_id, test_name)
+        for binary_id, test_name in runnable(members)
+    )
+
+
+def needs_callback_fixture(
+    plans: list[list[str]], listings: list[str] | None = None
+) -> bool:
+    """Recognize the changed-test planner's selectors without compiling, or inspect listings.
 
     --tests includes library unit tests in Cargo; --test NAME and --bins do not.
-    Unknown flags, package globs/specs and filter expressions are conservative:
-    require the fixture rather than trying to duplicate Cargo/nextest selection.
+    Unknown flags and package globs/specs are conservative: require the fixture
+    rather than trying to duplicate Cargo/nextest selection. Filterset
+    expressions (-E/--filterset/--filter-expr) stay conservative without
+    listings and check the matched runnable tests when `listings` are provided.
     Cargo features (make test-changed FEATURES=...) change no target selection.
     """
-    if not plans:
+    mode = callback_fixture_mode(plans)
+    if mode == "none":
+        return False
+    if mode == "always" or not listings:
         return True
-    for plan in plans:
-        packages = set()
-        targets = set()
-        args = iter(plan)
-        for arg in args:
-            if arg.startswith("--package="):
-                packages.add(arg.partition("=")[2])
-            elif arg in ("-p", "--package"):
-                packages.add(next(args, ""))
-            elif arg in ("--test", "--bin"):
-                if not next(args, ""):
-                    return True
-                targets.add(arg)
-            elif arg in ("--lib", "--bins", "--tests"):
-                targets.add(arg)
-            elif arg in ("--features", "-F"):
-                next(args, "")
-            elif arg.startswith(("--features=", "-F")):
-                pass
-            else:
-                return True
-        if not packages or any(not re.fullmatch(r"[A-Za-z0-9_-]+", p) for p in packages):
-            return True
-        if packages & CALLBACK_PACKAGES and (
-            not targets or targets & {"--lib", "--tests"}
-        ):
-            return True
-    return False
+    return any(listing_needs_callback_fixture(listing) for listing in listings)
 
 
 # Ready-entry prefix prepare() publishes; test_resumable_nextest pins it to the component.
@@ -1974,34 +2051,81 @@ def prune_stale_executables(output_args: list[str], listings: list[str],
     return freed
 
 
+def apply_callback_fixture_env(
+    env: dict[str, str], fixture_identity: dict[str, str], label: str
+) -> None:
+    """Populate the child test environment for a verified callback fixture."""
+    env[CALLBACK_FIXTURE_ENV] = fixture_identity["root"]
+    # Keep the guarantee the refused-NODE_OPTIONS preflight gave: fixture
+    # runs never carry a host Node preload, so resume evidence stays comparable.
+    if env.pop("NODE_OPTIONS", None):
+        print(f"[{label}] callback fixture: NODE_OPTIONS cleared for this test run",
+              file=sys.stderr, flush=True)
+    node = Path(fixture_identity.get("node", ""))
+    active = shutil.which("node", path=env.get("PATH", os.defpath))
+    if node.name and (active is None or Path(active).resolve() != node.resolve()):
+        # The tests run the verified Node, not the shell's default one.
+        env["PATH"] = f"{node.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
+
+
 def prepare_test_env(repo_root: Path, intentd_dir: Path, plans: list[list[str]], label: str):
     """Fixture preparation and child env shared by every runner mode (test, stress).
 
     Returns (env, callback fixture identity, transfer fixture identity, compact
-    Cargo config args); the identities are None when the plans cannot need them.
+    Cargo config args); the callback identity is None when the plans cannot need
+    it or when a filterset defers the check until `cargo nextest list` inspects
+    the matched runnable tests.
     """
-    fixture_identity = callback_fixture_identity(intentd_dir) if needs_callback_fixture(plans) else None
+    fixture_identity = (
+        callback_fixture_identity(intentd_dir)
+        if callback_fixture_mode(plans) == "always"
+        else None
+    )
     transfer_identity = transfer_fixture_identity(repo_root) if needs_transfer_fixture(plans) else None
     cargo_config = compact_config(intentd_dir)
     announce_compact()
     env = nextest_env()
     if fixture_identity is not None:
-        env[CALLBACK_FIXTURE_ENV] = fixture_identity["root"]
-        # Keep the guarantee the refused-NODE_OPTIONS preflight gave: fixture
-        # runs never carry a host Node preload, so resume evidence stays comparable.
-        if env.pop("NODE_OPTIONS", None):
-            print(f"[{label}] callback fixture: NODE_OPTIONS cleared for this test run",
-                  file=sys.stderr, flush=True)
-        node = Path(fixture_identity.get("node", ""))
-        active = shutil.which("node", path=env.get("PATH", os.defpath))
-        if node.name and (active is None or Path(active).resolve() != node.resolve()):
-            # The tests run the verified Node, not the shell's default one.
-            env["PATH"] = f"{node.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
+        apply_callback_fixture_env(env, fixture_identity, label)
     if transfer_identity is not None:
         env[TRANSFER_FIXTURE_ENV] = transfer_identity["root"]
     if cargo_config:
         env["CARGO_INCREMENTAL"] = "0"
     return env, fixture_identity, transfer_identity, cargo_config
+
+
+def list_selection(
+    selection: list[str],
+    build_jobs: str,
+    cargo_config: list[str],
+    output_args: list[str],
+    intentd_dir: Path,
+    env: dict[str, str],
+) -> tuple[str, str | None]:
+    """List one selection (plus its --run-ignored all re-listing when needed)."""
+    list_output = run(
+        [
+            "cargo", "nextest", "list", *selection,
+            "--build-jobs", build_jobs,
+            "--message-format", "json",
+            *cargo_config, *output_args,
+        ],
+        intentd_dir,
+        env,
+    )
+    relisted: str | None = None
+    if ignored_filter_pending(list_output):
+        relisted = run(
+            [
+                "cargo", "nextest", "list", *run_ignored_selection(selection),
+                "--build-jobs", build_jobs,
+                "--message-format", "json",
+                *cargo_config, *output_args,
+            ],
+            intentd_dir,
+            env,
+        )
+    return list_output, relisted
 
 
 def run_nextest(args: argparse.Namespace) -> int:
@@ -2011,6 +2135,7 @@ def run_nextest(args: argparse.Namespace) -> int:
     intentd_dir = (repo_root / args.intentd_dir).resolve()
     cache_dir = Path(args.cache_dir).expanduser().resolve()
     plans = split_plans(args.plan)
+    callback_mode = callback_fixture_mode(plans)
     env, fixture_identity, transfer_identity, cargo_config = prepare_test_env(
         repo_root, intentd_dir, plans, label)
     prune(cache_dir)
@@ -2025,59 +2150,91 @@ def run_nextest(args: argparse.Namespace) -> int:
         return failure_exit_code(error)
     print(f"[{label}] {timeout_description(env)}", flush=True)
     apply_storage_policy(output_args, label)
-    features = selection_features(plans)
-    key = tree_key(repo_root, intentd_dir, output_args, fixture_identity,
-                   transfer_identity=transfer_identity, child_env=env, features=features)
-    run_dir = cache_dir / key
-    run_dir.mkdir(parents=True, exist_ok=True)
-    os.utime(run_dir)
-    if plans:
-        plan_identity = plan_key(plans)
-        scope_dir = run_dir / "changed" / plan_identity
-        selections = plans
-        scope = "every planned test"
-    else:
-        plan_identity = None
-        scope_dir = run_dir
-        selections = [["--workspace"]]
-        scope = "the complete suite"
-    # Receipt schema is independent of the resume fingerprint. Never migrate or
-    # alias old per-plan files: they remain evidence of exactly what was saved.
-    # Schema 3 stores exclusion identities in a tool group, keeping argv bounded.
-    # Schemas 1/2 keep their original command/config validation.
-    # Only this invocation writes its attempt; pruning still expires whole trees.
-    profile = uuid.uuid4().hex
-    store_dir = scope_dir / "attempts"
-    record_dir = store_dir / profile
-    record_dir.mkdir(parents=True)
-    complete = scope_dir / "complete"
-    results: list[dict[str, object]] = []
-    resumed: set[tuple[str, str]] = set()
-    run_record = {
-        "cargo_features": features,
-        "receipt_schema": 3, "attempt_id": profile, "kind": "execution",
-        "label": label, "intentd": intentd_identity(intentd_dir),
-        "base": args.base, "plans": [" ".join(plan) for plan in plans],
-        "tree_key": key, "plan_key": plan_identity,
-        "started_at": utc_now(), "finished_at": None, "exit_code": None,
-        "cargo_output_args": output_args, "cargo_config_args": cargo_config,
-        "resume_requested": args.resume == "1", "force": args.force == "1",
-        "no_fail_fast": no_fail_fast, "build_jobs": args.build_jobs,
-        "test_threads": args.test_threads, "test_stack": test_stack_identity(env),
-        "test_timeout_multiplier": env.get(TIMEOUT_MULTIPLIER_ENV),
-        "callback_fixture": fixture_identity, "transfer_fixture": transfer_identity,
-        "resume_source_attempt": None, "resume_candidates": [], "resumed_tests": None,
-        "selection_membership": [None for _ in selections],
-        "selections": selections, "results": results,
-        "skipped_resumed": 0, "passed": 0, "failed": 0, "ignored": 0,
-    }
-    if getattr(args, "optional_selections", None):
-        run_record["optional_selections"] = sorted(args.optional_selections)
+    gate_lock: int | None = None
+    prelisted: list[tuple[str, str | None]] | None = None
+    if callback_mode == "listing":
+        # Inspect matched runnable tests before requiring the Linux x64 callback
+        # fixture so targeted runs on arm64/macOS work for non-callback tests.
+        prelisted = []
+        try:
+            with terminate_on_signal():
+                gate_lock = acquire_gate_lock(output_args)
+                for selection in plans:
+                    list_output, relisted = list_selection(
+                        selection, args.build_jobs, cargo_config, output_args, intentd_dir, env
+                    )
+                    if fixture_identity is None and listing_needs_callback_fixture(list_output):
+                        fixture_identity = callback_fixture_identity(intentd_dir)
+                        apply_callback_fixture_env(env, fixture_identity, label)
+                    prelisted.append((list_output, relisted))
+        except subprocess.CalledProcessError as error:
+            release_gate_lock(gate_lock)
+            print(f"[{label}] ERROR: {error}", file=sys.stderr, flush=True)
+            return failure_exit_code(error)
+        except (KeyboardInterrupt, Terminated) as error:
+            release_gate_lock(gate_lock)
+            print(f"[{label}] ERROR: interrupted: {error}", file=sys.stderr, flush=True)
+            return failure_exit_code(error)
+        except BaseException:
+            release_gate_lock(gate_lock)
+            raise
+    try:
+        features = selection_features(plans)
+        key = tree_key(repo_root, intentd_dir, output_args, fixture_identity,
+                       transfer_identity=transfer_identity, child_env=env, features=features)
+        run_dir = cache_dir / key
+        run_dir.mkdir(parents=True, exist_ok=True)
+        os.utime(run_dir)
+        if plans:
+            plan_identity = plan_key(plans)
+            scope_dir = run_dir / "changed" / plan_identity
+            selections = plans
+            scope = "every planned test"
+        else:
+            plan_identity = None
+            scope_dir = run_dir
+            selections = [["--workspace"]]
+            scope = "the complete suite"
+        # Receipt schema is independent of the resume fingerprint. Never migrate or
+        # alias old per-plan files: they remain evidence of exactly what was saved.
+        # Schema 3 stores exclusion identities in a tool group, keeping argv bounded.
+        # Schemas 1/2 keep their original command/config validation.
+        # Only this invocation writes its attempt; pruning still expires whole trees.
+        profile = uuid.uuid4().hex
+        store_dir = scope_dir / "attempts"
+        record_dir = store_dir / profile
+        record_dir.mkdir(parents=True)
+        complete = scope_dir / "complete"
+        results: list[dict[str, object]] = []
+        resumed: set[tuple[str, str]] = set()
+        run_record = {
+            "cargo_features": features,
+            "receipt_schema": 3, "attempt_id": profile, "kind": "execution",
+            "label": label, "intentd": intentd_identity(intentd_dir),
+            "base": args.base, "plans": [" ".join(plan) for plan in plans],
+            "tree_key": key, "plan_key": plan_identity,
+            "started_at": utc_now(), "finished_at": None, "exit_code": None,
+            "cargo_output_args": output_args, "cargo_config_args": cargo_config,
+            "resume_requested": args.resume == "1", "force": args.force == "1",
+            "no_fail_fast": no_fail_fast, "build_jobs": args.build_jobs,
+            "test_threads": args.test_threads, "test_stack": test_stack_identity(env),
+            "test_timeout_multiplier": env.get(TIMEOUT_MULTIPLIER_ENV),
+            "callback_fixture": fixture_identity, "transfer_fixture": transfer_identity,
+            "resume_source_attempt": None, "resume_candidates": [], "resumed_tests": None,
+            "selection_membership": [None for _ in selections],
+            "selections": selections, "results": results,
+            "skipped_resumed": 0, "passed": 0, "failed": 0, "ignored": 0,
+        }
+        if getattr(args, "optional_selections", None):
+            run_record["optional_selections"] = sorted(args.optional_selections)
 
-    def save_receipt() -> None:
-        write_atomic(record_dir / "run.json", json.dumps(run_record, indent=2) + "\n")
+        def save_receipt() -> None:
+            write_atomic(record_dir / "run.json", json.dumps(run_record, indent=2) + "\n")
 
-    save_receipt()
+        save_receipt()
+    except BaseException:
+        release_gate_lock(gate_lock)
+        raise
 
     credits = {}
 
@@ -2133,12 +2290,12 @@ def run_nextest(args: argparse.Namespace) -> int:
 
     # From the first `cargo nextest list` onwards every exit — failure,
     # KeyboardInterrupt or SIGTERM — leaves the summary/record lines and files.
-    gate_lock: int | None = None
     listings: list[str] = []
     listed_and_ran = False
     try:
         with terminate_on_signal():
-            gate_lock = acquire_gate_lock(output_args)
+            if gate_lock is None:
+                gate_lock = acquire_gate_lock(output_args)
             write_atomic(record_dir / "test-stack.json", json.dumps(test_stack_identity(env), indent=2) + "\n")
             project_config = intentd_dir / ".config/nextest.toml"
             if project_config.is_file():
@@ -2196,30 +2353,16 @@ def run_nextest(args: argparse.Namespace) -> int:
             binary_ids: dict[tuple[str, str], str] = {}
             inventories: list[dict] = []
             for index, selection in enumerate(selections, start=1):
-                list_output = run(
-                    [
-                        "cargo", "nextest", "list", *selection,
-                        "--build-jobs", args.build_jobs,
-                        "--message-format", "json",
-                        *cargo_config, *output_args,
-                    ],
-                    intentd_dir,
-                    env,
-                )
+                if prelisted is not None:
+                    list_output, relisted = prelisted[index - 1]
+                else:
+                    list_output, relisted = list_selection(
+                        selection, args.build_jobs, cargo_config, output_args, intentd_dir, env
+                    )
                 write_atomic(record_dir / f"listing-{index}.json", list_output + "\n")
                 listings.append(list_output)
                 matched: set[tuple[str, str]] = set()
-                if ignored_filter_pending(list_output):
-                    relisted = run(
-                        [
-                            "cargo", "nextest", "list", *run_ignored_selection(selection),
-                            "--build-jobs", args.build_jobs,
-                            "--message-format", "json",
-                            *cargo_config, *output_args,
-                        ],
-                        intentd_dir,
-                        env,
-                    )
+                if relisted is not None:
                     write_atomic(record_dir / ignored_listing_name(index), relisted + "\n")
                     matched = filter_matched(relisted)
                 members, selected_ids = inventory(list_output, matched)

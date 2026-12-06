@@ -604,6 +604,7 @@ FAKE_CARGO = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_CARGO_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "fixture": os.environ.get("FIXTURE"),
+                          "callback_fixture": os.environ.get("INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"),
                           "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None}) + "\\n")
 if sys.argv[2:4] == ["run", "--help"]:
     print(os.environ.get("FAKE_CARGO_HELP", "--retries <N>\\n--stress-count <COUNT>"))
@@ -663,13 +664,18 @@ class RunStressTests(unittest.TestCase):
         host_patch.start()
         self.addCleanup(host_patch.stop)
 
-    def fake_gate(self):
+    def fake_gate(self, callback_identity=None):
         def prepare_test_env(_repo, _intentd, plans, _label):
             self.prepared = plans
             return {**os.environ, "FIXTURE": "set"}, None, None, []
         return SimpleNamespace(
             prepare_test_env=prepare_test_env, TIMEOUT_MULTIPLIER_ENV=gate.TIMEOUT_MULTIPLIER_ENV,
             filterset_selection=gate.filterset_selection, inventory=gate.inventory,
+            needs_callback_fixture=gate.needs_callback_fixture,
+            callback_fixture_identity=(
+                callback_identity if callback_identity is not None else gate.callback_fixture_identity
+            ),
+            apply_callback_fixture_env=gate.apply_callback_fixture_env,
             NO_MATCH_HINT=gate.NO_MATCH_HINT,
             isolated_output_args=lambda *_: ["--target-dir", str(self.root / "target")],
             acquire_gate_lock=lambda _o: None, release_gate_lock=gate.release_gate_lock,
@@ -679,7 +685,7 @@ class RunStressTests(unittest.TestCase):
             intentd_identity=gate.intentd_identity)
 
     def run_stress(self, output, exit_code=0, help_text=None, sleep=0, test_code="", listed=ONE_TEST,
-                   **overrides):
+                   callback_identity=None, **overrides):
         args = SimpleNamespace(label="test-stress", repo_root=str(self.root),
                                intentd_dir="packages/intentd", cache_dir=str(self.cache),
                                filterset="test(/it's $/)", stress_count=3, load="0",
@@ -694,7 +700,7 @@ class RunStressTests(unittest.TestCase):
         self.stderr = io.StringIO()
         with mock.patch.dict(os.environ, fake), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(self.stderr):
-            status = stress.run_stress(args, self.fake_gate())
+            status = stress.run_stress(args, self.fake_gate(callback_identity=callback_identity))
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return status, stdout.getvalue(), calls
 
@@ -842,6 +848,60 @@ class RunStressTests(unittest.TestCase):
             self.run_stress("", help_text="--retries <N>")
         calls = [json.loads(line)["argv"][:2] for line in self.log.read_text().splitlines()]
         self.assertEqual(calls, [["nextest", "run"]], "nothing is built when stress mode is unsupported")
+
+    def test_callback_fixture_is_required_only_when_listed_tests_use_it(self):
+        non_callback = json.dumps({"rust-suites": {"intent-services": {
+            "package-name": "intent-services", "binary-name": "intent_services",
+            "binary-id": "intent-services",
+            "testcases": {
+                "claude_account_models::tests::mtime": {
+                    "ignored": False, "filter-match": {"status": "matches"},
+                },
+                "agent_manager::repository_origin::callback_delivery::tests::delivery": {
+                    "ignored": False, "filter-match": {"status": "mismatch", "reason": "expression"},
+                },
+            },
+        }}})
+        text = "        PASS [   0.002s] [1/1] (1/1) intent-services claude_account_models::tests::mtime\n"
+        status, _, calls = self.run_stress(
+            text, stress_count=1, listed=non_callback,
+            filterset="test(claude_account_models::tests::)",
+            callback_identity=mock.Mock(side_effect=AssertionError("must not require callback fixture")),
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual([c["argv"][:2] for c in calls],
+                         [["nextest", "run"], ["nextest", "list"], ["nextest", "run"]])
+
+        callback_listed = json.dumps({"rust-suites": {"intent-acp": {
+            "package-name": "intent-acp", "binary-name": "intent_acp",
+            "binary-id": "intent-acp",
+            "testcases": {
+                "callback_registration::tests::registers": {
+                    "ignored": False, "filter-match": {"status": "matches"},
+                },
+            },
+        }}})
+        # Missing fixture fails fast before running stress iterations.
+        self.log.unlink()
+        with mock.patch.dict(os.environ, {"INTENT_ACP_CALLBACK_ADAPTER_FIXTURE": "",
+                                          "HOME": str(self.root / "home")}):
+            with self.assertRaisesRegex(RuntimeError, "INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"):
+                self.run_stress("", stress_count=1, listed=callback_listed,
+                                filterset="test(callback_registration::tests::)")
+        calls = [json.loads(line)["argv"][:3] for line in self.log.read_text().splitlines()]
+        self.assertEqual(calls, [["nextest", "run", "--help"], ["nextest", "list", "--workspace"]])
+
+        # Valid fixture is exported into the stress run environment.
+        self.log.unlink()
+        fixture_root = str(self.root / "verified-callback")
+        text = "        PASS [   0.002s] [1/1] (1/1) intent-acp callback_registration::tests::registers\n"
+        status, _, calls = self.run_stress(
+            text, stress_count=1, listed=callback_listed,
+            filterset="test(callback_registration::tests::)",
+            callback_identity=lambda _dir: {"root": fixture_root, "manifest": "ok"},
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(calls[2]["callback_fixture"], fixture_root)
 
     def test_exit_without_a_test_failure_is_not_reported_as_clean(self):
         status, stdout, _ = self.run_stress("error: no tests to run\n", exit_code=4)
