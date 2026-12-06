@@ -416,10 +416,10 @@ interface RemoteMachine {
   port: number;
   tcAddress?: string;
   fingerprint: string;
-  state: "connected" | "disconnected" | "unreachable" | "revoked" | "update-required";
+  state: "connected" | "standby" | "unreachable" | "revoked" | "update-required";
   runningAgents: number;            // this backend's live agents on the machine
-  capabilities?: MachineCapabilities; // last report, kept while disconnected
-  nodeProtocol?: number;            // link version negotiated at the last bind, kept while disconnected; absent before the first bind and from backends without remoteScripts
+  capabilities?: MachineCapabilities; // last report, kept while on standby
+  nodeProtocol?: number;            // link version negotiated at the last bind, kept while on standby; absent before the first bind and from backends without remoteScripts
   observedAt?: string;              // when `capabilities` was reported
   addedAt: string;
   lastConnectedAt?: string;
@@ -429,8 +429,10 @@ interface RemoteMachine {
 `MachineCapabilities` is defined in the
 [executor link](../node-link.md#capabilities-report). The backend keeps the
 machine row with its last report, and the token in its secret store under
-`remoteMachines.<id>.token`. A `401` from the machine marks it `revoked`; the
-row stays until removed.
+`remoteMachines.<id>.token`. `standby` means the on-demand link is closed
+between jobs (not a fault; placement connects again on demand; older daemons
+sent `"disconnected"`, which clients should treat as `"standby"`). A `401`
+from the machine marks it `revoked`; the row stays until removed.
 
 `remoteMachine:changed` carries `{ machine: RemoteMachine }`, or
 `{ machineId, removed: true }` after removal. A removal the backend made on
@@ -504,7 +506,7 @@ interface MachineModels {
   rank?: number;                    // machineOrder: 1 only
   name: string;
   platform?: { os: "linux" | "macos"; arch: "x86_64" | "aarch64" };
-  state: "connected" | "disconnected" | "unreachable" | "revoked" | "update-required";
+  state: "connected" | "standby" | "unreachable" | "revoked" | "update-required";
   lastConnectedAt?: string;
   observedAt?: string;              // when the report below was taken; absent before the first report
   runningAgents: number;            // this backend's live agents on the machine
