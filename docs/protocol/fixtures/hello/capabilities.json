@@ -51,6 +51,7 @@
         "noteTruncatedRead": 1,
         "personalPairing": 1,
         "prWorkspaceLookup": 1,
+        "providerAuthFlow": 1,
         "remoteAgentSkills": 1,
         "remoteInitialAgent": 1,
         "remoteLinkTraffic": 1,

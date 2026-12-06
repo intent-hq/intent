@@ -136,6 +136,7 @@
     "prMonitor:registered",
     "presence:changed",
     "principal:identity-changed",
+    "providers:auth-flow-changed",
     "providers:profiles-changed",
     "remoteLinkTraffic:records",
     "remoteMachine:changed",

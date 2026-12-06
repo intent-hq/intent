@@ -65,6 +65,14 @@ with `remoteMachines: 1`, advertises
 on an older link still refuses with `machine-update-required`. Missing, malformed or
 unknown values show no retry action.
 
+**Guided provider auth flow.** Exact integer `server.capabilities.providerAuthFlow: 1`, also
+returned by `system.capabilities`, advertises the
+[guided provider auth flow contract (§5.62)](./provider-auth-flow.md):
+`providers.authFlow.{start,status,submitCode,deliverCallback,cancel}` and
+`providers:auth-flow-changed`. Sent by `regular` daemons; `orchestrator` and `node` daemons omit it.
+Clients offer guided in-app Claude Code sign-in only when exact integer `1` is present; missing,
+malformed, or unknown values fall back to the terminal drawer and manual token paste.
+
 **Local Whisper.** Exact integer `server.capabilities.localWhisper: 1`, sent only by a
 regular daemon built with the in-process Whisper engine (macOS, Linux and x86_64
 Windows MSVC builds; earlier Windows builds lack it), advertises the
