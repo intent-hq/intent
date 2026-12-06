@@ -160,9 +160,10 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
 
     def test_makefile_recipe_only_forwards_intentd_dir_when_overridden(self):
         repo_root = Path(__file__).resolve().parents[1]
-        clean_env = {k: v for k, v in os.environ.items() if k != "INTENTD_DIR"}
+        drop = {"INTENTD_DIR", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKELEVEL"}
+        clean_env = {k: v for k, v in os.environ.items() if k not in drop}
         default_run = subprocess.run(
-            ["make", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens"],
+            ["make", "--no-print-directory", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens"],
             cwd=repo_root,
             env=clean_env,
             text=True,
@@ -171,7 +172,7 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
         )
         self.assertEqual(default_run.stdout.strip(), "python3 scripts/update_surface_goldens.py")
         override_run = subprocess.run(
-            ["make", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens", "INTENTD_DIR=/alt/intentd"],
+            ["make", "--no-print-directory", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens", "INTENTD_DIR=/alt/intentd"],
             cwd=repo_root,
             env=clean_env,
             text=True,
