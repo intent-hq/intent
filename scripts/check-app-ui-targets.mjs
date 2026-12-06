@@ -17,10 +17,18 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const here = fileURLToPath(new URL('../', import.meta.url));
-const { values } = parseArgs({ options: { root: { type: 'string' } } });
+const { values } = parseArgs({
+  options: {
+    root: { type: 'string' },
+    'intentd-dir': { type: 'string' },
+    'fe-dir': { type: 'string' },
+  },
+});
 const root = path.resolve(values.root ?? here);
-const read = file => readFileSync(path.join(root, file), 'utf8');
-const resource = 'packages/intentd/crates/intent-acp/resources/app-ui-targets.json';
+const intentdDir = path.resolve(root, values['intentd-dir'] ?? 'packages/intentd');
+const feDir = path.resolve(root, values['fe-dir'] ?? 'packages/cloudlands-fe');
+const readFrom = (dir, file) => readFileSync(path.join(dir, file), 'utf8');
+const resource = 'crates/intent-acp/resources/app-ui-targets.json';
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -42,8 +50,8 @@ function mappedTargets(source) {
 }
 
 try {
-  const binding = read('packages/intentd/crates/intent-acp/src/mcp_server/bindings/app/ui.rs');
-  if (!existsSync(path.join(root, resource))) {
+  const binding = readFrom(intentdDir, 'crates/intent-acp/src/mcp_server/bindings/app/ui.rs');
+  if (!existsSync(path.join(intentdDir, resource))) {
     // Permit only the known pre-adoption implementation, not a missing-file
     // escape hatch after adoption. Monorepo can land before the daemon change.
     const legacy = readFileSync(path.join(here, 'scripts/fixtures/app-ui-targets/legacy-targets.rs.txt'), 'utf8').trim();
@@ -52,9 +60,9 @@ try {
     console.log('::warning::app-ui-targets: legacy daemon; catalog contract not yet adopted');
   } else {
     assert.match(binding, /serde_json::from_str\(include_str!\("\.\.\/\.\.\/\.\.\/\.\.\/resources\/app-ui-targets\.json"\)\)/, 'catalog must be wired into targets()');
-    const rows = JSON.parse(read(resource));
+    const rows = JSON.parse(readFrom(intentdDir, resource));
     assert.ok(Array.isArray(rows) && rows.length > 0, 'catalog must be a nonempty array');
-    const source = read('packages/cloudlands-fe/src/shared/app-ui-targets.ts');
+    const source = readFrom(feDir, 'src/shared/app-ui-targets.ts');
     const blocks = [...source.matchAll(/^  (?:settingsTarget\()?\{\n([\s\S]*?)^  \}/gm)].map(m => m[1]);
     const mapped = mappedTargets(source);
     const ids = new Set();
@@ -93,7 +101,7 @@ try {
       assert.deepEqual(row.hashAliases, expectedAliases, `${row.id}.hashAliases differs from frontend registry`);
     }
     for (const id of required) assert.ok(ids.has(id), `missing supported destination ${id}`);
-    const guide = read('packages/intentd/crates/intent-services/resources/assistant-app-guide.md').replace(/<!--[\s\S]*?-->/g, '');
+    const guide = readFrom(intentdDir, 'crates/intent-services/resources/assistant-app-guide.md').replace(/<!--[\s\S]*?-->/g, '');
     const guideRoutes = [...new Set([...guide.matchAll(/`(\/[^`\s]+)`/g)].map(match => match[1]).filter(route => !/[{}]/.test(route)))];
     assert.ok(guideRoutes.length > 0, 'guide must document static navigation routes');
     for (const route of guideRoutes) {
@@ -102,7 +110,7 @@ try {
       // keeps a frontend removal of a documented destination from passing as
       // pending.
       const routed = rows.filter(row => row.route === route);
-      assert.ok(routed.length > 0, `guide route missing from supported catalog: ${route}`);
+      assert.ok(routed.length > 0, `guide route missing from supported catalog: ${route} (if this is a CLI slash command rather than an app route, write it without backticks)`);
       assert.ok(routed.some(row => !pending.includes(row.id)), `guide route ${route} (${routed.map(row => row.id).join(', ')}): no frontend registry entry; the frontend entry lands before the guide documents it`);
     }
     const remote = rows.find(row => row.id === 'websocket-api');
