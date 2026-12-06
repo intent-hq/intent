@@ -1,16 +1,20 @@
 """Exercise scripts/update_surface_goldens.py against a stub make.
 
-Contracts: one INTENTD_UPDATE_GOLDENS=1 run of the combined surface filterset;
-when any tracked file changes, a plain-mode verification run follows (never
-inheriting INTENTD_UPDATE_GOLDENS from the caller) and the report lists each
-changed file with its golden/ceiling/budget deltas; when nothing changes, no
-second run happens; any failure stops with its exit code.
+Contracts: one INTENTD_UPDATE_GOLDENS=1 run of the combined surface filterset
+against a throwaway GATE_CACHE_DIR (never poisoning the shared resume cache);
+a plain-mode verification run always follows (never inheriting
+INTENTD_UPDATE_GOLDENS from the caller and using the caller's real
+GATE_CACHE_DIR) so layout and normal-mode checks run even when nothing changed;
+the report lists each changed file with its golden/ceiling/budget deltas; any
+failure stops with its exit code; and the Makefile recipe preserves default
+INTENTD_DIR origin so intentd-tree-preflight still runs.
 """
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -101,6 +105,10 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
         [e] = [a for a in call["argv"] if a.startswith("E=")]
         return e[2:]
 
+    def cache_arg(self, call):
+        matches = [a[len("GATE_CACHE_DIR="):] for a in call["argv"] if a.startswith("GATE_CACHE_DIR=")]
+        return matches[0] if matches else None
+
     def test_refreshes_verifies_and_reports_deltas_for_all_three_files(self):
         prefix = usg.DEFAULT_INTENTD
         plan = [
@@ -122,10 +130,14 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
             },
             {},
         ]
-        code, out, _, calls = self.run_script(plan)
+        code, out, _, calls = self.run_script(plan, extra_env={"GATE_CACHE_DIR": "/real/shared/cache"})
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 2)
         self.assertEqual([c["goldens"] for c in calls], ["1", None])
+        # Pass 1 uses a throwaway GATE_CACHE_DIR so update-mode passes never poison the shared cache.
+        self.assertIsNotNone(self.cache_arg(calls[0]))
+        self.assertNotEqual(self.cache_arg(calls[0]), "/real/shared/cache")
+        self.assertIsNone(self.cache_arg(calls[1]))
         for arg in ("test-select", "RESUME=0", "NO_FAIL_FAST=1", "LINTS=0"):
             self.assertIn(arg, calls[0]["argv"])
             self.assertIn(arg, calls[1]["argv"])
@@ -137,12 +149,39 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
         self.assertIn("CONDENSED_DESCRIPTION_BUDGET: 25_200 -> 25_300 (+100 bytes)", out)
         self.assertIn("make new-harness-version", out)
 
-    def test_nothing_changed_skips_second_run(self):
-        code, out, _, calls = self.run_script([{}])
+    def test_nothing_changed_still_runs_normal_mode_verification(self):
+        code, out, _, calls = self.run_script([{}, {}])
         self.assertEqual(code, 0)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["goldens"], "1")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([c["goldens"] for c in calls], ["1", None])
+        self.assertIsNotNone(self.cache_arg(calls[0]))
+        self.assertIsNone(self.cache_arg(calls[1]))
         self.assertIn("no surface golden, ceiling, or budget changed", out)
+
+    def test_makefile_recipe_only_forwards_intentd_dir_when_overridden(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        clean_env = {k: v for k, v in os.environ.items() if k != "INTENTD_DIR"}
+        default_run = subprocess.run(
+            ["make", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens"],
+            cwd=repo_root,
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(default_run.stdout.strip(), "python3 scripts/update_surface_goldens.py")
+        override_run = subprocess.run(
+            ["make", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens", "INTENTD_DIR=/alt/intentd"],
+            cwd=repo_root,
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(
+            override_run.stdout.strip(),
+            'INTENTD_DIR="/alt/intentd" python3 scripts/update_surface_goldens.py',
+        )
 
     def test_caller_update_env_never_reaches_verification_run(self):
         prefix = usg.DEFAULT_INTENTD

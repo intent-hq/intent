@@ -1220,7 +1220,7 @@ update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new 
 # the goldens and exceeded ceilings/budgets with INTENTD_UPDATE_GOLDENS=1,
 # verifies all four checks pass in normal mode, and prints the deltas.
 update-surface-goldens: ensure-intentd-submodule ## Refresh ws.* help-text goldens and exceeded ceilings/budgets, print the deltas, and verify all surface checks pass
-	@INTENTD_DIR="$(INTENTD_DIR)" python3 scripts/update_surface_goldens.py
+	@$(if $(filter-out file default undefined,$(origin INTENTD_DIR)),INTENTD_DIR="$(INTENTD_DIR)" )python3 scripts/update_surface_goldens.py
 
 # Repeat the tests matching E COUNT times with retries off (nextest
 # --stress-count), optionally under a built-in load, to prove a flake or its fix

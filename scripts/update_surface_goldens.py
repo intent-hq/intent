@@ -3,10 +3,12 @@
 
 Runs the session-surface goldens, context-budget ceilings, condensed/compact
 description budgets, and bound-method/index consistency tests through
-`make test-select` with INTENTD_UPDATE_GOLDENS=1. When any tracked file
-changes, reruns the exact same selection in plain mode (no update env) to
-compile and verify the rewritten tables/budgets, then prints each changed file
-and its ceiling/budget deltas for PR review.
+`make test-select` with INTENTD_UPDATE_GOLDENS=1 against a throwaway
+GATE_CACHE_DIR (so update-mode passes never write resume credits to the shared
+cache), then reruns the exact same selection in plain mode (no update env) to
+compile and verify every check — including rustfmt layout tests that skip
+under INTENTD_UPDATE_GOLDENS=1 — and prints each changed file with its
+golden/ceiling/budget deltas for PR review.
 
 MAKE and INTENTD_DIR override the make command and intentd checkout path
 (tests use a stub make and temporary checkout).
@@ -16,6 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INTENTD = "packages/intentd"
@@ -140,12 +143,14 @@ def _snapshot(intentd_root):
     return out
 
 
-def test_select(root, **env):
+def test_select(root, cache_dir=None, **env):
     make = os.environ.get("MAKE", "make")
     command = [
         make, "--no-print-directory", "-C", str(root), "test-select",
         "RESUME=0", "NO_FAIL_FAST=1", "LINTS=0", f"E={SURFACE_FILTERSET}",
     ]
+    if cache_dir is not None:
+        command.append(f"GATE_CACHE_DIR={cache_dir}")
     base = {k: v for k, v in os.environ.items() if k not in UPDATE_VARS}
     return subprocess.run(command, env={**base, **env}, check=False).returncode
 
@@ -161,18 +166,16 @@ def main(root=ROOT, intentd_dir=None):
         "[update-surface-goldens] refreshing surface goldens, ceilings, and budgets with INTENTD_UPDATE_GOLDENS=1",
         flush=True,
     )
-    code = test_select(root, INTENTD_UPDATE_GOLDENS="1")
+    with tempfile.TemporaryDirectory(prefix="update-surface-goldens-cache-") as scratch_cache:
+        code = test_select(root, cache_dir=scratch_cache, INTENTD_UPDATE_GOLDENS="1")
     if code != 0:
         print("[update-surface-goldens] failed: fix the error above and rerun", file=sys.stderr)
         return code
 
     after = _snapshot(intentd_root)
     changed = [rel for rel in TRACKED_FILES if before[rel] != after[rel]]
-    if not changed:
-        print("[update-surface-goldens] no surface golden, ceiling, or budget changed; all surface checks passed")
-        return 0
 
-    print("[update-surface-goldens] verifying refreshed goldens, budgets, and bound-method checks in normal mode", flush=True)
+    print("[update-surface-goldens] verifying surface goldens, budgets, layout, and bound-method checks in normal mode", flush=True)
     code = test_select(root)
     if code != 0:
         print(
@@ -180,6 +183,10 @@ def main(root=ROOT, intentd_dir=None):
             file=sys.stderr,
         )
         return code
+
+    if not changed:
+        print("[update-surface-goldens] no surface golden, ceiling, or budget changed; all surface checks passed")
+        return 0
 
     print("[update-surface-goldens] refreshed and verified; changed files (review each diff):")
     for rel in changed:
