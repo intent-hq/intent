@@ -317,13 +317,15 @@ with no rollback.
 
 - `make gate` runs `make check` then the full nextest suite; `make test` is
   test-only (resume records apply only to nextest — `gate` always reruns the lints).
-- When the full suite is impractical, run the changed-tests target before enqueueing, never
+- When the full suite is impractical, run the changed-scope targets before enqueueing, never
   a hand-picked list (one missed a two-window test that failed CI on cloudlands-fe#3876):
-  Rust `make test-changed` (intentd's `scripts/changed-tests.sh` vs `origin/main`, full
-  suite on manifest/lockfile/nextest-config changes; `make coverage-changed` = the PR job),
-  frontend `make fe-verify-changed` (cloudlands-fe `verify:changed`: uncommitted plus branch commits), or
-  `make test-scripts-changed` for `scripts/`, the Makefile or ci.yml (PR CI skips its shell suites).
-  All take `BASE=<ref>` and `DRY_RUN=1` (prints the plan), the first two `RESUME=1`; `fe-verify-changed SKIP_CT_FULL=1` defers
+  Rust `make check-changed` (`fmt` + `clippy -D warnings` on changed crates and their dependents,
+  falling back to `make check` on manifest/lockfile changes) and `make test-changed` (intentd's
+  `scripts/changed-tests.sh` vs `origin/main`, full suite on manifest/lockfile/nextest-config
+  changes; `make coverage-changed` = the PR job), frontend `make fe-verify-changed` (cloudlands-fe
+  `verify:changed`: uncommitted plus branch commits), or `make test-scripts-changed` for `scripts/`,
+  the Makefile or ci.yml (PR CI skips its shell suites). All take `BASE=<ref>` and `DRY_RUN=1`
+  (prints the plan), and `test-changed` / `fe-verify-changed` take `RESUME=1`; `fe-verify-changed SKIP_CT_FULL=1` defers
   the ~2h15m full component suite a CT-contract edit like `src/app.css` selects (cloudlands-fe#4787). Iterate on Rust
   tests with `make test-select E='<filterset>'`, not raw `cargo nextest`, which skips fixture setup
   (95 bogus failures, intentd#2559); to prove a flake, its fix, or that a CI failure is not yours,

@@ -113,8 +113,14 @@ Keep the relevant checks green before opening a PR:
 
 ### Local Rust gates
 
-`make gate` runs `make check` followed by the full nextest suite. `make test`
-runs tests only; `make test-changed` selects tests changed against `BASE`
+`make gate` runs `make check` followed by the full nextest suite. `make check-changed`
+runs `cargo fmt --check` and `cargo clippy --no-deps --all-targets -- -D warnings`
+for only the crates changed against `BASE` (default `origin/main`) and their
+dependents (plus the matching feature-gated clippy passes when `intentd`,
+`intent-store`, or `intentd-orchestrator` is selected), falling back to `make check`
+on manifest, lockfile, toolchain, or build-script changes (`DRY_RUN=1` prints the plan;
+CI still runs the full check).
+`make test` runs tests only; `make test-changed` selects tests changed against `BASE`
 (default `origin/main`) and falls back to the full suite for build-wide changes;
 `make test-select E='<nextest filterset>'` runs just the matching tests.
 `test-select` and `test-stress` take `FEATURES=<crate>/<feature>` for tests
@@ -236,7 +242,7 @@ make -C packages/intentd test COMPACT=0
 
 Compact and ordinary gates support **Python 3.10+**. The runner uses a bundled
 TOML 1.1 parser offline, including under `python3 -S`; no parser installation is
-needed. Compact applies to the compiler steps in `check`, `test`,
+needed. Compact applies to the compiler steps in `check`, `check-changed`, `test`,
 `test-changed`, `test-select` and `gate`, and to `clippy` and `lint-sources`.
 It sets `CARGO_INCREMENTAL=0` and dev/test profile `debug=0`, including discovered
 package and build overrides. `strip=none` preserves the existing macOS
@@ -324,7 +330,7 @@ Opt in to rustc's multi-threaded front end for local debug builds with:
 
 ```bash
 PARALLEL=1 make build
-PARALLEL=1 make check            # also clippy, lint-sources, gate
+PARALLEL=1 make check            # also check-changed, clippy, lint-sources, gate
 PARALLEL=1 make test-changed     # also test, test-select
 PARALLEL=1 PARALLEL_THREADS=4 make build
 ```
