@@ -11,6 +11,15 @@ capability; documentation alone does not identify a carrying desktop release.
 **Documented version:** `18.1` — composer autocomplete, on top of 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
 Every extension retains its independent support gate.
 
+**Within 18.1 — resume cost (additive, intent-hq/intent#10787).**
+Persists `contextUsage` and adds `contextUsage.cacheExpiresAt` / `cacheLifetimeMs`, the
+`compactable` agent field, the router methods `agent.compact` and `agent.handOff`,
+`context_compaction` notice rows, opt-in auto-compaction, four `agents.*` settings, and
+read-only retired transcript reads for `ws.agent.readConversation` /
+`ws.agent.getMessageBlock`. Gated by `agentCompact: 1` and `agentHandOff: 1`
+([§5.5](./methods/agents.md#resume-cost-context-usage-compaction-and-hand-off)). One store
+migration (an agent context-usage side table).
+
 **Version 18.1 — composer autocomplete (additive).**
 Adds the router method `input.autocomplete` ([§5.59](./methods/input.md)): given the
 composer draft `text` (1–2,000 chars) and recent conversation `context` (0–4,000
