@@ -187,7 +187,7 @@ jobs:
             # Split on purpose: the manifest prints one [A-Za-z0-9_./-] path per line.
             helpers=$(python3 -S -B scripts/rust_test_policy_manifest.py --monorepo)
             # shellcheck disable=SC2086
-            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/callback_fixture_manifest.py scripts/check-transfer-selection-contract.mjs docs/protocol/fixtures/transfer-selection $helpers)
+            changed=$(git diff --name-only HEAD^1 HEAD -- Makefile .github/workflows/ci.yml scripts/intentd_checkout.py scripts/test_rust_test_policy.py scripts/rust_test_policy_manifest.py scripts/test_resumable_nextest.py scripts/test_check_changed.py scripts/check_changed.py scripts/callback_fixture_manifest.py scripts/check-transfer-selection-contract.mjs docs/protocol/fixtures/transfer-selection $helpers)
             if [ -z "$changed" ]; then selected=false; fi
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
