@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Local gate wrapper for the assistant app guide consumer checks: when the
 // intentd checkout's assistant-app-guide.md differs from BASE (default
-// origin/main), run check-app-ui-targets and check-app-guide-sources
-// (--format-only on the checked-out file plus --upstream on the checkout
-// HEADs) so route/slash-command, format, version, and citation errors fail
-// locally in `make check` before CI (intentd#4128).
+// origin/main), run check-app-ui-targets and check-app-guide-sources --local
+// against the working copy so route/slash-command, format, version, and
+// citation errors fail locally in `make check` before CI (intentd#4128).
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -21,10 +21,18 @@ function git(args, cwd) {
 }
 
 function guideChanged({ intentdDir, base, explicitBase }) {
-  const inside = git(['rev-parse', '--is-inside-work-tree'], intentdDir);
-  if (inside.status !== 0 || inside.stdout.trim() !== 'true') {
+  const top = git(['rev-parse', '--show-toplevel'], intentdDir);
+  let sameRoot = false;
+  if (top.status === 0 && top.stdout.trim()) {
+    try {
+      sameRoot = realpathSync(top.stdout.trim()) === realpathSync(intentdDir);
+    } catch {
+      sameRoot = false;
+    }
+  }
+  if (!sameRoot) {
     if (explicitBase) {
-      throw new UsageError(`${intentdDir} is not a git worktree`);
+      throw new UsageError(`${intentdDir} is not a checked-out git repository`);
     }
     return { changed: false, label: base };
   }
@@ -106,20 +114,13 @@ function main() {
     ]);
     if (uiStatus !== 0) status = uiStatus;
 
-    const formatStatus = runNode(path.join(scriptsDir, 'check-app-guide-sources.mjs'), [
-      '--format-only', path.join(intentdDir, GUIDE_PATH),
+    const sourcesStatus = runNode(path.join(scriptsDir, 'check-app-guide-sources.mjs'), [
+      '--local',
+      '--root', root,
+      '--intentd-dir', intentdDir,
+      '--fe-dir', feDir,
     ]);
-    if (formatStatus !== 0) {
-      status = status === 0 ? formatStatus : status;
-    } else {
-      const sourcesStatus = runNode(path.join(scriptsDir, 'check-app-guide-sources.mjs'), [
-        '--upstream',
-        '--root', root,
-        '--intentd-dir', intentdDir,
-        '--fe-dir', feDir,
-      ]);
-      if (sourcesStatus !== 0) status = status === 0 ? sourcesStatus : status;
-    }
+    if (sourcesStatus !== 0) status = status === 0 ? sourcesStatus : status;
 
     return status;
   } catch (error) {

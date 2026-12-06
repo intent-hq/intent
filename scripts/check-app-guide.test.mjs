@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { makeFixtureEnv } from './test-env.mjs';
+
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const script = path.join(repoRoot, 'scripts/check-app-guide.mjs');
 const GUIDE = 'crates/intent-services/resources/assistant-app-guide.md';
@@ -20,15 +22,14 @@ const VALID_GUIDE = [
   '',
 ].join('\n');
 
-const GIT_ENV = {
-  ...process.env,
+const GIT_ENV = makeFixtureEnv({
   GIT_AUTHOR_NAME: 'test',
   GIT_AUTHOR_EMAIL: 'test@example.com',
   GIT_COMMITTER_NAME: 'test',
   GIT_COMMITTER_EMAIL: 'test@example.com',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
-};
+});
 
 function makeFixture(t, { guide = VALID_GUIDE } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'check-app-guide-'));
@@ -146,18 +147,47 @@ test('fails on uncommitted malformed Sources comment and exact app version', (t)
   assert.match(versioned.stderr, /exact app version 'v2\.359\.0'/);
 });
 
-test('fails on committed missing intentd citation and warns on missing cloudlands-fe citation', (t) => {
+test('fails on uncommitted or committed missing intentd citation, passes once fixed in working copy, and warns on missing cloudlands-fe citation', (t) => {
   const fx = makeFixture(t);
   fx.run(fx.intentd, 'checkout', '-q', '-b', 'citations');
+
+  // Uncommitted addition of a nonexistent intentd source path must fail.
+  fx.write(fx.intentd, GUIDE, `${VALID_GUIDE}<!-- Sources: packages/intentd/crates/x/uncommitted-gone.rs. -->\n`);
+  const uncommittedMissing = runChecker(fx.root);
+  assert.equal(uncommittedMissing.status, 1, uncommittedMissing.stdout + uncommittedMissing.stderr);
+  assert.match(uncommittedMissing.stderr, /packages\/intentd\/crates\/x\/uncommitted-gone\.rs is missing/);
+
+  // Committed missing intentd path fails, and fixing it in the working copy passes.
   fx.commit(fx.intentd, [[GUIDE, `${VALID_GUIDE}<!-- Sources: packages/intentd/crates/x/gone.rs. -->\n`]], 'missing intentd file');
   const missingIntentd = runChecker(fx.root);
   assert.equal(missingIntentd.status, 1, missingIntentd.stdout + missingIntentd.stderr);
-  assert.match(missingIntentd.stderr, /packages\/intentd\/crates\/x\/gone\.rs is missing at intentd/);
+  assert.match(missingIntentd.stderr, /packages\/intentd\/crates\/x\/gone\.rs is missing/);
+
+  fx.write(fx.intentd, GUIDE, `${VALID_GUIDE}Sign in with its login command.\n`);
+  const fixedInWorkingCopy = runChecker(fx.root);
+  assert.equal(fixedInWorkingCopy.status, 0, fixedInWorkingCopy.stdout + fixedInWorkingCopy.stderr);
 
   fx.commit(fx.intentd, [[GUIDE, `${VALID_GUIDE}<!-- Sources: packages/cloudlands-fe/src/pending.ts. -->\n`]], 'pending fe file');
   const pendingFe = runChecker(fx.root);
   assert.equal(pendingFe.status, 0, pendingFe.stdout + pendingFe.stderr);
   assert.match(pendingFe.stdout, /::warning::app-guide-sources: .*packages\/cloudlands-fe\/src\/pending\.ts is missing/);
+});
+
+test('does not walk up into enclosing monorepo when intentdDir is not its own git repository', (t) => {
+  const fx = makeFixture(t);
+  rmSync(fx.intentd, { recursive: true, force: true });
+  mkdirSync(fx.intentd, { recursive: true });
+  fx.write(fx.intentd, GUIDE, `${VALID_GUIDE}Run \`/login\`.\n`);
+  // Make the enclosing monorepo have origin/main so walking up would appear to succeed.
+  fx.run(fx.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+
+  const defaultBase = runChecker(fx.root);
+  assert.equal(defaultBase.status, 0, defaultBase.stdout + defaultBase.stderr);
+  assert.match(defaultBase.stdout, /unchanged.*skipping/i);
+
+  const explicitBase = runChecker(fx.root, '--base', 'origin/main');
+  assert.equal(explicitBase.status, 2, explicitBase.stdout + explicitBase.stderr);
+  assert.match(explicitBase.stderr, /not a checked-out git repository/);
 });
 
 test('falls back to HEAD when origin/main is absent and rejects an explicit missing --base', (t) => {
