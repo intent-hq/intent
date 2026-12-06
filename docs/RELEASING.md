@@ -617,9 +617,13 @@ triggered by a `sitter-vX.Y.Z` tag that intentd's Release-plz release job pushes
   still running an older sitter. Incident: the sitter changes merged in intentd #1920
   were assumed covered by the last sitter release (`sitter-v0.1.8`, cut before them),
   and `sitter-v0.1.14` had to be cut afterwards.
-- **Has a sitter change shipped?** — `scripts/shipped-in.sh intentd <sha>` requires a
-  published `sitter-v` release that carries a commit touching `crates/intentd-sitter/`
-  or `scripts/install.*`, and prints it as `sitterVersion=`.
+- **Has a sitter change shipped?** — for an intentd commit touching
+  `crates/intentd-sitter/` or `scripts/install.*`, `scripts/shipped-in.sh intentd <sha>`
+  also requires a `sitter-v` tag that carries it and whose Release sitter run succeeded
+  (the run creates the release before it uploads assets and refreshes `sitter-latest`),
+  and prints it as `sitterVersion=`. A commit touching only those paths needs no
+  cloudlands-fe alpha. Workspace dependency bumps (root `Cargo.toml` / `Cargo.lock`)
+  change the sitter binary too but are not detected.
 - **Is a sitter release pending?** — a non-empty
   `git log sitter-v<last>..origin/main -- crates/intentd-sitter scripts/install.sh scripts/install.ps1`
   (ignoring `chore: release` commits) means unreleased sitter work.
