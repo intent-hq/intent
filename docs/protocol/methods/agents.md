@@ -1800,8 +1800,12 @@ order:
 4. Return the new agent id.
 
 The source receives no message. Step 2 runs per category (PR monitors, then watches, then
-the task); each category moves completely or not at all, and categories that finished
-stay moved. On a failure the response names `failedStep`
+the task); categories that finished stay moved. PR monitors and the task move
+completely or not at all. Watches can fail after their rows moved, when saving a
+delegation group that names the source fails: the response then reports
+`failedStep: "transfer_watches"` with the watches that did move, the source is not
+retired, and a retry with the same `idempotencyKey` saves the remaining groups and
+finishes the hand-off. On a failure the response names `failedStep`
 (`"transfer_pr_monitors"`, `"transfer_watches"`, `"transfer_task"` or `"retire"`), the
 new agent stays, and both agents remain usable; a retirement failure gives
 `retired: false` with `failedStep: "retire"` and no `retireSkippedReason`. When step 1
