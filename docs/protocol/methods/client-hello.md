@@ -98,6 +98,15 @@ only when this capability is present; older daemons omit it. This is a server su
 flag, independent of the model's `agentFeatures.peerAgents` gate, and does not grant
 caller authority: workspace lifecycle permissions still apply.
 
+**Resume cost.** Exact integer `server.capabilities.agentCompact: 1`, also returned by
+`system.capabilities`, advertises persisted `contextUsage` with `cacheExpiresAt`, the
+`compactable` agent field, `agent.compact`, auto-compaction, the `context_compaction`
+notice rows and the `agents.resumePrompt*` / `agents.autoCompact*` settings. Exact integer
+`server.capabilities.agentHandOff: 1` advertises `agent.handOff` and read-only retired
+transcript reads on `ws.agent.readConversation` / `ws.agent.getMessageBlock`. Clients
+show the resume prompt and *Compact first* only with `agentCompact`, and *Hand off* only
+with `agentHandOff`. See [Resume cost](./agents.md#resume-cost-context-usage-compaction-and-hand-off).
+
 **PR workspace lookup.** `server.capabilities.prWorkspaceLookup: 1`
 advertises [§5.1 `workspace.findByPullRequest`](./workspace.md#pull-request-workspace-lookup)
 and the PR-to-workspace link recording behind it. Clients offer the
