@@ -1764,10 +1764,13 @@ arrives during the compaction is delivered after it.
 `agent.retire`); every agent-origin call is refused with `-32003`, `data.code:
 "forbidden-to-agent"`, so an agent cannot hand itself off. The source must be a
 top-level, non-retired agent (`-32602` otherwise). `provider`, `model`,
-`reasoningEffort` and `placement` default to the source agent's. `idempotencyKey?` is
-forwarded to the step-1 create: a retry with the same key reuses the successor it
-created and re-runs only the steps that did not finish (transfers and retirement are
-idempotent), so a retry never creates a second successor.
+`reasoningEffort` and `placement` default to the source agent's. `idempotencyKey?` makes
+the call replayable: the daemon records the result under (caller, `fromAgentId`, key)
+and checks for that record **before** the source guards. A retry with the same key and
+source returns the recorded successor and result (re-running only steps that did not
+finish; transfers and retirement are idempotent) and never starts a second kickoff, even
+when the first call already retired the source. A call with a new key, or no key, on a
+retired source still fails with `-32602`.
 
 `message` is the whole kickoff, written by the client: the daemon adds nothing. A client
 that lists the transferred monitors and watches in it (M6) reads them before the call
