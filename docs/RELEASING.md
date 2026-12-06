@@ -609,14 +609,20 @@ triggered by a `sitter-vX.Y.Z` tag that intentd's Release-plz release job pushes
   `install.sh` / `install.ps1`), builds `.deb`s, mirrors everything to
   [intent-hq/intentd-releases](https://github.com/intent-hq/intentd-releases) (skipped
   with a warning without `INTENTD_RELEASES_TOKEN`), and pushes the Homebrew formula
-  to `intent-hq/homebrew-tap` (skipped on prereleases).
-- **No self-update** — running installs pick a new sitter up only by reinstalling
-  (`install.sh` one-liner, `brew upgrade`, `.deb`; see the intentd README install
-  section). Daemon work that needs a newer sitter — e.g. the idle-triggered handshake
-  above, which requires the sitter to advertise the capability — is inert on installs
-  still running an older sitter. Incident: the sitter changes merged in intentd #1920
-  were assumed covered by the last sitter release (`sitter-v0.1.8`, cut before them),
-  and `sitter-v0.1.14` had to be cut afterwards.
+  to `intent-hq/homebrew-tap` (skipped on prereleases). It also publishes
+  `sitter-latest/sitter.json`, the manifest installed sitters read to update themselves;
+  the mirror gets its own copy, with mirror URLs.
+- **Sitter self-update** — on each update check, a sitter installed by script or direct
+  download fetches `sitter.json`, verifies the archive, and replaces its own binary; the
+  new sitter runs from the next service restart (intentd#4132). Homebrew and `.deb`
+  installs only log the upgrade command, and dev builds are skipped. Opt out with
+  `INTENTD_SITTER_SELF_UPDATE=0` or `self_update = false` in the sitter config. Sitters
+  older than this feature still need one reinstall (`install.sh` one-liner, `brew
+  upgrade`, `.deb`), and every install needs a restart: until then, daemon work that
+  needs a newer sitter — e.g. the idle-triggered handshake above, which requires the
+  sitter to advertise the capability — is inert. Incident: the sitter changes merged in
+  intentd #1920 were assumed covered by the last sitter release (`sitter-v0.1.8`, cut
+  before them), and `sitter-v0.1.14` had to be cut afterwards.
 - **Has a sitter change shipped?** — for an intentd commit touching
   `crates/intentd-sitter/` or `scripts/install.*`, `scripts/shipped-in.sh intentd <sha>`
   also requires a `sitter-v` tag that carries it, whose Release sitter run succeeded
