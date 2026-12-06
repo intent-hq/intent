@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from make_fixture_env import fixture_env  # noqa: E402
 import update_surface_goldens as usg  # noqa: E402
 
 SAMPLE_SESSION_GOLDENS = """\
@@ -96,7 +97,7 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with mock.patch.dict(os.environ, fixture_env(**env), clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = usg.main(self.root, intentd_dir=intentd_dir)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         return code, out.getvalue(), err.getvalue(), calls
@@ -160,8 +161,7 @@ class UpdateSurfaceGoldensTests(unittest.TestCase):
 
     def test_makefile_recipe_only_forwards_intentd_dir_when_overridden(self):
         repo_root = Path(__file__).resolve().parents[1]
-        drop = {"INTENTD_DIR", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKELEVEL"}
-        clean_env = {k: v for k, v in os.environ.items() if k not in drop}
+        clean_env = fixture_env()
         default_run = subprocess.run(
             ["make", "--no-print-directory", "-n", "-o", "ensure-intentd-submodule", "update-surface-goldens"],
             cwd=repo_root,
