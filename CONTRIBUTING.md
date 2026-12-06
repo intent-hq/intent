@@ -116,8 +116,10 @@ Keep the relevant checks green before opening a PR:
 `make gate` runs `make check` followed by the full nextest suite. `make check-changed`
 runs `cargo fmt --check` and `cargo clippy --no-deps --all-targets -- -D warnings`
 for only the crates changed against `BASE` (default `origin/main`) and their
-dependents, falling back to `make check` on manifest, lockfile, toolchain, or
-build-script changes (`DRY_RUN=1` prints the plan; CI still runs the full check).
+dependents (plus the matching feature-gated clippy passes when `intentd`,
+`intent-store`, or `intentd-orchestrator` is selected), falling back to `make check`
+on manifest, lockfile, toolchain, or build-script changes (`DRY_RUN=1` prints the plan;
+CI still runs the full check).
 `make test` runs tests only; `make test-changed` selects tests changed against `BASE`
 (default `origin/main`) and falls back to the full suite for build-wide changes;
 `make test-select E='<nextest filterset>'` runs just the matching tests.

@@ -48,6 +48,12 @@ if args[:1] == ["fmt"] and os.environ.get("CARGO_FMT_EXIT"):
     sys.exit(int(os.environ["CARGO_FMT_EXIT"]))
 if args[:1] == ["clippy"] and os.environ.get("CARGO_CLIPPY_EXIT"):
     sys.exit(int(os.environ["CARGO_CLIPPY_EXIT"]))
+if (
+    args[:1] == ["clippy"]
+    and os.environ.get("CARGO_FEATURE_CLIPPY_EXIT")
+    and "--features" in args
+):
+    sys.exit(int(os.environ["CARGO_FEATURE_CLIPPY_EXIT"]))
 '''
 
 MAKE_STUB = """#!/usr/bin/env bash
@@ -62,6 +68,8 @@ DEFAULT_EDGES = (
     "cycle-a\tcycle-b\n"
     "cycle-b\tcycle-a\n"
     "leaf-bin\tmid-lib\n"
+    "intentd\tintent-store\n"
+    "intentd-orchestrator\tintent-store\n"
 )
 
 
@@ -113,6 +121,15 @@ class CheckChangedFixture(unittest.TestCase):
             "crates/sitter-like/src/lib.rs": "pub fn sitter() {}\n",
             "crates/sitter-like/src/main.rs": "fn main() {}\n",
             "crates/sitter-like/tests/t.rs": "#[test] fn t() {}\n",
+            "crates/intent-store/Cargo.toml": '[package]\nname = "intent-store"\n[features]\npostgres = []\n',
+            "crates/intent-store/src/lib.rs": "pub fn store() {}\n",
+            "crates/intent-store/src/postgres/mod.rs": "pub fn pg() {}\n",
+            "crates/intent-store/tests/pg.rs": "#[test] fn pg_test() {}\n",
+            "crates/intentd-orchestrator/Cargo.toml": '[package]\nname = "intentd-orchestrator"\n[features]\npostgres = []\n',
+            "crates/intentd-orchestrator/src/main.rs": "fn main() {}\n",
+            "crates/intentd/Cargo.toml": '[package]\nname = "intentd"\n[features]\nrepository-test-fixtures = []\n',
+            "crates/intentd/src/main.rs": "fn main() {}\n",
+            "crates/intentd/tests/e2e_wss_gitlab_auth.rs": "#[test] fn auth() {}\n",
         }
         for relative, content in files.items():
             path = self.intentd / relative
@@ -339,6 +356,88 @@ class CheckChangedTargetTests(CheckChangedFixture):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("--print-edges failed", run.stderr)
         self.assertEqual(cargo_calls, [])
+
+    def test_feature_gated_passes_run_only_for_matching_selected_crates(self):
+        # Orchestrator binary edit: default pass + orchestrator postgres pass only.
+        (self.intentd / "crates/intentd-orchestrator/src/main.rs").write_text("fn main() { let _ = 1; }\n")
+        dry, cargo_calls, _, _ = self.run_make("DRY_RUN=1")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(cargo_calls, [])
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-orchestrator --all-targets --jobs -2 -- -D warnings",
+            dry.stdout,
+        )
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-orchestrator --all-targets --features postgres --jobs -2 -- -D warnings",
+            dry.stdout,
+        )
+        self.assertNotIn("repository-test-fixtures", dry.stdout)
+        self.assertNotIn("-p intent-store", dry.stdout)
+
+        # Real COMPACT=1 run wraps every clippy pass (including feature passes).
+        real, cargo_calls, _, _ = self.run_make()
+        self.assertEqual(real.returncode, 0, real.stderr)
+        self.assertEqual([c["args"][0] for c in cargo_calls], ["fmt", "clippy", "clippy"])
+        for clippy_call in cargo_calls[1:]:
+            self.assertEqual(clippy_call["incremental"], "0")
+            self.assertIn("--config", clippy_call["args"])
+        self.assertIn("postgres", cargo_calls[2]["args"])
+
+        # Store test-only edit: runs store postgres pass, not dependents' passes.
+        self.git(self.intentd, "checkout", "--", ".")
+        (self.intentd / "crates/intent-store/tests/pg.rs").write_text("#[test] fn pg_test() { assert!(true); }\n")
+        store_test, cargo_calls, _, _ = self.run_make("COMPACT=0")
+        self.assertEqual(store_test.returncode, 0, store_test.stderr)
+        self.assertEqual(
+            [c["args"] for c in cargo_calls],
+            [
+                ["fmt", "--check"],
+                ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--features", "postgres", "--jobs", "-2", "--", "-D", "warnings"],
+            ],
+        )
+
+        # Store postgres source edit propagates to intentd + intentd-orchestrator
+        # and runs all three feature passes.
+        self.git(self.intentd, "checkout", "--", ".")
+        (self.intentd / "crates/intent-store/src/postgres/mod.rs").write_text("pub fn pg() -> i32 { 1 }\n")
+        store_lib, cargo_calls, _, _ = self.run_make("COMPACT=0")
+        self.assertEqual(store_lib.returncode, 0, store_lib.stderr)
+        self.assertEqual(
+            [c["args"] for c in cargo_calls],
+            [
+                ["fmt", "--check"],
+                ["clippy", "--no-deps", "-p", "intent-store", "-p", "intentd", "-p", "intentd-orchestrator",
+                 "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
+                 "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--features", "postgres",
+                 "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intentd-orchestrator", "--all-targets", "--features", "postgres",
+                 "--jobs", "-2", "--", "-D", "warnings"],
+            ],
+        )
+
+        # A failing feature pass stops before later passes and propagates its exit code.
+        feat_fail, cargo_calls, _, _ = self.run_make("COMPACT=0", env={"CARGO_FEATURE_CLIPPY_EXIT": "101"})
+        self.assertNotEqual(feat_fail.returncode, 0)
+        self.assertEqual(len(cargo_calls), 3)
+        self.assertIn("repository-test-fixtures", cargo_calls[2]["args"])
+
+        # intentd test edit: runs repository-test-fixtures pass only, not postgres passes.
+        self.git(self.intentd, "checkout", "--", ".")
+        (self.intentd / "crates/intentd/tests/e2e_wss_gitlab_auth.rs").write_text("#[test] fn auth() { assert!(true); }\n")
+        intentd_test, cargo_calls, _, _ = self.run_make("COMPACT=0")
+        self.assertEqual(intentd_test.returncode, 0, intentd_test.stderr)
+        self.assertEqual(
+            [c["args"] for c in cargo_calls],
+            [
+                ["fmt", "--check"],
+                ["clippy", "--no-deps", "-p", "intentd", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
+                 "--jobs", "-2", "--", "-D", "warnings"],
+            ],
+        )
 
 
 @skip_unless_intentd("scripts/changed-tests.sh", "initialize intentd to exercise real edge scanner")

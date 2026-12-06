@@ -42,6 +42,15 @@ FALLBACK_ROOT_FILES = frozenset({
 FALLBACK_CRATE_FILES = frozenset({"Cargo.toml", "build.rs"})
 NON_LIB_TOP_DIRS = frozenset({"tests", "benches", "examples"})
 
+# Mirrors Makefile's `clippy` (repository-test-fixtures) and `clippy-postgres`
+# passes so feature-gated code in selected crates is never silently skipped
+# (intentd#3672, intentd#3846, intentd#3855).
+FEATURE_CLIPPY_PASSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("intentd", "repository-test-fixtures", ("--tests",)),
+    ("intent-store", "postgres", ("--all-targets",)),
+    ("intentd-orchestrator", "postgres", ("--all-targets",)),
+)
+
 
 def log(message: str) -> None:
     print(f"[{LABEL}] {message}", flush=True)
@@ -154,15 +163,22 @@ def transitive_dependents(roots: set[str], reverse_edges: dict[str, set[str]]) -
     return visited
 
 
-def build_clippy_command(crates: list[str], build_jobs: str) -> list[str]:
-    cmd = ["cargo", "clippy", "--no-deps"]
+def build_clippy_commands(crates: list[str], build_jobs: str) -> list[list[str]]:
+    jobs = ["--jobs", build_jobs.strip()] if build_jobs.strip() else []
+    default_cmd = ["cargo", "clippy", "--no-deps"]
     for crate in crates:
-        cmd.extend(["-p", crate])
-    cmd.append("--all-targets")
-    if build_jobs.strip():
-        cmd.extend(["--jobs", build_jobs.strip()])
-    cmd.extend(["--", "-D", "warnings"])
-    return cmd
+        default_cmd.extend(["-p", crate])
+    default_cmd.extend(["--all-targets", *jobs, "--", "-D", "warnings"])
+
+    commands = [default_cmd]
+    selected = set(crates)
+    for crate, feature, target_flags in FEATURE_CLIPPY_PASSES:
+        if crate in selected:
+            commands.append([
+                "cargo", "clippy", "--no-deps", "-p", crate,
+                *target_flags, "--features", feature, *jobs, "--", "-D", "warnings",
+            ])
+    return commands
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,13 +242,14 @@ def main(argv: list[str] | None = None) -> int:
 
     selected_crates = sorted(changed_crates | set(dependents))
     fmt_cmd = ["cargo", "fmt", "--check"]
-    clippy_cmd = build_clippy_command(selected_crates, args.build_jobs)
+    clippy_cmds = build_clippy_commands(selected_crates, args.build_jobs)
 
     log(f"changed crates: {', '.join(sorted(changed_crates))}")
     if dependents:
         log(f"dependents: {', '.join(dependents)}")
     log(shlex.join(fmt_cmd))
-    log(shlex.join(clippy_cmd))
+    for clippy_cmd in clippy_cmds:
+        log(shlex.join(clippy_cmd))
 
     if dry_run:
         return 0
@@ -247,20 +264,23 @@ def main(argv: list[str] | None = None) -> int:
     env = dict(os.environ)
     if compact:
         env["COMPACT"] = "1"
-        exec_cmd = [
-            sys.executable, "-S", "-B",
-            str(repo_root / "scripts" / "resumable_nextest.py"),
-            "--compact-cargo",
-            *clippy_cmd,
-        ]
-    else:
-        exec_cmd = clippy_cmd
-
-    try:
-        clippy_run = subprocess.run(exec_cmd, cwd=str(intentd_dir), env=env, check=False)
-    except OSError as error:
-        return die(2, f"cannot run cargo clippy: {error}")
-    return clippy_run.returncode
+    for clippy_cmd in clippy_cmds:
+        if compact:
+            exec_cmd = [
+                sys.executable, "-S", "-B",
+                str(repo_root / "scripts" / "resumable_nextest.py"),
+                "--compact-cargo",
+                *clippy_cmd,
+            ]
+        else:
+            exec_cmd = clippy_cmd
+        try:
+            clippy_run = subprocess.run(exec_cmd, cwd=str(intentd_dir), env=env, check=False)
+        except OSError as error:
+            return die(2, f"cannot run cargo clippy: {error}")
+        if clippy_run.returncode != 0:
+            return clippy_run.returncode
+    return 0
 
 
 if __name__ == "__main__":
