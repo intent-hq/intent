@@ -1781,7 +1781,8 @@ that lists the transferred monitors and watches in it (M6) reads them before the
 source's monitors and watches, and the response returns the counts it moved. Steps, in
 order:
 1. Create a top-level agent in the same workspace with the source's name and specialist,
-   and `message` as its first user message (one turn). `imageBlocks?`, `fileBlocks?`,
+   and `message` as its first user message (one turn), attributed to the calling person
+   (`metadata.fromPrincipalId`) as on `agent.sendMessage`. `imageBlocks?`, `fileBlocks?`,
    `noteIds?` and `contextReferences?` ride on that first message as on
    `agent.sendMessage`.
 2. Move the source's PR monitors, its outgoing completion watches and the watches that
