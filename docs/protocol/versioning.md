@@ -35,6 +35,18 @@ members only. Adds the settings-catalog entries `autocomplete.enabled` (default
 support by `autocomplete.enabled` in `settings.list`; older daemons return `-32601`
 for the method. No store migration; the router surface gains one method.
 
+Also within 18.1 (additive methods, event and capability; capability-gated, so no version bump):
+**guided provider auth flow** ([§5.62](./methods/provider-auth-flow.md)).
+`server.capabilities.providerAuthFlow: 1` (present on `regular` daemons; omitted on
+`orchestrator` and `node`) gates five administrator-only router methods (`providers.authFlow.start`,
+`providers.authFlow.status`, `providers.authFlow.submitCode`, `providers.authFlow.deliverCallback`,
+`providers.authFlow.cancel`) and the global `providers:auth-flow-changed` event. The daemon runs
+the official Claude Code CLI (`claude auth login --claudeai` or `claude setup-token`) inside a
+private PTY with a `$BROWSER` capture shim so clients can complete local or remote sign-in without
+a terminal drawer and persist `CLAUDE_CODE_OAUTH_TOKEN` profiles without tokens crossing the wire.
+Older daemons omit the capability and answer `-32601`, keeping the terminal-drawer and manual-paste
+paths. No store migration; the router surface gains five methods.
+
 Also within 18.1 (additive error discriminator and behavior change; no version bump):
 **purge drains remote agents**. `workspace.retire` of a standalone `cow` / `direct`
 checkout first gives the workspace's remote agents `workspace-retired` final stops and

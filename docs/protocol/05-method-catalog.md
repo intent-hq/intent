@@ -153,9 +153,15 @@ and seven library methods (`audit.list`, `pendingPermissions`, `respondPermissio
 `secrets.dismiss`, `secrets.forget`, `secrets.provide`, `session.grantPath`); `intentAppsPrivileged: 1`
 gates support.
 
-The documented surface reserves **559 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The [guided provider auth flow contract (§5.62)](./methods/provider-auth-flow.md) adds five
+administrator-only router methods (`providers.authFlow.start`, `status`, `submitCode`,
+`deliverCallback`, `cancel`) and the global `providers:auth-flow-changed` event for driving the
+official Claude Code CLI inside a private daemon PTY. `providerAuthFlow: 1` gates support (omitted
+by orchestrator and node daemons).
 
-- **Router methods:** 503 methods dispatched via the main router (`router::dispatch`)
+The documented surface reserves **564 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+
+- **Router methods:** 508 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -176,7 +182,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (503 total)
+### Router methods by namespace (508 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -215,7 +221,7 @@ which desktop release contains the feature. All existing methods remain present.
 | presence | 1 | snapshot — the current online roster of a member workspace, i.e. the `presence:changed` payload (§6.5) on demand (`{ workspaceId }` req; §5.47; shipped in intentd b518d31). Ephemeral read, no host reach; the presence writes are fast-path (`presence.update`, `note.presence.update`, below) and the per-note viewer channel is `note.presence.subscribe` / `note.presence.unsubscribe` (§6.9) |
 | primitive | 4 | addAgentAction, addCli, addPatch, addReference |
 | principal | 3 | list, me, revokeSelf — `me` is the principal this connection was bound to at admission (`{ id, login: string \| null, displayName: string \| null, avatarUrl: string \| null, isAdministrator, identity? }` — the profile fields are always present, `null` until a forge identity is cached; `identity?` is the v10.8 provider-neutral triple `{ provider, host, externalUserId }`, omitted while unlinked; §5.46; v10.3, [intent-hq/intentd#1869](https://github.com/intent-hq/intentd/pull/1869), no params, daemon-global — no `workspaceId`). Fails closed (`-32603`) when no caller is bound. `list` ([intent-hq/intentd#2023](https://github.com/intent-hq/intentd/pull/2023); §5.48) is the administrator-only roster of credentialed guests `{ principals: [{ principalId, login: string \| null, displayName: string \| null, avatarUrl: string \| null, githubUserId: integer \| null, identity? }] }` the direct member add draws from (the four profile keys always present, `null` when uncached — the `me` convention; `identity?` omitted while unlinked). `revokeSelf` (shipped in intentd b518d31; §5.48) revokes the caller's **own** credentials and drops its collaborator memberships (each publishing the `removedPrincipalId` `workspace:updated`, §6.5); self-directed only (no target parameter), the administrator is refused in the service layer |
-| providers | 7 | catalog, profiles.create, profiles.delete, profiles.list, profiles.reorder, profiles.update, profiles.updateDefault — `catalog` is the static provider registry served over the wire (§5.38; v2.6, daemon-global result; optional routing-only `workspaceId`); `profiles.*` manage named Codex/Claude Code profiles and the Default configuration's name and environment overrides (§5.54; prepared, administrator-only) |
+| providers | 12 | authFlow.cancel, authFlow.deliverCallback, authFlow.start, authFlow.status, authFlow.submitCode, catalog, profiles.create, profiles.delete, profiles.list, profiles.reorder, profiles.update, profiles.updateDefault — `authFlow.*` drive daemon-owned guided CLI sign-in (`claude auth login` / `claude setup-token`) inside a private PTY without exposing tokens on the wire (§5.62; administrator-only, gated by `providerAuthFlow: 1`); `catalog` is the static provider registry served over the wire (§5.38; v2.6, daemon-global result; optional routing-only `workspaceId`); `profiles.*` manage named Codex/Claude Code profiles and the Default configuration's name and environment overrides (§5.54; prepared, administrator-only) |
 | push | 3 | createLink, revokeLink, status — push relay linking for iOS Live Activities and alerts (§5.58, prepared; no params, the caller's own link; owner and host members). `createLink` is `-32602` while `push.relayEnabled` is off |
 | remoteLinkTraffic | 3 | snapshot, start, stop — executor-link traffic capture (§5.50), owner-only, daemon-global |
 | remoteMachines | 10 | add, backendInfo, claim, list, models, order, refresh, remove, setOrder, setStrategy — daemon-to-daemon exposed machines (§5.50), owner-only, daemon-global; `models` is experimental and gated by `remoteMachineModels: 1`; `claim` is gated by `remoteMachineClaim: 1`; `order` (owner and members) and `setOrder` (owner) are the [ordered machine list](./methods/nodes.md#ordered-machine-list), gated by `machineOrder: 1`; `setStrategy` (owner) is the [machine strategy](./methods/nodes.md#machine-strategy), gated by `machineStrategy: 1` |
@@ -1008,4 +1014,4 @@ Conventions used below: parameters marked **(req)** are required (a missing/`nul
 
 ### §5.x subsection index
 
-The per-namespace subsections (§5.1–§5.61) live in the [methods/](./methods/) directory; the canonical § → file map is the [§5.x subsections table in the README](./README.md#5x-subsections-methods).
+The per-namespace subsections (§5.1–§5.62) live in the [methods/](./methods/) directory; the canonical § → file map is the [§5.x subsections table in the README](./README.md#5x-subsections-methods).
