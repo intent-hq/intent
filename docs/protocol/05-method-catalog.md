@@ -153,9 +153,9 @@ and seven library methods (`audit.list`, `pendingPermissions`, `respondPermissio
 `secrets.dismiss`, `secrets.forget`, `secrets.provide`, `session.grantPath`); `intentAppsPrivileged: 1`
 gates support.
 
-The documented surface reserves **557 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **559 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 501 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 503 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -176,7 +176,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (501 total)
+### Router methods by namespace (503 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
