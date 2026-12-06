@@ -609,13 +609,17 @@ triggered by a `sitter-vX.Y.Z` tag that intentd's Release-plz release job pushes
   `install.sh` / `install.ps1`), builds `.deb`s, mirrors everything to
   [intent-hq/intentd-releases](https://github.com/intent-hq/intentd-releases) (skipped
   with a warning without `INTENTD_RELEASES_TOKEN`), and pushes the Homebrew formula
-  to `intent-hq/homebrew-tap` (skipped on prereleases). It also publishes
-  `sitter-latest/sitter.json`, the manifest installed sitters read to update themselves;
-  the mirror gets its own copy, with mirror URLs.
+  to `intent-hq/homebrew-tap` (skipped on prereleases). With `sitter-latest` it also
+  publishes `sitter-latest/sitter.json`, the manifest installed sitters read to update
+  themselves (so, like `sitter-latest`, never for a prerelease tag); the mirror gets its
+  own copy, with mirror URLs.
 - **Sitter self-update** — on each update check, a sitter installed by script or direct
   download fetches `sitter.json`, verifies the archive, and replaces its own binary; the
-  new sitter runs from the next service restart (intentd#4132). Homebrew and `.deb`
-  installs only log the upgrade command, and dev builds are skipped. Opt out with
+  new sitter runs from the next service restart (intentd#4132). The binary's directory
+  must be writable by the service user: otherwise the check is skipped without a log
+  line (`install.sh` always picks a writable directory; a binary copied by hand into a
+  root-owned one never updates). Homebrew and `.deb` installs only log the upgrade
+  command, and dev builds are skipped. Opt out with
   `INTENTD_SITTER_SELF_UPDATE=0` or `self_update = false` in the sitter config. Sitters
   older than this feature still need one reinstall (`install.sh` one-liner, `brew
   upgrade`, `.deb`), and every install needs a restart: until then, daemon work that
