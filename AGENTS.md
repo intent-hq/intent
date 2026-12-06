@@ -366,7 +366,8 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
   done when the PRs merge — monitor until the work ships in a cloudlands-fe alpha, then
   set the final workspace status message to the carrying version (e.g. "Shipped in
   cloudlands-fe vX.Y.Z (alpha)."; intentd-only changes ride the chained fe alpha, so the
-  version is always the cloudlands-fe tag). `make release-status` (`STATUS_JSON=1`)
+  version is the cloudlands-fe tag, plus `sitterVersion=` for sitter changes, which ship
+  in a `sitter-vX.Y.Z` release). `make release-status` (`STATUS_JSON=1`)
   prints the whole train, including why auto-cut last skipped. `scripts/shipped-in.sh <component> <sha>...`
   (one or more pairs; or `make shipped-in COMPONENT=... SHA=...` /
   `PAIRS="intentd:<sha> cloudlands-fe:<sha>"`) is the canonical detector: it prints the
@@ -392,7 +393,7 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
   const run = await ws.host.exec({
     command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 50_000,
   });
-  if (run.exitCode === 0) return { dispatch: true, message: "Shipped in cloudlands-fe " + run.stdout.trim() };
+  if (run.exitCode === 0) return { dispatch: true, message: "Shipped in " + run.stdout.trim() };
   if (run.exitCode === 5) return { dispatch: true, message: "Release pipeline stuck — a person must act as this says (re-run the named run, or fix a repeated failure): " + run.stderr.trim() };
   if (run.exitCode === 6) return { dispatch: true, message: "No intentd release coming — the change rides the next intentd release: " + run.stderr.trim() };
   if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };

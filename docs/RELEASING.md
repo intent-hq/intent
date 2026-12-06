@@ -576,7 +576,8 @@ daemon's cargo-dist pipeline (`release.yml`) never builds it and release-plz nev
 it. It ships through its own hand-written pipeline,
 [`release-sitter.yml`](../packages/intentd/.github/workflows/release-sitter.yml)
 ([on GitHub](https://github.com/intent-hq/intentd/blob/main/.github/workflows/release-sitter.yml)),
-triggered by pushing a `sitter-vX.Y.Z` tag.
+triggered by a `sitter-vX.Y.Z` tag that intentd's Release-plz release job pushes
+(`scripts/sitter-release-tag.py`).
 
 - **Versioning** — the sitter keeps an independent `0.1.x` line. release-plz advances
   `crates/intentd-sitter/Cargo.toml` in the ordinary intentd Release PR whenever files
@@ -586,15 +587,21 @@ triggered by pushing a `sitter-vX.Y.Z` tag.
   so no manual bump is needed for crate changes. The repo-root `scripts/install.sh` /
   `scripts/install.ps1` (republished on `sitter-latest`) are outside the crate and NOT
   detected: an installer-script-only change needs a manual
-  `chore(sitter): bump intentd-sitter to X.Y.Z` PR before tagging. The workflow fails
-  if the tag does not match the crate version.
-- **Procedure** — after the Release PR that bumped the sitter version has merged, tag
-  that `main` commit `sitter-v<Cargo.toml version>` and push the tag:
+  `chore(sitter): bump intentd-sitter to X.Y.Z` PR, and then a hand-pushed tag (below).
+  The workflow fails if the tag does not match the crate version.
+- **Procedure** — automatic. On every push to intentd `main`, the Release-plz release
+  job pushes `sitter-v<Cargo.toml version>` at the Release-PR merge that introduced that
+  version when the tag is missing, so a missed run is repaired by the next push. It
+  never moves a tag. A version raised outside a Release PR gets a workflow warning and
+  no tag; push it by hand only when that bump is intended:
 
   ```bash
   cd packages/intentd && git fetch origin
   git tag sitter-v<version> <main-commit> && git push origin sitter-v<version>
   ```
+
+  Before this, tags were pushed by hand, and releases stalled at `sitter-v0.1.24` while
+  `main` reached 0.1.51 (intentd#4072's fix did not reach installs).
 
 - **What the run does** — builds the sitter for the same 5 targets as the daemon,
   packages archives named like daemon archives, publishes a GitHub Release on the tag
@@ -610,6 +617,14 @@ triggered by pushing a `sitter-vX.Y.Z` tag.
   still running an older sitter. Incident: the sitter changes merged in intentd #1920
   were assumed covered by the last sitter release (`sitter-v0.1.8`, cut before them),
   and `sitter-v0.1.14` had to be cut afterwards.
+- **Has a sitter change shipped?** — for an intentd commit touching
+  `crates/intentd-sitter/` or `scripts/install.*`, `scripts/shipped-in.sh intentd <sha>`
+  also requires a `sitter-v` tag that carries it, whose Release sitter run succeeded
+  (the run creates the release before it uploads assets and refreshes `sitter-latest`),
+  and whose `intent-hq/intentd-releases` mirror has assets (the run skips the mirror
+  without `INTENTD_RELEASES_TOKEN`), and prints it as `sitterVersion=`. A commit touching only those paths needs no
+  cloudlands-fe alpha. Workspace dependency bumps (root `Cargo.toml` / `Cargo.lock`)
+  change the sitter binary too but are not detected.
 - **Is a sitter release pending?** — a non-empty
   `git log sitter-v<last>..origin/main -- crates/intentd-sitter scripts/install.sh scripts/install.ps1`
   (ignoring `chore: release` commits) means unreleased sitter work.
