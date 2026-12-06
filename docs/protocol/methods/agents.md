@@ -1736,9 +1736,11 @@ of the draft (the prompt only applies to idle agents). Behavior, in order:
    (`agent.removeQueuedMessage`).
 
 The compaction turn is not an agent completion: it fires no completion-watch wake, no
-`agent:completed` notification for the turn, and no unread mark. It does emit the
-ordinary busy-state events (`agent:started`, stream activity, `agent:idle`), so clients
-show the agent as working while it runs.
+`agent:completed` notification for the turn, and no unread mark. It emits `agent:started`,
+stream activity and `agent:status-changed` (active, then idle), so clients show the agent
+as working while it runs, but **no `agent:idle`**: `agent:idle` is a completion signal for
+watches, push notifications and auto-commit. When `thenMessage` follows, the agent stays
+busy into that turn, whose own `agent:idle` is the real completion.
 
 **Notice rows.** Each compaction persists one transcript-only row: `role: "system"`, one
 text block (`Compacting context…`, then `Context compacted.` / `Compaction failed.` /
