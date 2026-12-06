@@ -272,6 +272,13 @@ The baseline counts/list above predate this addition. It permits user-initiated 
 of an existing agent; it does not grant collaborator access to `agent.delete` or MCP
 retirement of another agent. See [§5.5 Direct user retirement](./agents.md#direct-user-retirement).
 
+**Additive resume-cost methods:** `agent.compact` and `agent.handOff` join the allowed
+agent steering methods above. `agent.compact` is open to the same members as
+`agent.sendMessage`, `collaborator` included. `agent.handOff` also needs the right to
+create an agent (workspace Manager or owner), because its first step is an `agent.create`;
+a `collaborator` gets `-32003`. The baseline counts/list above predate this addition. See
+[§5.5 Resume cost](./agents.md#resume-cost-context-usage-compaction-and-hand-off).
+
 **Remote machine administration:** `executor.mint`, `executor.list`,
 `executor.revoke`, `executor.invite.create`, the seven `remoteMachines.*` methods and the three
 `remoteLinkTraffic.*` methods

@@ -1737,7 +1737,7 @@ of the draft (the prompt only applies to idle agents). Behavior, in order:
 
 The compaction turn is not an agent completion: it fires no completion-watch wake, no
 `agent:completed` notification for the turn, and no unread mark. It emits the ordinary
-busy-state events (`agent:status-changed` active then idle, and stream activity), so
+busy-state events (`agent:status-changed` (active, then idle) and the `agent:stream:*` events (`agent:stream:status`, `agent:stream:activity`, `agent:stream:end`), plus `agent:tool:call` and the notice row's `agent:message`), so
 clients show the agent as working while it runs, but **no `agent:idle`**: `agent:idle` is a completion signal for
 watches, push notifications and auto-commit. When `thenMessage` follows, the agent stays
 busy into that turn, whose own `agent:idle` is the real completion.
@@ -1757,16 +1757,19 @@ is at least 30 minutes; `contextUsage.used >= agents.autoCompactThresholdTokens`
 agent is idle with an empty queue, no turn in flight and no pending permission or
 question; `compactable` is present; the agent is not retired; and the time is within
 5 minutes before `cacheExpiresAt` and not after it. Each agent is compacted at most once
-per idle period: a new user or agent turn must run before the next one (an `agent.compact`
-since the last turn counts too). A message that arrives during the compaction is delivered
+per idle period: a new user or agent turn must run before the next one. Any compaction
+since the last turn counts, whatever its status (`completed`, `failed` or `cancelled`), and
+an `agent.compact` counts too; a compaction turn itself never starts a new idle period, and
+clients must not treat its `agent:stream:end` as a finished user turn. A message that arrives during the compaction is delivered
 after it. The daemon checks about every 30 seconds, starting shortly after startup, so an agent
 already in its window when the daemon starts is considered; the once-per-period rule is
 read from the transcript and survives a restart.
 
 **`agent.handOff`.** Callers: users who may both create an agent in the workspace (a
-workspace Manager or the owner) and retire the source; a Collaborator who may only retire
-gets `-32003`. Every agent-origin call is refused with `-32003`, `data.code:
-"forbidden-to-agent"`, so an agent cannot hand itself off. The source must be a
+workspace Manager or the owner) and retire the source. A `collaborator` (UI label:
+Participant) who may only retire gets `-32003` with no `data.code`, from the step-1
+`agent.create` operator check. Every agent-origin call is refused with `-32003` and
+`data.code: "forbidden-to-agent"`, so an agent cannot hand itself off. The source must be a
 top-level, non-retired agent (`-32602` otherwise). `provider`, `model`,
 `reasoningEffort` and `placement` default to the source agent's. `idempotencyKey?` makes
 the call replayable: the daemon records the result under (caller, `fromAgentId`, key)
@@ -1782,8 +1785,9 @@ that lists the transferred monitors and watches in it (M6) reads them before the
 source's monitors and watches, and the response returns the counts it moved. Steps, in
 order:
 1. Create a top-level agent in the same workspace with the source's name and specialist,
-   and `message` as its first user message (one turn), attributed to the calling person
-   (`metadata.fromPrincipalId`) as on `agent.sendMessage`. `imageBlocks?`, `fileBlocks?`,
+   and `message` as its first user message (one turn), with the same sender attribution as
+   `agent.sendMessage` (`metadata.fromPrincipalId` only when the caller is a known
+   principal in a shared workspace). `imageBlocks?`, `fileBlocks?`,
    `noteIds?` and `contextReferences?` ride on that first message as on
    `agent.sendMessage`.
 2. Move the source's PR monitors, its outgoing completion watches and the watches that
