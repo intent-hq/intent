@@ -208,8 +208,7 @@ function git(args, cwd) {
 
 // The commit each component is checked at: its recorded gitlink, or (upstream)
 // the checkout's own HEAD.
-export function resolveRevision(root, dir, { upstream }) {
-  const checkout = path.join(root, dir);
+export function resolveRevision(root, dir, { upstream, checkout = path.join(root, dir) }) {
   let toplevel;
   try {
     toplevel = git(['rev-parse', '--show-toplevel'], checkout).trim();
@@ -244,18 +243,23 @@ export function listTree(checkout, rev) {
   return entries;
 }
 
-export function check({ root, upstream = false }) {
+export function check({ root, upstream = false, intentdDir, feDir }) {
+  const checkouts = {
+    'packages/intentd': intentdDir ? path.resolve(root, intentdDir) : path.join(root, 'packages/intentd'),
+    'packages/cloudlands-fe': feDir ? path.resolve(root, feDir) : path.join(root, 'packages/cloudlands-fe'),
+  };
   const revisions = {};
   const trees = {};
   for (const [dir, name] of Object.entries(COMPONENTS)) {
-    revisions[name] = resolveRevision(root, dir, { upstream });
-    trees[name] = listTree(path.join(root, dir), revisions[name]);
+    const checkout = checkouts[dir];
+    revisions[name] = resolveRevision(root, dir, { upstream, checkout });
+    trees[name] = listTree(checkout, revisions[name]);
   }
   const guideDir = Object.keys(COMPONENTS).find(dir => COMPONENTS[dir] === GUIDE_COMPONENT);
   if (!trees[GUIDE_COMPONENT].has(GUIDE_PATH)) {
     throw new CheckError(`${guideDir}/${GUIDE_PATH} is missing at ${GUIDE_COMPONENT} ${revisions[GUIDE_COMPONENT].slice(0, 7)}`);
   }
-  const text = git(['cat-file', 'blob', `${revisions[GUIDE_COMPONENT]}:${GUIDE_PATH}`], path.join(root, guideDir));
+  const text = git(['cat-file', 'blob', `${revisions[GUIDE_COMPONENT]}:${GUIDE_PATH}`], checkouts[guideDir]);
   const { comments, citations, problems } = parseGuide(text);
   const guide = `${guideDir}/${GUIDE_PATH}`;
   const errors = [];
@@ -272,7 +276,7 @@ export function check({ root, upstream = false }) {
     }
   };
   report(problems);
-  const checkedOut = readGuide(path.join(root, guide), { optional: true });
+  const checkedOut = readGuide(path.join(checkouts[guideDir], GUIDE_PATH), { optional: true });
   if (checkedOut !== null && checkedOut !== text) report(parseGuide(checkedOut).problems, ' (checked-out file)');
   const checked = new Set();
   let skipped = 0;
@@ -324,20 +328,34 @@ function main() {
   let values;
   try {
     ({ values } = parseArgs({
-      options: { root: { type: 'string' }, upstream: { type: 'boolean', default: false }, 'format-only': { type: 'string' } },
+      options: {
+        root: { type: 'string' },
+        upstream: { type: 'boolean', default: false },
+        'intentd-dir': { type: 'string' },
+        'fe-dir': { type: 'string' },
+        'format-only': { type: 'string' },
+      },
     }));
-    if (values['format-only'] !== undefined && (values.upstream || values.root !== undefined)) {
-      throw new Error('--format-only takes no --root or --upstream');
+    if (
+      values['format-only'] !== undefined
+      && (values.upstream || values.root !== undefined || values['intentd-dir'] !== undefined || values['fe-dir'] !== undefined)
+    ) {
+      throw new Error('--format-only takes no --root, --upstream, --intentd-dir or --fe-dir');
     }
   } catch (error) {
-    console.error(`app-guide-sources: ${error.message}\nusage: check-app-guide-sources.mjs [--root <monorepo>] [--upstream] | --format-only <guide.md>`);
+    console.error(`app-guide-sources: ${error.message}\nusage: check-app-guide-sources.mjs [--root <monorepo>] [--upstream] [--intentd-dir <dir>] [--fe-dir <dir>] | --format-only <guide.md>`);
     return 2;
   }
   try {
     const formatOnly = values['format-only'] !== undefined;
     const result = formatOnly
       ? checkFormat(values['format-only'])
-      : check({ root: path.resolve(values.root ?? here), upstream: values.upstream });
+      : check({
+        root: path.resolve(values.root ?? here),
+        upstream: values.upstream,
+        intentdDir: values['intentd-dir'],
+        feDir: values['fe-dir'],
+      });
     for (const warning of result.warnings) console.log(`::warning::app-guide-sources: ${warning}`);
     if (result.errors.length > 0) {
       for (const error of result.errors) console.error(error);

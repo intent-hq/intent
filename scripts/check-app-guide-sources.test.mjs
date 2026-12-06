@@ -324,3 +324,17 @@ test('--format-only parses one file without git or pins', t => {
   const both = spawnSync(process.execPath, [script, '--format-only', file, '--upstream'], { encoding: 'utf8' });
   assert.equal(both.status, 2, both.stdout + both.stderr);
 });
+
+test('--intentd-dir and --fe-dir override default component locations in upstream mode', t => {
+  const fx = fixture(t, { guide: GOOD, ...GOOD_FILES });
+  const worktree = path.join(mkdtempSync(path.join(tmpdir(), 'app-guide-wt-')), 'intentd-wt');
+  t.after(() => rmSync(path.dirname(worktree), { recursive: true, force: true }));
+  fx.run(fx.intentd, 'worktree', 'add', '-q', '-b', 'guide-wt', worktree);
+  const ok = checkAt(fx.root, '--upstream', '--intentd-dir', worktree, '--fe-dir', fx.fe);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+
+  fx.commit(worktree, [[GUIDE, `${GOOD}<!-- Sources: packages/intentd/crates/x/missing.rs. -->\n`]]);
+  const bad = checkAt(fx.root, '--upstream', '--intentd-dir', worktree, '--fe-dir', fx.fe);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /packages\/intentd\/crates\/x\/missing\.rs is missing at intentd/);
+});

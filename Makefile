@@ -196,7 +196,7 @@ CDP_PORT ?= $(call dev_port_value,CDP_PORT)
 # An explicit INTENTD_SOCKET always takes precedence.
 BRIDGE_PLATFORM ?= $(shell uname -s)
 
-.PHONY: check-app-ui-targets check-provider-profile-bases check-app-guide-sources check-agent-feature-toggles check-keybindings-doc check-transfer-methods check-protocol-status-labels check-doc-links check-note-truncated-read-contract check-browser-routing-contract check-suggested-prompts-contract check-turn-start-contract check-fixture-copies check-agent-worker-contract test-transfer-selection-contract check-transfer-selection-contract check-backend-keychain-contract ports status consumer-checks docs-check check-protocol-catalog check-mcp-bindings mcp-bindings-doc check-makefile-targets check-protocol-field-parity check-rulesets event-catalog-check shipped-in pin-includes release-status runner-rollout rpc agent-eval agent-eval-metrics
+.PHONY: check-app-ui-targets check-provider-profile-bases check-app-guide-sources check-app-guide check-agent-feature-toggles check-keybindings-doc check-transfer-methods check-protocol-status-labels check-doc-links check-note-truncated-read-contract check-browser-routing-contract check-suggested-prompts-contract check-turn-start-contract check-fixture-copies check-agent-worker-contract test-transfer-selection-contract check-transfer-selection-contract check-backend-keychain-contract ports status consumer-checks docs-check check-protocol-catalog check-mcp-bindings mcp-bindings-doc check-makefile-targets check-protocol-field-parity check-rulesets event-catalog-check shipped-in pin-includes release-status runner-rollout rpc agent-eval agent-eval-metrics
 ports: ## Print this worktree's resolved development ports
 	@set -- .dev/sandbox/*.json; if [ -e "$$1" ]; then \
 		echo "[ports] Note: these ports are for the next start; read running ports from 'make sandbox-status' or .dev/sandbox/<mode>.json." >&2; \
@@ -236,6 +236,13 @@ check-app-ui-targets: ## Check Assistant navigation against the frontend registr
 CHECK_APP_GUIDE_SOURCES_UPSTREAM ?=
 check-app-guide-sources: ensure-intentd-submodule ensure-fe-submodule ## Check that the assistant app guide's Sources comments are well formed in the checked-out guide and cite files present at the pinned components (CHECK_APP_GUIDE_SOURCES_UPSTREAM=1 reads checkout HEADs and warns for cloudlands-fe)
 	@node scripts/check-app-guide-sources.mjs $(if $(filter 1,$(CHECK_APP_GUIDE_SOURCES_UPSTREAM)),--upstream)
+
+# Local gate counterpart to CI's guide consumer checks: when intentd's
+# assistant-app-guide.md differs from BASE (default origin/main), run
+# check-app-ui-targets and check-app-guide-sources so wording, route, version,
+# and citation mistakes fail in `make check` before CI (intentd#4128).
+check-app-guide: ensure-intentd-submodule ensure-fe-submodule ## Run guide checks (check-app-ui-targets + check-app-guide-sources) when intentd's assistant-app-guide.md differs from BASE (default origin/main)
+	@node scripts/check-app-guide.mjs --intentd-dir '$(subst ','\'',$(INTENTD_DIR))' --fe-dir '$(subst ','\'',$(FE_DIR))'$(if $(BASE), --base '$(subst ','\'',$(BASE))')
 
 check-doc-links: ## Check agent-facing Markdown links, paths, and heading anchors (CI: repo-hygiene without submodules, docs-check with the component pins)
 	@node --test scripts/check-doc-links.test.mjs
@@ -882,7 +889,7 @@ bash3: ## Build Bash 3.2 for the shell suites' 3.2 pass into BASH3_CACHE_DIR (de
 		env -u GITHUB_ENV bash scripts/install-ci-bash3.sh "$(BASH3_CACHE_DIR)"; \
 	fi
 
-RUST_CHECK_TARGETS := check-makefile-targets check-protocol-field-parity lint-shell-sleeps fmt shear clippy clippy-postgres lint-sources
+RUST_CHECK_TARGETS := check-makefile-targets check-protocol-field-parity check-app-guide lint-shell-sleeps fmt shear clippy clippy-postgres lint-sources
 
 # make check / gate / the test goals run other steps first (Makefile target and
 # field-parity checks, the fixture checks); order them after it as well. Only
@@ -944,7 +951,7 @@ endif
 check-deferred-reset:
 	@[ -z "$(CHECK_DEFERRED)" ] || rm -f "$(CHECK_DEFERRED)"
 
-check: $(RUST_CHECK_TARGETS) ## Makefile target check + protocol field parity + shell sleep lint + fmt + cargo-shear + clippy + Postgres store clippy + source lints (a parity failure is reported at the end)
+check: $(RUST_CHECK_TARGETS) ## Makefile target check + protocol field parity + assistant guide checks (when changed) + shell sleep lint + fmt + cargo-shear + clippy + Postgres store clippy + source lints (a parity failure is reported at the end)
 	@if [ -s "$(CHECK_DEFERRED)" ]; then \
 		failed=$$(tr '\n' ' ' < "$(CHECK_DEFERRED)"); rm -f "$(CHECK_DEFERRED)"; \
 		echo "make check: FAILED: $${failed}(output above); every other check step passed" >&2; \
