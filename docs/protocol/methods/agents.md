@@ -1763,8 +1763,9 @@ after it. The daemon checks about every 30 seconds, starting shortly after start
 already in its window when the daemon starts is considered; the once-per-period rule is
 read from the transcript and survives a restart.
 
-**`agent.handOff`.** Callers: users with lifecycle rights on the source (the same rule as
-`agent.retire`); every agent-origin call is refused with `-32003`, `data.code:
+**`agent.handOff`.** Callers: users who may both create an agent in the workspace (a
+workspace Manager or the owner) and retire the source; a Collaborator who may only retire
+gets `-32003`. Every agent-origin call is refused with `-32003`, `data.code:
 "forbidden-to-agent"`, so an agent cannot hand itself off. The source must be a
 top-level, non-retired agent (`-32602` otherwise). `provider`, `model`,
 `reasoningEffort` and `placement` default to the source agent's. `idempotencyKey?` makes
