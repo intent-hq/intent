@@ -51,6 +51,7 @@ Clients read `supportsProfiles` per catalog row and never hard-code the list.
 | `auggie` | `AUGMENT_SESSION_AUTH` | none | none (the session JSON beats a stored login) |
 | `cursor` | `CURSOR_API_KEY`, `CURSOR_AUTH_TOKEN` | none | [Cursor API key](#cursor-api-key) |
 | `dsh` | `DEEPSEEK_API_KEY` | `DSH_HOME` | [DeepSeek Harness API key](#dsh-api-key) |
+| `antigravity` | `GEMINI_API_KEY` | none | [Antigravity API key](#antigravity-api-key) |
 
 `droid` keeps its existing gate: its catalog row reports `supportsProfiles: true` (a
 capability, like the rest of the row) but stays `visible: false`, so clients offer no
@@ -59,7 +60,8 @@ Droid profiles, unless the daemon enables Factory Droid.
 The credential list of each row is also what a single-credential profile unsets so
 that a value inherited from the daemon or the login shell cannot override it. The
 launch-only steps apply to named profiles only (`<base>@<id>`); a Default
-configuration's overrides run as saved. "Does not set `X`" below means the profile has
+configuration's overrides run as saved (except [Antigravity API key](#antigravity-api-key),
+because `agy acp` ignores a bare `GEMINI_API_KEY` without `modelProvider: "gemini"`). "Does not set `X`" below means the profile has
 no `set` or `unset` entry for `X` (compared ignoring ASCII case).
 
 <a id="account-folders"></a>The **account folders** are the variables in the Account
@@ -543,12 +545,26 @@ never saved, so it is not the saved `DSH_HOME` account folder of the rules above
 (saved key, settings, sessions) is not used by that profile. Clients save this kind with
 `DEEPSEEK_API_KEY` set and nothing unset.
 
+<a id="antigravity-api-key"></a>**Antigravity API key.** *(Additive.)* `agy acp` ignores a
+bare `GEMINI_API_KEY` in its environment unless `settings.json` sets `"modelProvider": "gemini"`,
+and has no environment variable for its Gemini directory (`--gemini-dir` is a CLI flag only).
+An Antigravity configuration (named profile `antigravity@<id>` or Default `antigravity`)
+that sets a non-empty `GEMINI_API_KEY` therefore runs `agy acp` with
+`--gemini-dir ~/.intent/antigravity-api-key/<id-or-default>-<key digest>` on the host that
+runs the provider, seeded with `antigravity-cli/settings.json` (`{"modelProvider":"gemini"}`).
+Like the Grok home it is launch-only, never saved, not an account folder, kept across launches,
+and new for a new key. The user's own `~/.gemini/antigravity-cli` (Google sign-in, settings,
+sessions) is not touched or used. Clients save this kind with `GEMINI_API_KEY` set, optional
+`GOOGLE_GEMINI_BASE_URL` set, and nothing unset.
+
 <a id="key-profile-auth-status"></a>**Auth status of the new bases' profiles.**
 `host.providerAuthStatus` probes a profile with the overlay its launches use (launch-only
 steps included), on the base's own probe: `grok models` (a Grok key profile reports
 `authenticated: true` once the key is present: Grok does not check it there),
 `cursor-agent models` (Cursor checks the key), the Droid ACP probe, `auggie token
-print` (true once the session JSON is present), and for `dsh` a presence check of the
+print` (true once the session JSON is present), `agy acp` in an ephemeral `--gemini-dir`
+(seeded with `{"modelProvider":"gemini"}` when `GEMINI_API_KEY` is set; `agy acp` checks only
+that the key is non-empty on `session/new`), and for `dsh` a presence check of the
 key in the overlay or the profile's DSH home (no process starts). Only a test prompt proves that a key
 works; clients run one after saving where the base supports it (`supportsTestPrompt`).
 
