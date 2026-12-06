@@ -66,6 +66,7 @@ interface StorageReclaimableItem {
   idleDays: number;
   workspaceId: string | null;
   workspaceTitle: string | null;
+  repository: string | null;              // targeted git repository (e.g. "owner/repo" or local repo name), when applicable
   artifactType: string | null;
   autoEligible: boolean;
   reason: string;
