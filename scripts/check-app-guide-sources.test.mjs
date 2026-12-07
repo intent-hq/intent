@@ -324,3 +324,62 @@ test('--format-only parses one file without git or pins', t => {
   const both = spawnSync(process.execPath, [script, '--format-only', file, '--upstream'], { encoding: 'utf8' });
   assert.equal(both.status, 2, both.stdout + both.stderr);
 });
+
+test('--intentd-dir and --fe-dir override default component locations in upstream mode', t => {
+  const fx = fixture(t, { guide: GOOD, ...GOOD_FILES });
+  const worktree = path.join(mkdtempSync(path.join(tmpdir(), 'app-guide-wt-')), 'intentd-wt');
+  t.after(() => rmSync(path.dirname(worktree), { recursive: true, force: true }));
+  fx.run(fx.intentd, 'worktree', 'add', '-q', '-b', 'guide-wt', worktree);
+  const ok = checkAt(fx.root, '--upstream', '--intentd-dir', worktree, '--fe-dir', fx.fe);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+
+  fx.commit(worktree, [[GUIDE, `${GOOD}<!-- Sources: packages/intentd/crates/x/missing.rs. -->\n`]]);
+  const bad = checkAt(fx.root, '--upstream', '--intentd-dir', worktree, '--fe-dir', fx.fe);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /packages\/intentd\/crates\/x\/missing\.rs is missing at intentd/);
+});
+
+test('--local validates working-copy guide citations, format, and versions against working trees', t => {
+  const fx = fixture(t, { guide: GOOD, ...GOOD_FILES });
+
+  // Uncommitted addition of a nonexistent intentd citation fails.
+  fx.write(fx.intentd, GUIDE, `${GOOD}<!-- Sources: packages/intentd/crates/x/uncommitted-missing.rs. -->\n`);
+  const missingUncommitted = checkAt(fx.root, '--local');
+  assert.equal(missingUncommitted.status, 1, missingUncommitted.stdout + missingUncommitted.stderr);
+  assert.match(missingUncommitted.stderr, /packages\/intentd\/crates\/x\/uncommitted-missing\.rs is missing in intentd working tree/);
+
+  // Creating that file in the working tree (untracked) satisfies the citation.
+  fx.write(fx.intentd, 'crates/x/uncommitted-missing.rs', 'pub fn added() {}\n');
+  const addedFile = checkAt(fx.root, '--local');
+  assert.equal(addedFile.status, 0, addedFile.stdout + addedFile.stderr);
+
+  // Deleting a tracked cited file in the working tree fails.
+  rmSync(path.join(fx.intentd, 'crates/x/a.rs'));
+  const deletedFile = checkAt(fx.root, '--local');
+  assert.equal(deletedFile.status, 1, deletedFile.stdout + deletedFile.stderr);
+  assert.match(deletedFile.stderr, /packages\/intentd\/crates\/x\/a\.rs \(from packages\/intentd\/crates\/x\/\{a,b\}\.rs\) is missing in intentd working tree/);
+  fx.run(fx.intentd, 'checkout', '--', 'crates/x/a.rs');
+
+  // Committing a broken citation and fixing it in the working copy passes.
+  fx.commit(fx.intentd, [[GUIDE, `${GOOD}<!-- Sources: packages/intentd/crates/x/committed-broken.rs. -->\n`]]);
+  assert.equal(checkAt(fx.root, '--local').status, 1);
+  fx.write(fx.intentd, GUIDE, GOOD);
+  const corrected = checkAt(fx.root, '--local');
+  assert.equal(corrected.status, 0, corrected.stdout + corrected.stderr);
+
+  // Missing cloudlands-fe citation warns rather than failing.
+  fx.write(fx.intentd, GUIDE, `${GOOD}<!-- Sources: packages/cloudlands-fe/src/not-yet.ts. -->\n`);
+  const feWarn = checkAt(fx.root, '--local');
+  assert.equal(feWarn.status, 0, feWarn.stdout + feWarn.stderr);
+  assert.match(feWarn.stdout, /::warning::app-guide-sources: .*packages\/cloudlands-fe\/src\/not-yet\.ts is missing/);
+
+  // Exact app versions fail in --local mode.
+  fx.write(fx.intentd, GUIDE, `${GOOD}Desktop v2.359.0 adds this.\n`);
+  const versioned = checkAt(fx.root, '--local');
+  assert.equal(versioned.status, 1, versioned.stdout + versioned.stderr);
+  assert.match(versioned.stderr, /exact app version 'v2\.359\.0'/);
+
+  // --local cannot be combined with --upstream or --format-only.
+  assert.equal(checkAt(fx.root, '--local', '--upstream').status, 2);
+  assert.equal(spawnSync(process.execPath, [script, '--local', '--format-only', path.join(fx.intentd, GUIDE)], { encoding: 'utf8' }).status, 2);
+});

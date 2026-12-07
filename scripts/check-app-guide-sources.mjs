@@ -208,8 +208,7 @@ function git(args, cwd) {
 
 // The commit each component is checked at: its recorded gitlink, or (upstream)
 // the checkout's own HEAD.
-export function resolveRevision(root, dir, { upstream }) {
-  const checkout = path.join(root, dir);
+export function resolveRevision(root, dir, { upstream, checkout = path.join(root, dir) }) {
   let toplevel;
   try {
     toplevel = git(['rev-parse', '--show-toplevel'], checkout).trim();
@@ -244,26 +243,49 @@ export function listTree(checkout, rev) {
   return entries;
 }
 
-export function check({ root, upstream = false }) {
+// Tracked and non-ignored untracked files present in the working tree (minus
+// unstaged deletions), as repository-relative paths.
+export function listWorkingTree(checkout) {
+  const deleted = new Set(git(['ls-files', '-z', '--deleted'], checkout).split('\0').filter(Boolean));
+  const entries = new Set();
+  for (const file of git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], checkout).split('\0')) {
+    if (!file || deleted.has(file)) continue;
+    entries.add(file);
+    for (let i = file.indexOf('/'); i !== -1; i = file.indexOf('/', i + 1)) entries.add(file.slice(0, i));
+  }
+  return entries;
+}
+
+export function check({ root, upstream = false, local = false, intentdDir, feDir }) {
+  const checkouts = {
+    'packages/intentd': intentdDir ? path.resolve(root, intentdDir) : path.join(root, 'packages/intentd'),
+    'packages/cloudlands-fe': feDir ? path.resolve(root, feDir) : path.join(root, 'packages/cloudlands-fe'),
+  };
   const revisions = {};
   const trees = {};
   for (const [dir, name] of Object.entries(COMPONENTS)) {
-    revisions[name] = resolveRevision(root, dir, { upstream });
-    trees[name] = listTree(path.join(root, dir), revisions[name]);
+    const checkout = checkouts[dir];
+    revisions[name] = resolveRevision(root, dir, { upstream: upstream || local, checkout });
+    trees[name] = local ? listWorkingTree(checkout) : listTree(checkout, revisions[name]);
   }
   const guideDir = Object.keys(COMPONENTS).find(dir => COMPONENTS[dir] === GUIDE_COMPONENT);
-  if (!trees[GUIDE_COMPONENT].has(GUIDE_PATH)) {
-    throw new CheckError(`${guideDir}/${GUIDE_PATH} is missing at ${GUIDE_COMPONENT} ${revisions[GUIDE_COMPONENT].slice(0, 7)}`);
-  }
-  const text = git(['cat-file', 'blob', `${revisions[GUIDE_COMPONENT]}:${GUIDE_PATH}`], path.join(root, guideDir));
-  const { comments, citations, problems } = parseGuide(text);
   const guide = `${guideDir}/${GUIDE_PATH}`;
+  let text;
+  if (local) {
+    text = readGuide(path.join(checkouts[guideDir], GUIDE_PATH));
+  } else {
+    if (!trees[GUIDE_COMPONENT].has(GUIDE_PATH)) {
+      throw new CheckError(`${guide} is missing at ${GUIDE_COMPONENT} ${revisions[GUIDE_COMPONENT].slice(0, 7)}`);
+    }
+    text = git(['cat-file', 'blob', `${revisions[GUIDE_COMPONENT]}:${GUIDE_PATH}`], checkouts[guideDir]);
+  }
+  const { comments, citations, problems } = parseGuide(text);
   const errors = [];
   const warnings = [];
   let formatErrors = 0;
   const report = (found, suffix = '') => {
     for (const { line, message, version } of found) {
-      if (upstream && version) {
+      if (upstream && !local && version) {
         warnings.push(`${guide}:${line}: ${message}${suffix}; intentd PRs that edit the guide and the auto/submodule-bump PR fail on it`);
       } else {
         formatErrors += 1;
@@ -272,8 +294,10 @@ export function check({ root, upstream = false }) {
     }
   };
   report(problems);
-  const checkedOut = readGuide(path.join(root, guide), { optional: true });
-  if (checkedOut !== null && checkedOut !== text) report(parseGuide(checkedOut).problems, ' (checked-out file)');
+  if (!local) {
+    const checkedOut = readGuide(path.join(checkouts[guideDir], GUIDE_PATH), { optional: true });
+    if (checkedOut !== null && checkedOut !== text) report(parseGuide(checkedOut).problems, ' (checked-out file)');
+  }
   const checked = new Set();
   let skipped = 0;
   for (const cite of citations) {
@@ -283,15 +307,17 @@ export function check({ root, upstream = false }) {
     }
     checked.add(cite.file);
     if (trees[cite.component].has(cite.path)) continue;
-    const at = `${cite.component} ${revisions[cite.component].slice(0, 7)}`;
+    const at = local ? `in ${cite.component} working tree` : `at ${cite.component} ${revisions[cite.component].slice(0, 7)}`;
     const shown = cite.citation === cite.file ? cite.file : `${cite.file} (from ${cite.citation})`;
-    if (upstream && cite.component !== GUIDE_COMPONENT) {
-      warnings.push(`${guide}:${cite.line}: ${shown} is missing at ${at}; the auto/submodule-bump PR fails until the guide cites a file the pinned ${cite.component} has; if the frontend PR has not merged (cross-component feature), say what apps without these controls do (AGENTS.md, Assistant app guide)`);
+    if ((upstream || local) && cite.component !== GUIDE_COMPONENT) {
+      warnings.push(`${guide}:${cite.line}: ${shown} is missing ${at}; the auto/submodule-bump PR fails until the guide cites a file the pinned ${cite.component} has; if the frontend PR has not merged (cross-component feature), say what apps without these controls do (AGENTS.md, Assistant app guide)`);
     } else {
-      errors.push(`${guide}:${cite.line}: error: ${shown} is missing at ${at}`);
+      errors.push(`${guide}:${cite.line}: error: ${shown} is missing ${at}`);
     }
   }
-  const pins = Object.entries(revisions).map(([name, rev]) => `${name} ${rev.slice(0, 7)}`).join(' and ');
+  const pins = Object.entries(revisions)
+    .map(([name, rev]) => (local ? `${name} ${rev.slice(0, 7)} (working tree)` : `${name} ${rev.slice(0, 7)}`))
+    .join(' and ');
   const scope = `${citations.length - skipped} citations (${checked.size} files) in ${comments} Sources comments at ${pins}; ${skipped} packages/ios citations skipped`;
   return { errors, warnings, scope, formatErrors };
 }
@@ -324,20 +350,39 @@ function main() {
   let values;
   try {
     ({ values } = parseArgs({
-      options: { root: { type: 'string' }, upstream: { type: 'boolean', default: false }, 'format-only': { type: 'string' } },
+      options: {
+        root: { type: 'string' },
+        upstream: { type: 'boolean', default: false },
+        local: { type: 'boolean', default: false },
+        'intentd-dir': { type: 'string' },
+        'fe-dir': { type: 'string' },
+        'format-only': { type: 'string' },
+      },
     }));
-    if (values['format-only'] !== undefined && (values.upstream || values.root !== undefined)) {
-      throw new Error('--format-only takes no --root or --upstream');
+    if (values.local && values.upstream) {
+      throw new Error('--local and --upstream are mutually exclusive');
+    }
+    if (
+      values['format-only'] !== undefined
+      && (values.upstream || values.local || values.root !== undefined || values['intentd-dir'] !== undefined || values['fe-dir'] !== undefined)
+    ) {
+      throw new Error('--format-only takes no --root, --upstream, --local, --intentd-dir or --fe-dir');
     }
   } catch (error) {
-    console.error(`app-guide-sources: ${error.message}\nusage: check-app-guide-sources.mjs [--root <monorepo>] [--upstream] | --format-only <guide.md>`);
+    console.error(`app-guide-sources: ${error.message}\nusage: check-app-guide-sources.mjs [--root <monorepo>] [--upstream | --local] [--intentd-dir <dir>] [--fe-dir <dir>] | --format-only <guide.md>`);
     return 2;
   }
   try {
     const formatOnly = values['format-only'] !== undefined;
     const result = formatOnly
       ? checkFormat(values['format-only'])
-      : check({ root: path.resolve(values.root ?? here), upstream: values.upstream });
+      : check({
+        root: path.resolve(values.root ?? here),
+        upstream: values.upstream,
+        local: values.local,
+        intentdDir: values['intentd-dir'],
+        feDir: values['fe-dir'],
+      });
     for (const warning of result.warnings) console.log(`::warning::app-guide-sources: ${warning}`);
     if (result.errors.length > 0) {
       for (const error of result.errors) console.error(error);

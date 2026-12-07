@@ -315,6 +315,7 @@ jobs:
       - run: node --test scripts/check-keybindings-doc.test.mjs
       - run: node --test scripts/check-transfer-methods.test.mjs
       - run: node --test scripts/check-app-guide-sources.test.mjs
+      - run: node --test scripts/check-app-guide.test.mjs
       - run: node --test scripts/consumer-checks-ci.test.mjs
       # Includes the doc link check against the pinned components (a
       # docs-check prerequisite), so `make docs-check` matches this job.
