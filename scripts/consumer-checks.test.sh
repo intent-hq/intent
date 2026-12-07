@@ -104,6 +104,10 @@ grep -q -- '--no-print-directory RUSTUP_CARGO= check-app-guide-sources$' "$stub_
   fail "monorepo context did not run check-app-guide-sources at the pinned gitlinks: $(cat "$stub_log")"
 grep -q 'CHECK_APP_GUIDE_SOURCES_UPSTREAM' "$stub_log" &&
   fail "monorepo context ran check-app-guide-sources in upstream mode: $(cat "$stub_log")"
+grep -q -- '--no-print-directory RUSTUP_CARGO= check-protocol-field-parity$' "$stub_log" ||
+  fail "monorepo context did not run check-protocol-field-parity in strict mode: $(cat "$stub_log")"
+grep -q 'CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM' "$stub_log" &&
+  fail "monorepo context ran check-protocol-field-parity in upstream mode: $(cat "$stub_log")"
 [ "$(grep -c '^  [a-z-]*  *pass  ' <<<"$check_output")" -eq "$check_count" ] ||
   fail "summary table did not list $check_count passing rows: $check_output"
 grep -q '::warning::' <<<"$check_output" && fail "all-green run printed a warning: $check_output"
@@ -229,6 +233,12 @@ grep -q -- '--no-print-directory RUSTUP_CARGO= CHECK_APP_GUIDE_SOURCES_UPSTREAM=
   fail "upstream context did not run check-app-guide-sources in upstream mode: $(cat "$stub_log")"
 [ "$(grep -c 'CHECK_APP_GUIDE_SOURCES_UPSTREAM' "$stub_log")" -eq 1 ] ||
   fail "the app guide upstream override leaked into another make invocation: $(cat "$stub_log")"
+# check-protocol-field-parity warns on docs-only row-field mismatches upstream
+# so component-first field removals are not blocked.
+grep -q -- '--no-print-directory RUSTUP_CARGO= CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM=1 check-protocol-field-parity$' "$stub_log" ||
+  fail "upstream context did not run check-protocol-field-parity in upstream mode: $(cat "$stub_log")"
+[ "$(grep -c 'CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM' "$stub_log")" -eq 1 ] ||
+  fail "the field parity upstream override leaked into another make invocation: $(cat "$stub_log")"
 
 if run_check STUB_FAIL=docs-check CONSUMER_CHECKS_CONTEXT=upstream; then
   fail "upstream context masked a non-advisory failure"

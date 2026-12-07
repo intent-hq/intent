@@ -13,8 +13,15 @@
 // A daemon-first field the FE has not adopted yet is not an ignore entry: it
 // is a row of the "Staged row fields (app adoption pending)" table in
 // docs/protocol/versioning.md, which lands with the field's docs before the
-// intentd PR (docs lead the pin). A staged field missing from the TS type is a
-// warning; a row the FE has adopted, or whose field is not emitted, warns too.
+// intentd PR (docs lead the pin). A documented AgentLite / Workspace row field
+// in docs/protocol/ that the FE type lacks fails monorepo docs-check until it
+// is staged there (or ignored); `--upstream` (passed by consumer-checks.sh in
+// upstream context) downgrades docs-only mismatches to warnings so component-
+// first removals are not blocked. A staged field missing from the TS type is a
+// warning; once the FE type declares it, the row is reported as stale (even
+// before intentd emits it), and `--prune-staged` (invoked by
+// scripts/auto-bump-submodules.sh when cloudlands-fe moves) drops stale rows
+// from the table automatically.
 // A malformed table fails closed (intent-hq/intent#7233 needed checker edits).
 // Attributes the scanner cannot interpret but that may change the wire shape
 // (`cfg_attr`, `cfg`, unknown serde arguments) fail closed. A pair whose
@@ -70,12 +77,17 @@ export const PAIRS = [
   },
 ];
 
+export const PROTOCOL_DIR = 'docs/protocol';
 export const STAGED_DOC = 'docs/protocol/versioning.md';
 export const STAGED_HEADING = 'Staged row fields (app adoption pending)';
+const AGENTS_METHOD_DOC = 'docs/protocol/methods/agents.md';
+const WORKSPACE_METHOD_DOC = 'docs/protocol/methods/workspace.md';
+const FE_SUBMODULE = 'packages/cloudlands-fe';
 const STAGED_COLUMNS = ['Row', 'Field', 'Contract', 'App adoption'];
 // One wire name per cell, wrapped in a balanced pair of backticks or none.
 const STAGED_NAME_RE = /^(`?)([^`\s|]+)\1$/;
 const MD_LINK_RE = /\[[^\]]+\]\([^)\s]+\)/;
+const REMOVAL_VERB_RE = /\b(?:removed|retires?|retired|drops?|dropped)\b/i;
 
 /**
  * Parse the staged daemon-first field table under the `<STAGED_HEADING>`
@@ -159,6 +171,314 @@ export function parseStagedFields(markdown, file = STAGED_DOC, pairs = PAIRS) {
     staged.get(row).set(field, { file, line, adoption });
   }
   return { staged, errors };
+}
+
+/**
+ * Deduplicated `packages/cloudlands-fe`-relative TypeScript source paths read
+ * by `pairs` (both primary files and `inherits` entries), in manifest order.
+ */
+export function listTsFiles(pairs = PAIRS) {
+  const files = [];
+  const seen = new Set();
+  const add = (file) => {
+    if (!file.startsWith(`${FE_SUBMODULE}/`)) return;
+    const rel = file.slice(FE_SUBMODULE.length + 1);
+    if (!seen.has(rel)) {
+      seen.add(rel);
+      files.push(rel);
+    }
+  };
+  for (const pair of pairs) {
+    add(pair.ts.file);
+    for (const base of pair.ts.inherits ?? []) add(base.file);
+  }
+  return files;
+}
+
+/**
+ * Remove the 1-based line numbers in `lineNumbers` from `markdown`, preserving
+ * every other line, line ending, and trailing newline byte-for-byte.
+ */
+export function removeStagedRows(markdown, lineNumbers) {
+  if (lineNumbers.size === 0) return markdown;
+  const lines = markdown.split('\n');
+  const kept = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!lineNumbers.has(i + 1)) kept.push(lines[i]);
+  }
+  return kept.join('\n');
+}
+
+function findStagedTableBounds(markdown) {
+  const { lines, headings, tables } = scanMarkdown(markdown);
+  const at = headings.findIndex((h) => h.text === STAGED_HEADING);
+  if (at === -1) return null;
+  const start = headings[at].line;
+  const end = headings[at + 1]?.line ?? lines.length + 1;
+  const table = tables.find((t) => t.headerLine > start && t.headerLine < end);
+  if (!table) return null;
+  const lastRowLine = table.rows.length > 0 ? table.rows.at(-1).line : table.delimiterLine;
+  return { start: table.headerLine, end: lastRowLine };
+}
+
+function stripMarkdownLinkTargets(line) {
+  return line.replace(/\]\([^)\s]+\)/g, ']()');
+}
+
+// Breaking-version paragraphs in docs/protocol/versioning.md may cite a retired
+// `Struct.field` ("`Workspace.cowSupported` ... are removed."); map each line
+// index of such a paragraph to its joined text and character range so sentence-
+// level removal checks work across wrapped lines.
+function breakingVersionParagraphs(lines, kinds) {
+  const byLine = new Map();
+  let i = 0;
+  while (i < lines.length) {
+    if (kinds[i] !== 'paragraph') {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < lines.length && kinds[i] === 'paragraph') i += 1;
+    if (!/^\*\*Version\s+\d+\.\d+\b[^*]*\(breaking\)[^*]*\*\*/i.test(lines[start])) continue;
+    let joined = '';
+    const offsets = new Map();
+    for (let j = start; j < i; j += 1) {
+      if (j > start) joined += ' ';
+      offsets.set(j, joined.length);
+      joined += stripMarkdownLinkTargets(lines[j]);
+    }
+    for (let j = start; j < i; j += 1) byLine.set(j, { text: joined, offset: offsets.get(j) });
+  }
+  return byLine;
+}
+
+function sentenceAt(text, index) {
+  let start = 0;
+  for (let k = index - 1; k >= 1; k -= 1) {
+    if (/[.!?]/.test(text[k - 1]) && /\s/.test(text[k])) {
+      start = k + 1;
+      break;
+    }
+  }
+  let end = text.length;
+  for (let k = index; k < text.length; k += 1) {
+    if (/[.!?]/.test(text[k]) && (k + 1 === text.length || /\s/.test(text[k + 1]))) {
+      end = k + 1;
+      break;
+    }
+  }
+  return text.slice(start, end);
+}
+
+// Extract request parameter names and response envelope keys from the
+// `agent.list` method table row in docs/protocol/methods/agents.md so bullets
+// documenting them under `**\`agent.list\` details.**` are never read as
+// `AgentLite` row fields.
+function extractAgentListEnvelopeNames(tables) {
+  const excluded = new Set();
+  const row = tables.flatMap((t) => t.rows).find((r) => r.cells[0]?.replace(/^`|`$/g, '') === 'agent.list');
+  if (!row) return excluded;
+  const paramsCell = (row.cells[1] ?? '').replace(/\*[^*]*\*/g, ' ').replace(/\([^)]*\)/g, ' ');
+  for (const part of paramsCell.split(',')) {
+    const m = part.trim().match(/^`?([A-Za-z_][A-Za-z0-9_]*)\??`?/);
+    if (m) excluded.add(m[1]);
+  }
+  const resultCell = row.cells[2] ?? '';
+  const obj = resultCell.match(/\{([^}]+)\}/);
+  if (obj) {
+    for (const part of obj[1].split(',')) {
+      const m = part.trim().match(/^`?([A-Za-z_][A-Za-z0-9_]*)\??`?/);
+      if (m) excluded.add(m[1]);
+    }
+  }
+  return excluded;
+}
+
+function extractAgentListDocFields(markdown, file) {
+  const { lines, kinds, tables } = scanMarkdown(markdown);
+  const excluded = extractAgentListEnvelopeNames(tables);
+  const out = [];
+  let inDetails = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (kinds[i] === 'fence' || kinds[i] === 'code') continue;
+    const line = lines[i];
+    if (!inDetails) {
+      if (/^\*\*`agent\.list` details\.\*\*$/.test(line.trim())) inDetails = true;
+      continue;
+    }
+    if (kinds[i] === 'heading' || /^\*\*`[a-z]+\.[A-Za-z0-9_.]+` details\.\*\*/.test(line.trim())) break;
+    if (kinds[i] !== 'list' || !line.startsWith('- ')) continue;
+    const names = [];
+    const boldFields = line.match(/^- \*\*((?:`[A-Za-z_][A-Za-z0-9_]*\??`(?:\s*\/\s*)?)+)(?:\s*\((?:[^()]|\([^()]*\))*\))?:\*\*/);
+    if (boldFields) {
+      for (const m of boldFields[1].matchAll(/`([A-Za-z_][A-Za-z0-9_]*)\??`/g)) names.push(m[1]);
+    } else {
+      const titledDecl = line.match(/^- \*\*[^*]+:\*\*\s+`([A-Za-z_][A-Za-z0-9_]*)\??\s*:/);
+      if (titledDecl) {
+        names.push(titledDecl[1]);
+      } else {
+        const bareField = line.match(/^- `([A-Za-z_][A-Za-z0-9_]*)\??`(?:\s*<a\b[^>]*><\/a>)?\s*(?:—|--|\((?:[^()]|\([^()]*\))*\)\s*:|:)/);
+        if (bareField) names.push(bareField[1]);
+      }
+    }
+    for (const field of names) {
+      if (!excluded.has(field)) out.push({ struct: 'AgentLite', field, file, line: i + 1 });
+    }
+  }
+  return out;
+}
+
+function extractWorkspaceDocFields(markdown, file) {
+  const { lines, kinds } = scanMarkdown(markdown);
+  const out = [];
+  let inStatus = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (kinds[i] === 'fence' || kinds[i] === 'code') continue;
+    const line = lines[i];
+    if (!inStatus) {
+      if (/^\*\*Workspace status fields\b/.test(line.trim())) inStatus = true;
+      continue;
+    }
+    if (kinds[i] === 'heading' || /^\*\*/.test(line)) {
+      inStatus = false;
+      continue;
+    }
+    if (kinds[i] !== 'list' || !line.startsWith('- ')) continue;
+    const m = line.match(/^- `([A-Za-z_][A-Za-z0-9_]*)\??`/);
+    if (m) out.push({ struct: 'Workspace', field: m[1], file, line: i + 1 });
+  }
+
+  // `Optional \`Workspace\` fields (\`a\`, \`b\`, ...)` inline list (may wrap lines).
+  let p = 0;
+  while (p < lines.length) {
+    if (kinds[p] !== 'paragraph') {
+      p += 1;
+      continue;
+    }
+    const start = p;
+    while (p < lines.length && kinds[p] === 'paragraph') p += 1;
+    let joined = '';
+    const lineStarts = [];
+    for (let j = start; j < p; j += 1) {
+      if (j > start) joined += ' ';
+      lineStarts.push({ line: j + 1, offset: joined.length });
+      joined += lines[j];
+    }
+    const header = joined.match(/Optional\s+`Workspace`\s+fields\s*\(/);
+    if (!header) continue;
+    const lineOf = (pos) => {
+      let ln = start + 1;
+      for (const entry of lineStarts) {
+        if (entry.offset <= pos) ln = entry.line;
+        else break;
+      }
+      return ln;
+    };
+    let depth = 1;
+    let pos = header.index + header[0].length;
+    while (pos < joined.length && depth > 0) {
+      const ch = joined[pos];
+      if (ch === '(') {
+        depth += 1;
+        pos += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+        pos += 1;
+      } else if (ch === '`' && depth === 1) {
+        const close = joined.indexOf('`', pos + 1);
+        if (close === -1) break;
+        const inner = joined.slice(pos + 1, close);
+        const id = inner.match(/^([A-Za-z_][A-Za-z0-9_]*)\??$/);
+        if (id) out.push({ struct: 'Workspace', field: id[1], file, line: lineOf(pos) });
+        pos = close + 1;
+      } else {
+        pos += 1;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Scan protocol docs (`[{ file, markdown }]`) for documented row fields on any
+ * struct in `pairs`:
+ *   1. Dotted `<Struct>.<field>` references across `docs/protocol/**\/*.md`
+ *      (outside code blocks, link URLs, the staged table itself, and
+ *      breaking-version removal sentences in `docs/protocol/versioning.md`).
+ *   2. Top-level row-field bullets under `**\`agent.list\` details.**` in
+ *      `docs/protocol/methods/agents.md`.
+ *   3. Top-level bullets under `**Workspace status fields**` and the
+ *      `Optional \`Workspace\` fields (...)` list in
+ *      `docs/protocol/methods/workspace.md`.
+ * Returns one `{ struct, field, file, line }` per distinct `Struct.field`
+ * (first occurrence in sorted file/line order).
+ */
+export function extractDocumentedRowFields(docs, pairs = PAIRS) {
+  const structNames = [...new Set(pairs.map((p) => p.rust.struct))];
+  if (structNames.length === 0) return [];
+  const structSet = new Set(structNames);
+  const dottedRe = new RegExp(`(?<![A-Za-z0-9_.])(${structNames.map(escapeRe).join('|')})\\.([A-Za-z_][A-Za-z0-9_]*)`, 'g');
+  const raw = [];
+  for (const { file, markdown } of docs) {
+    const { lines, kinds } = scanMarkdown(markdown);
+    const stagedBounds = file === STAGED_DOC ? findStagedTableBounds(markdown) : null;
+    const breaking = file === STAGED_DOC ? breakingVersionParagraphs(lines, kinds) : new Map();
+    // A field retired by a breaking-version removal sentence in versioning.md is
+    // also excluded from earlier historical changelog entries in versioning.md.
+    const retiredInVersioning = new Set();
+    if (file === STAGED_DOC) {
+      for (const [i, brk] of breaking) {
+        const cleaned = stripMarkdownLinkTargets(lines[i]);
+        for (const m of cleaned.matchAll(dottedRe)) {
+          if (REMOVAL_VERB_RE.test(sentenceAt(brk.text, brk.offset + m.index))) {
+            retiredInVersioning.add(`${m[1]}.${m[2]}`);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < lines.length; i += 1) {
+      if (kinds[i] === 'fence' || kinds[i] === 'code') continue;
+      const lineNo = i + 1;
+      if (stagedBounds && lineNo >= stagedBounds.start && lineNo <= stagedBounds.end) continue;
+      const cleaned = stripMarkdownLinkTargets(lines[i]);
+      for (const m of cleaned.matchAll(dottedRe)) {
+        if (retiredInVersioning.has(`${m[1]}.${m[2]}`)) continue;
+        raw.push({ struct: m[1], field: m[2], file, line: lineNo });
+      }
+    }
+    if (file === AGENTS_METHOD_DOC && structSet.has('AgentLite')) raw.push(...extractAgentListDocFields(markdown, file));
+    if (file === WORKSPACE_METHOD_DOC && structSet.has('Workspace')) raw.push(...extractWorkspaceDocFields(markdown, file));
+  }
+  raw.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  const seen = new Set();
+  const deduped = [];
+  for (const item of raw) {
+    const key = `${item.struct}.${item.field}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  return deduped;
+}
+
+async function readProtocolDocs(root) {
+  const dir = path.resolve(root, PROTOCOL_DIR);
+  if (!(await exists(dir))) return [];
+  const files = [];
+  async function walk(cur) {
+    const entries = await fs.readdir(cur, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile() && entry.name.endsWith('.md')) files.push(full);
+    }
+  }
+  await walk(dir);
+  files.sort();
+  return Promise.all(files.map(async (full) => ({
+    file: path.relative(root, full).split(path.sep).join('/'),
+    markdown: await fs.readFile(full, 'utf8'),
+  })));
 }
 
 // A diagnostic is `{ file, line, message, severity? }`; `severity` is
@@ -734,10 +1054,16 @@ export function comparePair(pair, rustSource, tsSource, staged = new Map(), inhe
     });
   }
   for (const [wire, entry] of staged) {
-    if (!emitted.has(wire)) {
+    if (tsKeys.has(wire)) {
+      errors.push({
+        file: entry.file,
+        line: entry.line,
+        severity: 'warning',
+        staleStaged: { struct: pair.rust.struct, wire },
+        message: `${label}: stale staged field ${wire} — ${pair.ts.type} now declares it (${tsFile}:${tsKeys.get(wire)}); remove the row from the "${STAGED_HEADING}" table`,
+      });
+    } else if (!emitted.has(wire)) {
       errors.push({ file: entry.file, line: entry.line, severity: 'warning', message: `${label}: staged field ${wire} is not emitted by ${pair.rust.struct}; expected while its intentd change has not reached this checkout (docs lead the pin), otherwise remove the row (or fix a misspelled Field)` });
-    } else if (tsKeys.has(wire)) {
-      errors.push({ file: entry.file, line: entry.line, severity: 'warning', message: `${label}: stale staged field ${wire} — ${pair.ts.type} now declares it (${tsFile}:${tsKeys.get(wire)}); remove the row from the "${STAGED_HEADING}" table` });
     }
   }
   for (const [wire, reason] of Object.entries(pair.ignore)) {
@@ -814,7 +1140,7 @@ async function readManifestFile(root, { file, sub, dir, explicit }) {
  * Optional `base` names the ref of the upstream comparison (see the header); `drift` reports
  * what it did (`{ status, base?, baseSha?, notes }`, status `off` when no base was given).
  */
-export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base } = {}) {
+export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base, upstream = false } = {}) {
   const errors = [];
   const warnings = [];
   const checked = [];
@@ -829,6 +1155,8 @@ export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base }
   }
   const { staged, errors: stagedErrors } = stagedSource ? parseStagedFields(stagedSource, STAGED_DOC, pairs) : { staged: new Map(), errors: [] };
   errors.push(...stagedErrors);
+  const protocolDocs = await readProtocolDocs(root);
+  const documentedFields = extractDocumentedRowFields(protocolDocs, pairs);
   const dirs = { 'packages/intentd': intentdDir, 'packages/cloudlands-fe': feDir };
   for (const pair of pairs) {
     const sources = [selectFile(pair.rust.file, dirs), selectFile(pair.ts.file, dirs)];
@@ -854,7 +1182,26 @@ export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base }
       if (sub && !refs.has(sub)) refs.set(sub, describeCheckout(root, dir, { pinDir: sub }));
     }
     const baseTexts = bases.map((b) => b.source);
-    for (const d of comparePair(selectedPair, rust.source, ts.source, staged.get(pair.rust.struct), baseTexts)) (d.severity === 'warning' ? warnings : errors).push(d);
+    const pairStaged = staged.get(pair.rust.struct) ?? new Map();
+    for (const d of comparePair(selectedPair, rust.source, ts.source, pairStaged, baseTexts)) (d.severity === 'warning' ? warnings : errors).push(d);
+    const tsBlock = extractTsKeys(ts.source, pair.ts.type);
+    const inherited = tsBlock === null ? { keys: [], errors: [] } : inheritedTsKeys(selectedPair, ts.source, baseTexts);
+    if (tsBlock !== null && inherited.errors.length === 0) {
+      const tsKeys = new Set([...tsBlock.keys.map((k) => k.name), ...inherited.keys.map((k) => k.name)]);
+      const tsRange = `${selectedPair.ts.file}:${tsBlock.startLine}-${tsBlock.endLine}`;
+      for (const doc of documentedFields) {
+        if (doc.struct !== pair.rust.struct) continue;
+        if (tsKeys.has(doc.field) || Object.hasOwn(pair.ignore, doc.field) || pairStaged.has(doc.field)) continue;
+        const diag = {
+          file: doc.file,
+          line: doc.line,
+          documented: { struct: doc.struct, wire: doc.field },
+          message: `${pairLabel(pair)}: documented row field ${doc.struct}.${doc.field} is not declared by ${pair.ts.type} (${tsRange}); add a row to the "${STAGED_HEADING}" table of ${STAGED_DOC} in this docs PR (or add it to ${pair.ts.type}, or add an ignore entry with a reason in scripts/check-protocol-field-parity.mjs for a field the FE never reads)`,
+        };
+        if (upstream) warnings.push({ ...diag, severity: 'warning' });
+        else errors.push(diag);
+      }
+    }
     compared.push({ pair, selectedPair, sources, texts: [rust.source, ts.source, ...baseTexts] });
     checked.push(pairLabel(pair));
   }
@@ -885,7 +1232,7 @@ function fetchCommand(base, cwd) {
 function compareAgainstBase(root, base, { errors, warnings, refs, compared, pairs }) {
   const absRoot = path.resolve(root);
   const result = { base, notes: [] };
-  if (!errors.some((e) => e.missing)) return { ...result, status: 'no-missing-fields' };
+  if (!errors.some((e) => e.missing || e.documented)) return { ...result, status: 'no-missing-fields' };
   // A component the checkout moved (off its pin, or dirty) plays the PR head upstream.
   const moved = new Set([...refs].filter(([, ref]) => ref.checkout && ref.pin && (ref.checkout !== ref.pin || ref.dirty)).map(([sub]) => sub));
   if (moved.size === 0) return { ...result, status: 'at-pins' };
@@ -958,20 +1305,31 @@ function compareAgainstBase(root, base, { errors, warnings, refs, compared, pair
       ...inheritedTsKeys(selectedPair, ts.text, baseTexts).keys,
     ].map((k) => k.name));
     for (const e of errors) {
-      if (!e.missing || e.missing.struct !== pair.rust.struct || stillMissing.has(missingKey(e.missing))) continue;
-      // Passing only because the daemon at <base>'s pin does not emit the field is not drift.
-      const why = stagedHere.has(e.missing.wire)
-        ? `staged in ${base}:${STAGED_DOC}`
-        : baseTsKeys.has(e.missing.wire) && ts.pin
-          ? `declared by ${pair.ts.type} at ${base}'s ${path.basename(sources[1].sub)} pin ${short(ts.pin)}`
-          : null;
-      if (!why) continue;
-      passes.set(e, `${pairLabel(pair)}: pin drift: emitted field ${e.missing.struct}.${e.missing.wire} (Rust ${e.missing.rustName}) is missing locally but passes against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes: ${why}. This monorepo worktree is older than ${base}; rebase it onto ${base} to compare locally.`);
+      if (e.missing && e.missing.struct === pair.rust.struct && !stillMissing.has(missingKey(e.missing))) {
+        // Passing only because the daemon at <base>'s pin does not emit the field is not drift.
+        const why = stagedHere.has(e.missing.wire)
+          ? `staged in ${base}:${STAGED_DOC}`
+          : baseTsKeys.has(e.missing.wire) && ts.pin
+            ? `declared by ${pair.ts.type} at ${base}'s ${path.basename(sources[1].sub)} pin ${short(ts.pin)}`
+            : null;
+        if (why) {
+          passes.set(e, `${pairLabel(pair)}: pin drift: emitted field ${e.missing.struct}.${e.missing.wire} (Rust ${e.missing.rustName}) is missing locally but passes against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes: ${why}. This monorepo worktree is older than ${base}; rebase it onto ${base} to compare locally.`);
+        }
+      } else if (e.documented && e.documented.struct === pair.rust.struct) {
+        const why = stagedHere.has(e.documented.wire)
+          ? `staged in ${base}:${STAGED_DOC}`
+          : baseTsKeys.has(e.documented.wire) && ts.pin
+            ? `declared by ${pair.ts.type} at ${base}'s ${path.basename(sources[1].sub)} pin ${short(ts.pin)}`
+            : null;
+        if (why) {
+          passes.set(e, `${pairLabel(pair)}: pin drift: documented row field ${e.documented.struct}.${e.documented.wire} is missing locally but passes against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes: ${why}. This monorepo worktree is older than ${base}; rebase it onto ${base} to compare locally.`);
+        }
+      }
     }
   }
   for (const [e, message] of passes) warnings.push({ file: e.file, line: e.line, severity: 'warning', message });
   const remaining = errors.filter((e) => !passes.has(e));
-  if (remaining.some((e) => e.missing)) {
+  if (remaining.some((e) => e.missing || e.documented)) {
     result.notes.push(fellBack
       ? `the missing field(s) above were not fully compared against ${base} (${short(baseSha)}) — see the note(s) above — so they may still come from newer main. If ${base} is stale, run ${fetch} and rerun.`
       : `the missing field(s) above also fail against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes, so they come from the component checkout, not from newer main. If ${base} is stale, run ${fetch} and rerun.`);
@@ -979,15 +1337,129 @@ function compareAgainstBase(root, base, { errors, warnings, refs, compared, pair
   return { ...result, status: 'compared', errors: remaining };
 }
 
+async function readDirectFile(root, file) {
+  try {
+    return { source: await fs.readFile(path.resolve(root, file), 'utf8') };
+  } catch (error) {
+    return { error: { file, line: 1, message: `cannot read ${file}: ${error.code}` } };
+  }
+}
+
+function selectTsPath(file, feDir) {
+  if (feDir === undefined) return file;
+  if (!feDir) return '';
+  const sub = submoduleOf(file);
+  return sub === FE_SUBMODULE ? path.join(feDir, path.relative(sub, file)) : file;
+}
+
+/**
+ * Remove staged rows from `docs/protocol/versioning.md` whose field is already
+ * declared by the corresponding frontend TypeScript type (including `inherits`).
+ * Reads TS files directly (no `.git` required, so partial single-blob fetches
+ * in `scripts/auto-bump-submodules.sh` work). Fails closed on any parse or read
+ * error without modifying the file.
+ */
+export async function pruneStagedFields(root, pairs = PAIRS, { feDir, write = true } = {}) {
+  const errors = [];
+  let stagedSource = '';
+  try {
+    stagedSource = await fs.readFile(path.resolve(root, STAGED_DOC), 'utf8');
+  } catch (error) {
+    errors.push({ file: STAGED_DOC, line: 1, message: `cannot read the staged daemon-first field table: ${error.code}` });
+    return { errors, removed: [], wrote: false };
+  }
+  const { staged, errors: stagedErrors } = parseStagedFields(stagedSource, STAGED_DOC, pairs);
+  if (stagedErrors.length > 0) return { errors: stagedErrors, removed: [], wrote: false };
+  if (staged.size === 0) return { errors: [], removed: [], wrote: false };
+
+  const removed = [];
+  for (const pair of pairs) {
+    const structStaged = staged.get(pair.rust.struct);
+    if (!structStaged || structStaged.size === 0) continue;
+    const label = pairLabel(pair);
+    const tsFile = selectTsPath(pair.ts.file, feDir);
+    if (!tsFile) {
+      errors.push({ file: pair.ts.file, line: 1, message: `selected ${FE_SUBMODULE} root must not be empty` });
+      continue;
+    }
+    const tsRead = await readDirectFile(root, tsFile);
+    if (tsRead.error) {
+      errors.push(tsRead.error);
+      continue;
+    }
+    const ts = extractTsKeys(tsRead.source, pair.ts.type);
+    if (ts === null) {
+      errors.push({ file: tsFile, line: 1, message: `${label}: export interface ${pair.ts.type} / export const ${pair.ts.type} = z.object({ not found` });
+      continue;
+    }
+    const inherits = (pair.ts.inherits ?? []).filter((base) => extendsBase(tsRead.source, pair.ts.type, base.type));
+    const selectedInherits = inherits.map((base) => ({ ...base, file: selectTsPath(base.file, feDir) }));
+    const baseReads = await Promise.all(selectedInherits.map((base) => readDirectFile(root, base.file)));
+    let baseFailed = false;
+    for (const r of baseReads) {
+      if (r.error) {
+        errors.push(r.error);
+        baseFailed = true;
+      }
+    }
+    if (baseFailed) continue;
+    const selectedPair = { ...pair, ts: { ...pair.ts, file: tsFile, inherits: selectedInherits } };
+    const inherited = inheritedTsKeys(selectedPair, tsRead.source, baseReads.map((r) => r.source));
+    if (inherited.errors.length > 0) {
+      errors.push(...inherited.errors);
+      continue;
+    }
+    const tsKeys = new Set([...ts.keys.map((k) => k.name), ...inherited.keys.map((k) => k.name)]);
+    for (const [wire, entry] of structStaged) {
+      if (tsKeys.has(wire)) removed.push({ struct: pair.rust.struct, wire, line: entry.line });
+    }
+  }
+  if (errors.length > 0 || removed.length === 0) return { errors, removed: [], wrote: false };
+
+  const updated = removeStagedRows(stagedSource, new Set(removed.map((r) => r.line)));
+  const recheck = parseStagedFields(updated, STAGED_DOC, pairs);
+  if (recheck.errors.length > 0) return { errors: recheck.errors, removed: [], wrote: false };
+  if (write) await fs.writeFile(path.resolve(root, STAGED_DOC), updated, 'utf8');
+  return { errors: [], removed, wrote: write, updated };
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
-    options: { 'intentd-dir': { type: 'string' }, 'fe-dir': { type: 'string' }, base: { type: 'string' } },
+    options: {
+      'intentd-dir': { type: 'string' },
+      'fe-dir': { type: 'string' },
+      base: { type: 'string' },
+      upstream: { type: 'boolean' },
+      'prune-staged': { type: 'boolean' },
+      'list-ts-files': { type: 'boolean' },
+    },
     allowPositionals: true,
   });
-  if (positionals.length > 1) throw new Error('Usage: check-protocol-field-parity.mjs [root] [--intentd-dir DIR] [--fe-dir DIR] [--base REF]');
+  if (values['list-ts-files']) {
+    if (positionals.length > 0) throw new Error('Usage: check-protocol-field-parity.mjs --list-ts-files');
+    for (const rel of listTsFiles()) console.log(rel);
+    return;
+  }
+  if (positionals.length > 1) {
+    throw new Error('Usage: check-protocol-field-parity.mjs [root] [--intentd-dir DIR] [--fe-dir DIR] [--base REF] [--upstream] [--prune-staged] [--list-ts-files]');
+  }
   const root = positionals[0] ? path.resolve(positionals[0]) : process.cwd();
+  if (values['prune-staged']) {
+    const { errors, removed } = await pruneStagedFields(root, PAIRS, { feDir: values['fe-dir'] });
+    if (errors.length > 0) {
+      for (const e of errors) console.error(formatDiagnostic(e));
+      process.exitCode = 1;
+      return;
+    }
+    if (removed.length > 0) {
+      console.log(`Pruned ${removed.length} stale staged row(s) from ${STAGED_DOC}: ${removed.map((r) => `${r.struct}.${r.wire}`).join(', ')}.`);
+    } else {
+      console.log(`No stale staged rows in ${STAGED_DOC}.`);
+    }
+    return;
+  }
   const { errors, warnings, checked, skipped, refs, drift } = await runChecks(root, PAIRS, {
-    intentdDir: values['intentd-dir'], feDir: values['fe-dir'], base: values.base || undefined,
+    intentdDir: values['intentd-dir'], feDir: values['fe-dir'], base: values.base || undefined, upstream: Boolean(values.upstream),
   });
   for (const ref of refs) {
     const banner = formatRefBanner(ref);

@@ -63,7 +63,8 @@ jobs:
           submodules: false
 
       # node runs scripts/check-mcp-bindings.mjs to regenerate the bindings
-      # index inside the bump commit when the intentd pin moves.
+      # index when intentd moves, and scripts/check-protocol-field-parity.mjs
+      # --prune-staged to drop stale staged rows when cloudlands-fe moves.
       - uses: actions/setup-node@v7
         if: steps.token.outputs.present == 'true'
         with:

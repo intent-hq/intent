@@ -2907,10 +2907,13 @@ field's contract, and **App adoption** the cloudlands-fe PR or issue that declar
 `make check-protocol-field-parity` reads this table; a local run off the component
 pins also reads it from `origin/main`, the copy `monorepo-consumer-checks` uses. A
 listed field the frontend type lacks is a warning instead of an error. An unlisted
-emitted field still fails,
-and so does a malformed table. Once the frontend pin declares the field, the check
-warns that the row is stale; remove it then. Fields the frontend never reads stay in
-the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not here.
+emitted field still fails, an unlisted row field documented in `docs/protocol/` that the
+pinned frontend type lacks fails the docs PR too, and so does a malformed table. Once the
+frontend pin declares the field, the check warns that the row is stale, and the
+`auto-bump-submodules` workflow removes the stale row automatically in the bump commit
+(`node scripts/check-protocol-field-parity.mjs --prune-staged`). Fields the frontend
+never reads stay in the `ignore` map of `scripts/check-protocol-field-parity.mjs`, not
+here.
 
 | Row | Field | Contract | App adoption |
 |---|---|---|---|

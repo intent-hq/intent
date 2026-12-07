@@ -46,11 +46,14 @@ cover another row, add a pair to the manifest constant at the top of the script;
 exempt a field the FE intentionally does not consume, add it to that pair's `ignore`
 map with a one-line reason. A daemon-first field the FE will adopt later is instead a row
 of the [staged row fields table](./protocol/versioning.md#staged-row-fields-app-adoption-pending),
-added with the field's docs before the intentd PR; the check reports it as a warning
-until the FE declares it. A stale ignore entry or staged row — its field is no longer
-emitted or is now present in the FE type — is reported as a warning, not a failure, so
-an FE PR that declares the field does not have to wait for the monorepo entry to be
-removed; remove the entry in a follow-up.
+added with the field's docs before the intentd PR (documenting a new `AgentLite` or
+`Workspace` field in `docs/protocol/` that the pinned FE type lacks fails until it is
+staged there); the check reports it as a warning until the FE declares it. A stale ignore
+entry or staged row — its field is no longer emitted or is now present in the FE type —
+is reported as a warning, not a failure, so an FE PR that declares the field does not
+have to wait for the monorepo entry to be removed; `auto-bump-submodules` drops stale
+staged rows automatically in the `packages/cloudlands-fe` bump commit, and stale ignore
+entries are removed in a follow-up.
 
 A local run whose component checkout is off its recorded pin (an intentd branch newer
 than the pin, say) compares like the upstream `monorepo-consumer-checks` job: a missing
