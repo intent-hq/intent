@@ -2385,8 +2385,10 @@ agents that share the checkout are stopped first, see
    `~/.intentd/w`; the whole agent id names it when the short name is taken),
    named by the record `<data_dir>/executor/<credentialId>/agents/<agentId>/home`.
    Workspace homes likewise record their directory in
-   `<data_dir>/executor/<credentialId>/homes/<homeId>/home`, so changing
-   `remoteAgents.workDir` keeps existing agents and homes tracked and cleanable.
+   `<data_dir>/executor/<credentialId>/homes/<homeId>/home` (with pre-pointer
+   homes under the default `~/.intentd/w` or active boot directory migrated on
+   startup/open), so changing `remoteAgents.workDir` keeps existing agents and
+   migrated homes tracked and cleanable.
    An agent recorded before the work dir keeps its checkout in that record directory.
 5. Send `stopAck` with `outcome` (`stopped` or `not-running`, as for a plain
    stop) and `finalPush`.

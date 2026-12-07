@@ -392,7 +392,7 @@ On Linux the daemon runs every *workload* — agent provider CLIs and their adap
 
 #### `system.status` — workspaces-root disk fields (additive)
 
-The `system.status` result additionally reports the disk space of the **volume containing the daemon's resolved workspaces root** — the parent directory `workspace.create` provisions new checkouts under, resolved with the create path's precedence: startup-pinned `workspaces.root` (`INTENTD_WORKSPACES_DIR`) wins, then a non-empty absolute `workspace.worktreesLocation` setting, then the `~/intent/workspaces` default (resolved once at boot; a `worktreesLocation` change applies on restart) — so a client can warn when workspace provisioning is about to run out of space:
+The `system.status` result additionally reports the disk space of the **volume containing the daemon's resolved workspaces root** — in regular and orchestrator modes, the parent directory `workspace.create` provisions new checkouts under (resolved with the create path's precedence: startup-pinned `workspaces.root` (`INTENTD_WORKSPACES_DIR`) wins, then a non-empty absolute `workspace.worktreesLocation` setting, then the `~/intent/workspaces` default); in `daemon.mode = "node"`, where local workspaces are off, the resolved runner work directory (`INTENTD_EXECUTOR_WORK_DIR`, then `remoteAgents.workDir`, then `~/.intentd/w`). In all modes the sampled volume is resolved once at boot (a `worktreesLocation` or `remoteAgents.workDir` change applies to disk reporting on restart) — so a client can warn when provisioning is about to run out of space:
 
 ```jsonc
 {
