@@ -2605,8 +2605,9 @@ every cataloged method is either listed or refused:
   `intentd agents` and the Agent memory dialog list the agents the machine
   runs for its backends;
 - `server.pairingInfo` and the `pairing.*` methods, local-only as today;
-- `settings.get` / `settings.update` for the `remoteAgents.*` (that is,
-  `remoteAgents.permission`), `daemon.*` and `server.*` keys;
+- `settings.get` / `settings.update` for the `remoteAgents.*`
+  (`remoteAgents.permission`, `remoteAgents.allowHomes`,
+  `remoteAgents.workDir`), `daemon.*` and `server.*` keys;
 - `providers.catalog`, `models.list` and the provider-profile reads;
 - `executor.mint`, `executor.list`, `executor.revoke`,
   `executor.invite.create`;
