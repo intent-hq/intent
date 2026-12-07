@@ -10,12 +10,14 @@ top-level window. The window talks to the daemon only through the desktop host's
 default-deny method allowlist per permission level.
 
 The feature is a Labs feature. Milestone 1 covers the format, the library, approval,
-app sessions, per-app storage, notifications and quick model calls. Milestone 3
+app sessions, per-app storage, notifications and quick model calls. Milestone 2
+([Workspace read](#appworkspaces)) adds Level 2 read-only workspace metadata
+(`workspaceRead`). Milestone 3
 ([Privileged capabilities](#privileged-capabilities-m3)) adds Level 3: network, command
 line, file system, clipboard, secrets and OS integration, each behind a scope that the
 user approves in the install approval dialog and that intentd enforces. Agent tasks and
-MCP connectors (M2) and streaming calls (M4) are **not** part of this contract; their
-methods are added by a later docs change.
+MCP connectors (remaining M2) and streaming calls (M4) are **not** part of this
+contract; their methods are added by a later docs change.
 
 ### Status and discovery
 
@@ -28,6 +30,12 @@ The daemon advertises exactly integer `server.capabilities.intentAppPackages: 1`
 it also implements [App packages](#app-packages): the `app-package` upload and the
 `uploadId` arm of `app.install`. Without it, a client offers only the workspace
 install. `intentAppPackages` is never present without `intentApps: 1`.
+
+The daemon advertises exactly integer `server.capabilities.intentAppsWorkspaceRead: 1`
+when it also implements the M2 `workspaceRead` feature: `app.workspaces.list` and
+`app.workspaces.get`. Without it, `workspaceRead` in a manifest is `invalid-manifest`
+(field `/permissions/features/<i>`) and neither method is on the app allowlist.
+`intentAppsWorkspaceRead` is never present without `intentApps: 1`.
 
 The daemon advertises exactly integer `server.capabilities.intentAppsPrivileged: 1`
 when it also implements [Privileged capabilities (M3)](#privileged-capabilities-m3):
@@ -135,6 +143,7 @@ mock bridge must agree:
 | --- | --- | --- | --- |
 | `notifications` | 2 | `app.notify` | intentd (service level) |
 | `models` | 2 | `app.models.list`, `app.complete` | intentd (service level) |
+| `workspaceRead` | 2 | `app.workspaces.list`, `app.workspaces.get` | intentd (service level, M2) |
 | `globalShortcuts` | 2 | `intent.shortcuts.*` | App host |
 | `alwaysOnTop` | 2 | `intent.window.setAlwaysOnTop`, `window.alwaysOnTop: true` | App host |
 | `clipboardWrite` | 2 | `intent.clipboard.writeText` | App host (M3) |
@@ -149,12 +158,13 @@ mock bridge must agree:
 
 A level 1 manifest must have `features: []`. A level 2 manifest may list the level 2
 features; a level 3 manifest may list every feature. A level 3 feature in a level 2
-manifest and any other value are `invalid-manifest`. The names `mcp`, `workspaceRead`
-and `agentTasks` are reserved for M2 and are `invalid-manifest` until a docs change
-defines them. The M3 features (from `clipboardWrite` down) need
-`intentAppsPrivileged: 1`. A daemon without it refuses an M3 feature with
-`invalid-manifest` (field `/permissions/features/<i>`), and then a level 3 manifest
-with `level-unavailable`. The feature check runs first.
+manifest and any other value are `invalid-manifest`. The names `mcp` and `agentTasks`
+are reserved for M2 and are `invalid-manifest` until a docs change defines them.
+`workspaceRead` needs `intentAppsWorkspaceRead: 1`; a daemon without it refuses
+`workspaceRead` with `invalid-manifest` (field `/permissions/features/<i>`). The M3
+features (from `clipboardWrite` down) need `intentAppsPrivileged: 1`. A daemon without
+it refuses an M3 feature with `invalid-manifest` (field `/permissions/features/<i>`),
+and then a level 3 manifest with `level-unavailable`. The feature check runs first.
 
 #### Bundle limits
 
@@ -552,20 +562,21 @@ dispatch path**. A miss, unknown names included, is `-32003 "Forbidden"` without
 | app (4) | storage.delete, storage.get, storage.list, storage.set |
 | principal (1) | me |
 
-**Level 2 — App features (8 methods)**: Level 1 plus:
+**Level 2 — App features (10 methods)**: Level 1 plus:
 
 | Namespace | Allowed methods |
 | --- | --- |
-| app (3) | complete, models.list, notify |
+| app (5) | complete, models.list, notify, workspaces.get, workspaces.list |
 
-**Level 3 — Full access (18 methods)**: Level 2 plus:
+**Level 3 — Full access (20 methods)**: Level 2 plus:
 
 | Namespace | Allowed methods |
 | --- | --- |
 | app (10) | exec.run, fs.delete, fs.list, fs.mkdir, fs.read, fs.stat, fs.write, network.fetch, secrets.list, secrets.request |
 
-Without `intentAppsPrivileged: 1` no connection is bound at level 3. Inside the list,
-each M3 method also needs its feature and its granted scope
+Without `intentAppsWorkspaceRead: 1`, `app.workspaces.get` and `app.workspaces.list`
+are not on the allowlist. Without `intentAppsPrivileged: 1` no connection is bound at
+level 3. Inside the list, each M3 method also needs its feature and its granted scope
 ([Privileged capabilities](#privileged-capabilities-m3)).
 
 Everything else is refused, including `client.hello`, `events.*`, `event.*`,
@@ -575,6 +586,7 @@ Everything else is refused, including `client.hello`, `events.*`, `event.*`,
 **Feature checks (service level).** Inside the allowed set, a method whose feature is
 not in the session's `features` is `-32003 { code: "forbidden", detail: "feature <name> not approved" }`:
 `app.notify` needs `notifications`; `app.models.list` and `app.complete` need `models`;
+`app.workspaces.list` and `app.workspaces.get` need `workspaceRead`;
 `app.network.fetch` needs `network`; `app.exec.run` needs `exec`; `app.fs.stat`,
 `app.fs.list` and `app.fs.read` need `fsRead`; `app.fs.write`, `app.fs.mkdir` and
 `app.fs.delete` need `fsWrite`; `app.secrets.*` need `secrets`.
@@ -596,6 +608,8 @@ caller that is not an app principal (the administrator included) gets
 | `app.notify` | `title` (req), `body?`, `tag?` | `{ notificationId: string }` |
 | `app.models.list` | none | `{ defaultProvider: string \| null, providers: AppModelProvider[] }` |
 | `app.complete` | `prompt` (req), `system?`, `provider?`, `model?`, `reasoningEffort?`, `timeoutMs?`, `tools?` | `{ available: true, text, provider, model, tools?, toolUses? }` or `{ available: false, reason }` |
+| `app.workspaces.list` | `includeArchived?` (default false), `includeRetired?` (default false), `cursor?`, `limit?` (1–200, default 50) | `{ workspaces: AppWorkspace[], nextCursor: string \| null }` |
+| `app.workspaces.get` | `workspaceId` (req) | `{ workspace: AppWorkspace }` |
 
 **Storage.** A durable key-value store per app id, in the daemon database. It is kept
 across `replace` installs and revokes and deleted by uninstall.
@@ -680,6 +694,54 @@ does not call `agent.completeOnce` and does not change §5.32.
 - The result echoes the `provider` and `model` that ran. Model calls use the owner's
   provider sign-in; the daemon logs each call with `appId` for audit, and logs the
   tool names and count of a call that used tools.
+
+#### `app.workspaces.*`
+
+Needs `intentAppsWorkspaceRead: 1` and the level 2 `workspaceRead` feature (a standard
+boolean toggle in the install approval dialog, with no `permissions.scopes` key and no
+effect on `App.risk`). Exposes live, read-only workspace metadata from the daemon's
+store—never notes, tasks, conversations, daemon tokens, internal DB paths or mutations.
+
+```jsonc
+// AppWorkspace — every key is always present.
+{
+  "id": "workspaceread-implement",
+  "title": "Implement M2 workspaceRead for Intent apps",
+  "hasTitle": true,                            // true when trimmed title is non-empty and differs from id
+  "status": "Active",                          // "Active" | "Inactive" | "Archived" | "Retired"
+  "archived": false,                           // true for Archived and Retired
+  "statusMessage": null,                       // trimmed non-empty string | null
+  "branch": "feat/intent-apps-workspace-read", // string ("" for plain-folder workspaces)
+  "repositoryName": "intent",                  // string | null
+  "worktreePath": "/Users/me/intent/workspaces/workspaceread-implement/intent", // string | null
+  "createdAt": "2026-12-07T06:11:34.000Z",     // ISO 8601 UTC
+  "updatedAt": "2026-12-07T06:15:00.000Z",     // ISO 8601 UTC
+  "lastActivity": "2026-12-07T06:15:00.000Z",  // ISO 8601 UTC | null
+  "tags": []                                   // string[]
+}
+```
+
+- **`worktreePath`.** Always returned as read-only metadata (`worktree_path`, else
+  `path`, else `repository_path`, when non-empty), or `null` when the workspace is
+  remote (`is_remote`), retired (`status: "Retired"`), or has no local folder. Seeing a
+  `worktreePath` never grants `fsRead` or `exec` access: apps still need explicit level
+  3 grants covering that path to read files or run commands there.
+- **`app.workspaces.list`.** Returns non-deleted user workspaces ordered by
+  `(createdAt, id)` ascending (matching `workspace.list`). Excludes deleted workspaces,
+  the internal virtual Chief workspace (`__chief__`) and internal home records
+  (`__home__:*`). `includeArchived` defaults to `false`; `includeRetired` defaults to
+  `false` (`includeArchived: true` alone never returns `Retired` rows). `limit` is
+  1–200 (default 50). `cursor` is the opaque `nextCursor` from the previous page and is
+  bound to `(includeArchived, includeRetired)`; an invalid or filter-mismatched cursor
+  is `invalid-params`. `nextCursor` is `null` on the last page.
+- **`app.workspaces.get`.** `workspaceId` must be a non-empty string, else
+  `invalid-params`. Returns `{ workspace: AppWorkspace }` for any live active, inactive,
+  archived or retired workspace. Unknown, deleted, virtual Chief (`__chief__`) and
+  internal home (`__home__:*`) ids are `-32602 { code: "not-found" }`.
+- **Limits & audit.** At most 4 `app.workspaces.*` calls per app are in flight and at
+  most 60 start per rolling 60 s; over either is `-32603 { code: "rate-limited", retryAfterMs }`.
+  Every `app.workspaces.list` and `app.workspaces.get` call (allowed or refused) appends
+  an audit row to `app.audit.list`.
 
 ### Privileged capabilities (M3)
 
@@ -1152,10 +1214,11 @@ in-flight cap of `app.exec.run`).
 
 #### Audit log
 
-intentd appends an audit row for each M3 app method call (allowed or refused), each
-prompt answer, each path grant, each secret `provide` / `forget` (name only), and each
-`app.approve`, `app.revoke` and approval reset. Rows are kept for 30 days and at most
-10000 per app (oldest first out), and `app.uninstall` deletes them.
+intentd appends an audit row for each M3 app method call and each M2
+`app.workspaces.*` call (allowed or refused), each prompt answer, each path grant, each
+secret `provide` / `forget` (name only), and each `app.approve`, `app.revoke` and
+approval reset. Rows are kept for 30 days and at most 10000 per app (oldest first out),
+and `app.uninstall` deletes them.
 
 | Method | Params | Result |
 | --- | --- | --- |
@@ -1199,6 +1262,7 @@ service failures are `-32603`. `data.detail` (a string) may add context; never p
 | -32602 | `{ code: "invalid-key" }` / `{ code: "value-too-large" }` | Storage key or value rule broken |
 | -32602 | `{ code: "quota-exceeded", limitBytes, usedBytes }` | `app.storage.set` over the per-app quota |
 | -32602 | `{ code: "provider-unknown" }` / `{ code: "model-unknown" }` | `app.complete` with a provider or model not in `app.models.list` |
+| -32602 | `{ code: "not-found" }` | `app.workspaces.get` for an unknown, deleted, virtual Chief or internal workspace id |
 | -32602 | `{ code: "invalid-params", detail }` | Any other param rule (types, ranges, `level` mismatch, `features` not a subset, bad cursor) |
 | -32602 | `{ code: "scope-denied", detail }` | M3: an origin, method, command, shell, `cwd` mode or picker access outside the granted scope |
 | -32602 | `{ code: "private-network-blocked", address }` | M3: `app.network.fetch` reached a loopback, private, link-local or other blocked address without `allowPrivateNet` |
@@ -1209,7 +1273,7 @@ service failures are `-32603`. `data.detail` (a string) may add context; never p
 | -32602 | `{ code: "file-exists" }` | M3: `app.fs.write` with `mode: "create"` on an existing path |
 | -32602 | `{ code: "risk-not-acknowledged", flags }` | M3: `app.approve` of critical scopes without `riskAcknowledged: true` |
 | -32602 | `{ code: "user-denied" }` | M3: the user rejected an `app.exec.run` prompt, or it timed out or was cancelled |
-| -32603 | `{ code: "rate-limited", retryAfterMs }` | `app.notify` over 10 per 60 s; a third concurrent `app.complete`; M3 in-flight and rate caps |
+| -32603 | `{ code: "rate-limited", retryAfterMs }` | `app.notify` over 10 per 60 s; a third concurrent `app.complete`; `app.workspaces.*` in-flight (4) and rate (60 per 60 s) caps; M3 in-flight and rate caps |
 | -32603 | `{ code: "timeout" }` | `app.complete` exceeded `timeoutMs`; `app.network.fetch` exceeded `timeoutMs` |
 | -32603 | `{ code: "network-error", detail }` | M3: DNS, connect, TLS or redirect-limit failure of `app.network.fetch` |
 | -32603 | `{ code: "process-killed" }` | M3: the daemon killed an `app.exec.run` process because the session ended or the daemon stopped |
@@ -1261,6 +1325,12 @@ interface IntentBridge {
     complete(req: { prompt: string; system?: string; provider?: string; model?: string; reasoningEffort?: string; timeoutMs?: number }):
       Promise<{ text: string; provider: string; model: string }>;
   };
+  // M2 (intentAppsWorkspaceRead: 1)
+  workspaces: {
+    list(opts?: { includeArchived?: boolean; includeRetired?: boolean; cursor?: string; limit?: number }):
+      Promise<{ workspaces: AppWorkspace[]; nextCursor: string | null }>;
+    get(workspaceId: string): Promise<AppWorkspace>;
+  };
   window: { setAlwaysOnTop(on: boolean): Promise<void>; close(): Promise<void> };
   shortcuts: { register(accelerator: string): Promise<void>; unregister(accelerator: string): Promise<boolean>; unregisterAll(): Promise<void> };
   // M3 (intentAppsPrivileged: 1)
@@ -1290,6 +1360,22 @@ interface TraySpec {
   menu?: Array<{ id: string; label: string; type?: "normal" | "checkbox" | "separator"; enabled?: boolean; checked?: boolean }>;   // ≤ 32 items; id 1–64 chars, unique
 }
 
+interface AppWorkspace {
+  id: string;
+  title: string;
+  hasTitle: boolean;
+  status: "Active" | "Inactive" | "Archived" | "Retired";
+  archived: boolean;
+  statusMessage: string | null;
+  branch: string;
+  repositoryName: string | null;
+  worktreePath: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastActivity: string | null;
+  tags: string[];
+}
+
 interface AppInfo {
   appId: string; name: string; version: string; bundleHash: string;
   level: 1 | 2 | 3; features: string[];
@@ -1309,6 +1395,8 @@ interface AppInfo {
 | `app.notify` | `intent.notifications.show(n)` | 2 `notifications` | Host shows the OS notification after the daemon answers |
 | `app.models.list` | `intent.models.list()` | 2 `models` | Resolves the result unchanged |
 | `app.complete` | `intent.models.complete(req)` | 2 `models` | `{ available: false, reason }` rejects with `unavailable` (`message` = `reason`) |
+| `app.workspaces.list` | `intent.workspaces.list(opts)` | 2 `workspaceRead` | Resolves `{ workspaces, nextCursor }` unchanged |
+| `app.workspaces.get` | `intent.workspaces.get(workspaceId)` | 2 `workspaceRead` | Resolves `result.workspace` (`AppWorkspace`) |
 | host-local | `intent.app.info()` | 1 | From the `AppSession`; no daemon call |
 | host-local | `intent.window.setAlwaysOnTop(on)` | 2 `alwaysOnTop` | |
 | host-local | `intent.window.close()` | 1 | Closes the window; the host closes the session |
@@ -1383,7 +1471,7 @@ because only plain objects survive `contextBridge` intact. The SDK turns it into
 | `code` | From |
 | --- | --- |
 | `forbidden` | Any `-32003`, or a host-local feature miss |
-| the daemon `data.code` | Any `-32602` / `-32603` with a `data.code` above (`invalid-key`, `value-too-large`, `quota-exceeded`, `rate-limited`, `provider-unknown`, `model-unknown`, `timeout`, `invalid-params`, …); `data` is the daemon `error.data` without `code` |
+| the daemon `data.code` | Any `-32602` / `-32603` with a `data.code` above (`invalid-key`, `value-too-large`, `quota-exceeded`, `rate-limited`, `provider-unknown`, `model-unknown`, `not-found`, `timeout`, `invalid-params`, …); `data` is the daemon `error.data` without `code` |
 | `unavailable` | `app.complete` answered `{ available: false, reason }` |
 | `scope-denied`, `private-network-blocked`, `path-outside-root`, `secret-not-bound`, `secret-missing`, `user-denied`, `process-killed`, `network-error`, … | M3 daemon `data.code` values, mapped like the others |
 | `shortcut-unavailable` | Host could not register the accelerator |
@@ -1422,7 +1510,8 @@ Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
   `features` / `grantedScopes`.
 - **Window chrome.** An open level 3 window shows host-owned UI outside the app's web
   contents (the app cannot draw over it or remove it): a permission pill with the
-  granted classes (`NET`, `CLI`, `FS`) and a one-click **Revoke & Close**, which calls
+  granted classes (`NET`, `CLI`, `FS`) and **Revoke & Close**, which asks the user to
+  confirm in a host-owned sheet (hiding the app view at once) and then calls
   `app.revoke` and closes the window. When `app.revoke` fails, the window still closes
   and the host shows the failure in the App Library, so the user can revoke again. The
   manifest `window` size is the app area; the host adds the chrome to the window
@@ -1464,6 +1553,6 @@ unavailable. Session path grants and pending prompts are memory-only.
 
 ### Capability probe
 
-`intentApps: 1` in `client.hello` is the probe; `intentAppsPrivileged: 1` is the M3
-probe. A daemon without this section answers
-`-32601` to `app.*` methods on an administrator connection.
+`intentApps: 1` in `client.hello` is the probe; `intentAppsWorkspaceRead: 1` is the M2
+`workspaceRead` probe; `intentAppsPrivileged: 1` is the M3 probe. A daemon without this
+section answers `-32601` to `app.*` methods on an administrator connection.
