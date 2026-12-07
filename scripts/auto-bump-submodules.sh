@@ -16,6 +16,12 @@
 # differs from HEAD's, and any failure along the way is a warning: the
 # gitlink-only bump still lands.
 #
+# When packages/cloudlands-fe moves, the bump also drops any now-stale rows
+# from the "Staged row fields (app adoption pending)" table in
+# docs/protocol/versioning.md using the frontend type files at the new tip
+# (partial blobless fetch, no clone). Again, the file is only touched when
+# stale rows are removed, and any failure only warns so the gitlink bump lands.
+#
 # packages/ios is best-effort: if its remote tip cannot be read (private repo,
 # no token access), it is skipped with a warning and never fails the run.
 # Every other submodule (intentd, cloudlands-fe, and the public intent-apps
@@ -35,8 +41,10 @@ set -euo pipefail
 
 BRANCH="auto/submodule-bump"
 INTENTD_PATH="packages/intentd"
+FE_PATH="packages/cloudlands-fe"
 TOOLS_RS="crates/intent-acp/src/mcp_server/tools.rs"
 INDEX_PATH="docs/protocol/methods/mcp-bindings.md"
+STAGED_DOC_PATH="docs/protocol/versioning.md"
 DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
@@ -262,6 +270,70 @@ regenerate_bindings_index() {
   fi
 }
 
+# Drop stale "Staged row fields (app adoption pending)" rows in
+# docs/protocol/versioning.md once the new cloudlands-fe tip declares them.
+# Sets staged_blob (and staged_removed) when the file changes; every failure
+# only warns and leaves staged_blob empty.
+staged_blob=""
+staged_removed=""
+prune_staged_fields() {
+  local url=$1 sha=$2 repo=$tmp_work/fe.git root=$tmp_work/fe-root list_out rel new_blob head_blob out
+  local ts_files=()
+  if ! command -v node >/dev/null 2>&1; then
+    warn "node not found; $STAGED_DOC_PATH staged rows not pruned"
+    return 0
+  fi
+  if ! git rev-parse --verify --quiet "$head:$STAGED_DOC_PATH" >/dev/null; then
+    warn "$STAGED_DOC_PATH not found in HEAD; staged rows not pruned"
+    return 0
+  fi
+  if ! list_out=$(node scripts/check-protocol-field-parity.mjs --list-ts-files); then
+    warn "could not list frontend parity files; $STAGED_DOC_PATH staged rows not pruned"
+    return 0
+  fi
+  while IFS= read -r rel; do
+    [ -n "$rel" ] && ts_files+=("$rel")
+  done <<< "$list_out"
+  if [ ${#ts_files[@]} -eq 0 ]; then
+    warn "no frontend parity files listed; $STAGED_DOC_PATH staged rows not pruned"
+    return 0
+  fi
+  mkdir -p "$root/${STAGED_DOC_PATH%/*}"
+  if ! git cat-file blob "$head:$STAGED_DOC_PATH" > "$root/$STAGED_DOC_PATH"; then
+    warn "could not extract $STAGED_DOC_PATH from HEAD; staged rows not pruned"
+    return 0
+  fi
+  if ! { git init --quiet --bare "$repo" &&
+         git -C "$repo" remote add origin "$url" &&
+         git_with_http_config -C "$repo" fetch --quiet --depth=1 --filter=blob:none origin "$sha"; }; then
+    warn "$FE_PATH: could not fetch tip ${sha:0:7}; $STAGED_DOC_PATH staged rows not pruned"
+    return 0
+  fi
+  for rel in "${ts_files[@]}"; do
+    mkdir -p "$root/$FE_PATH/${rel%/*}"
+    if ! git_with_http_config -C "$repo" cat-file blob "$sha:$rel" > "$root/$FE_PATH/$rel"; then
+      warn "$FE_PATH: could not fetch $rel at ${sha:0:7}; $STAGED_DOC_PATH staged rows not pruned"
+      return 0
+    fi
+  done
+  if ! out=$(node scripts/check-protocol-field-parity.mjs --prune-staged "$root"); then
+    warn "check-protocol-field-parity --prune-staged failed against cloudlands-fe ${sha:0:7}; $STAGED_DOC_PATH left untouched"
+    return 0
+  fi
+  if ! new_blob=$(git hash-object -w "$root/$STAGED_DOC_PATH") || [ -z "$new_blob" ]; then
+    warn "could not store the pruned $STAGED_DOC_PATH as a blob; leaving it untouched"
+    return 0
+  fi
+  head_blob=$(git rev-parse --verify --quiet "$head:$STAGED_DOC_PATH" || true)
+  if [ "$new_blob" = "$head_blob" ]; then
+    echo "$STAGED_DOC_PATH: no stale staged rows for cloudlands-fe ${sha:0:7}"
+  else
+    staged_blob=$new_blob
+    staged_removed=$out
+    echo "$out"
+  fi
+}
+
 # Build the bumped tree in a temporary index; the worktree is never touched.
 head=$(git rev-parse HEAD)
 GIT_INDEX_FILE=$tmp_index git read-tree "$head"
@@ -269,6 +341,8 @@ for i in "${!paths[@]}"; do
   GIT_INDEX_FILE=$tmp_index git update-index --cacheinfo "160000,${news[i]},${paths[i]}"
   if [ "${paths[i]}" = "$INTENTD_PATH" ]; then
     regenerate_bindings_index "${urls[i]}" "${news[i]}" || warn "$INDEX_PATH regeneration failed; continuing with the gitlink-only bump"
+  elif [ "${paths[i]}" = "$FE_PATH" ]; then
+    prune_staged_fields "${urls[i]}" "${news[i]}" || warn "$STAGED_DOC_PATH staged-row pruning failed; continuing without pruning"
   fi
 done
 if [ -n "$index_blob" ]; then
@@ -277,6 +351,15 @@ if [ -n "$index_blob" ]; then
   else
     warn "could not add the regenerated $INDEX_PATH to the bump tree; continuing with the gitlink-only bump"
     index_blob=""
+  fi
+fi
+if [ -n "$staged_blob" ]; then
+  if GIT_INDEX_FILE=$tmp_index git update-index --cacheinfo "100644,$staged_blob,$STAGED_DOC_PATH"; then
+    commit_body+=$'\n'"$STAGED_DOC_PATH: $staged_removed"$'\n'
+  else
+    warn "could not add the pruned $STAGED_DOC_PATH to the bump tree; continuing without pruning"
+    staged_blob=""
+    staged_removed=""
   fi
 fi
 tree=$(GIT_INDEX_FILE=$tmp_index git write-tree)
@@ -341,6 +424,10 @@ fi
   if [ -n "$index_blob" ]; then
     echo
     echo "Also regenerates \`$INDEX_PATH\` from the new intentd \`ws.*\` help text (\`node scripts/check-mcp-bindings.mjs --write\`), so \`check-mcp-bindings\` passes on this tree."
+  fi
+  if [ -n "$staged_blob" ]; then
+    echo
+    echo "Also drops stale staged row field(s) from \`$STAGED_DOC_PATH\` (\`node scripts/check-protocol-field-parity.mjs --prune-staged\`) now that \`$FE_PATH\` declares them: $staged_removed"
   fi
 } > "$pr_body_file"
 

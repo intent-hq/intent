@@ -146,9 +146,8 @@ git -C "$mono" push -q origin main
 
 run_script() {
   set +e
-  (cd "$mono" && export PATH="$bin_dir:$PATH"
-    if [[ -n ${WORKFLOW_COMMAND:-} ]]; then bash -e -o pipefail -c "$WORKFLOW_COMMAND"
-    else bash "$script" "$@"; fi) >"$temp_dir/stdout" 2>"$temp_dir/stderr"
+  (cd "$mono" && if [[ -n ${WORKFLOW_COMMAND:-} ]]; then env PATH="$bin_dir:$PATH" bash -e -o pipefail -c "$WORKFLOW_COMMAND"
+    else env PATH="$bin_dir:$PATH" bash "$script" "$@"; fi) >"$temp_dir/stdout" 2>"$temp_dir/stderr"
   status=$?
   set -e
   stdout=$(<"$temp_dir/stdout")
@@ -623,6 +622,180 @@ automatic_continuation() {
   assert_no_pr_writes
 }
 
+# Staged row pruning when packages/cloudlands-fe moves.
+# Self-contained fixture with a bare cloudlands-fe remote and a monorepo whose
+# docs/protocol/versioning.md holds staged rows; verifies pruning, no-op when
+# no staged row is adopted, empty-table validity, and fail-soft faults.
+make_fe_bump_fixture() {
+  local dir=$1
+  fe_src="$dir/fe-src"
+  fe_remote="$dir/fe.git"
+  fe_origin="$dir/origin.git"
+  fe_mono="$dir/mono"
+  fe_stub="$dir/stub"
+  fe_log="$dir/gh.log"
+  mkdir -p "$fe_stub"
+
+  write_fe_types() {
+    local session_extra=${1:-} node_extra=${2:-} ws_extra=${3:-}
+    mkdir -p "$fe_src/src/shared/types"
+    cat >"$fe_src/src/shared/types/agent-session.ts" <<TS
+export interface AgentSession extends AgentNodeFields {
+  id: string;
+${session_extra}}
+TS
+    cat >"$fe_src/src/shared/types/agent-node.ts" <<TS
+export const AgentNodeFieldsSchema = z.object({
+  nodeId: z.string().optional(),
+${node_extra}});
+export type AgentNodeFields = z.infer<typeof AgentNodeFieldsSchema>;
+TS
+    cat >"$fe_src/src/shared/types.ts" <<TS
+export interface Workspace {
+  id: string;
+${ws_extra}}
+TS
+  }
+
+  git_fx init -q -b main "$fe_src"
+  write_fe_types
+  git_fx -C "$fe_src" add -A
+  git_fx -C "$fe_src" commit -qm "initial fe types"
+  fe_c0=$(git -C "$fe_src" rev-parse HEAD)
+  git clone -q --bare "$fe_src" "$fe_remote"
+  git -C "$fe_remote" config uploadpack.allowFilter true
+  git -C "$fe_remote" config uploadpack.allowAnySHA1InWant true
+
+  # fe_c1 adopts compactable (direct), cloudStart (inherited), and workDone (Workspace); leaves submodules pending.
+  write_fe_types "  compactable?: true;"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n'
+  git_fx -C "$fe_src" commit -qam "adopt compactable, cloudStart and workDone"
+  fe_c1=$(git -C "$fe_src" rev-parse HEAD)
+
+  # fe_c2 touches an unrelated file (submodules still pending).
+  echo "# fe" >"$fe_src/README.md"
+  git_fx -C "$fe_src" add README.md
+  git_fx -C "$fe_src" commit -qm "docs only"
+  fe_c2=$(git -C "$fe_src" rev-parse HEAD)
+
+  # fe_c3 adopts the last pending staged field (submodules).
+  write_fe_types "  compactable?: true;"$'\n'"  submodules?: unknown[];"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n'
+  git_fx -C "$fe_src" commit -qam "adopt submodules"
+  fe_c3=$(git -C "$fe_src" rev-parse HEAD)
+
+  git_fx init -q -b main "$fe_mono"
+  mkdir -p "$fe_mono/scripts/lib" "$fe_mono/docs/protocol" "$fe_mono/packages/cloudlands-fe"
+  cp "$script" "$fe_mono/scripts/auto-bump-submodules.sh"
+  cp "$repo_root/scripts/check-protocol-field-parity.mjs" "$fe_mono/scripts/check-protocol-field-parity.mjs"
+  cp "$repo_root/scripts/submodule-ref.mjs" "$fe_mono/scripts/submodule-ref.mjs"
+  cp "$repo_root/scripts/lib/markdown-tables.mjs" "$fe_mono/scripts/lib/markdown-tables.mjs"
+  cat >"$fe_mono/docs/protocol/versioning.md" <<'MD'
+# Protocol Versioning
+
+### Staged row fields (app adoption pending)
+
+Prose before the table.
+
+| Row | Field | Contract | App adoption |
+|---|---|---|---|
+| `AgentLite` | `compactable` | [Resume cost](./methods/agents.md#resume-cost) | [cloudlands-fe#5451](https://github.com/intent-hq/cloudlands-fe/pull/5451) |
+| `AgentLite` | `cloudStart` | [Cloud start](./methods/nodes.md#cloud) | Pending fe PR |
+| `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending fe PR |
+| `Workspace` | `workDone` | [Work done](./methods/workspace.md#work-done) | [cloudlands-fe#4900](https://github.com/intent-hq/cloudlands-fe/pull/4900) |
+MD
+  printf '[submodule "cloudlands-fe"]\n\tpath = packages/cloudlands-fe\n\turl = file://%s\n' "$fe_remote" >"$fe_mono/.gitmodules"
+  git_fx -C "$fe_mono" add -A
+  git_fx -C "$fe_mono" update-index --add --cacheinfo "160000,$fe_c0,packages/cloudlands-fe"
+  git_fx -C "$fe_mono" commit -qm "monorepo at fe ${fe_c0:0:7}"
+
+  git init -q --bare -b main "$fe_origin"
+  cat >"$fe_origin/hooks/pre-receive" <<SH
+#!/usr/bin/env bash
+exec bash "$gh_fixture" --receive
+SH
+  chmod +x "$fe_origin/hooks/pre-receive"
+  git -C "$fe_mono" remote add origin "$fe_origin"
+  git -C "$fe_mono" push -q origin main
+}
+
+run_fe_bump() {
+  set +e
+  (cd "$fe_mono" && env PATH="$bin_dir:$PATH" GH_STUB_DIR="$fe_stub" GH_STUB_ORIGIN="$fe_origin" GH_TEST_LOG="$fe_log" \
+    bash "$fe_mono/scripts/auto-bump-submodules.sh" "$@") >"$temp_dir/fe-stdout" 2>"$temp_dir/fe-stderr"
+  status=$?
+  set -e
+  stdout=$(<"$temp_dir/fe-stdout")
+  stderr=$(<"$temp_dir/fe-stderr")
+}
+
+staged_row_pruned_on_fe_bump() {
+  local fx="$temp_dir/fe-case-1"
+  mkdir -p "$fx"
+  make_fe_bump_fixture "$fx"
+  git -C "$fe_src" push -q "$fe_remote" "$fe_c1:refs/heads/main"
+  run_fe_bump
+  [[ $status == 0 ]] || fail "fe bump exited $status: $stderr"
+  [[ $stderr != *"warning:"* ]] || fail "fe bump warned unexpectedly: $stderr"
+  local bump touched body
+  bump=$(git -C "$fe_origin" rev-parse --verify --quiet "refs/heads/$branch") || fail "no $branch pushed"
+  touched=$(git -C "$fe_origin" diff-tree --no-commit-id --name-only -r "$bump" | sort)
+  [[ $touched == $'docs/protocol/versioning.md\npackages/cloudlands-fe' ]] || fail "unexpected touched paths: $touched"
+  local ver
+  ver=$(git -C "$fe_origin" show "$bump:docs/protocol/versioning.md")
+  [[ $ver != *'`compactable`'* ]] || fail "stale direct AgentLite row was not removed"
+  [[ $ver != *'`cloudStart`'* ]] || fail "stale inherited AgentLite row was not removed"
+  [[ $ver != *'`workDone`'* ]] || fail "stale Workspace row was not removed"
+  [[ $ver == *'`submodules`'* ]] || fail "pending staged row was wrongly removed"
+  body=$(git -C "$fe_origin" log -1 --format=%b "$bump")
+  [[ $body == *'AgentLite.compactable'* && $body == *'Workspace.workDone'* ]] || fail "commit body missing pruned rows: $body"
+  grep -q 'stale staged row field' "$fe_stub/body" || fail "PR body missing pruned rows note: $(<"$fe_stub/body")"
+
+  # Land bump on main; next fe commit adopts nothing -> versioning.md untouched.
+  git -C "$fe_mono" fetch -q origin "refs/heads/$branch"
+  git -C "$fe_mono" reset -q --hard FETCH_HEAD
+  git -C "$fe_mono" push -q origin HEAD:main
+  git -C "$fe_origin" update-ref -d "refs/heads/$branch"
+  rm -rf "$fe_stub" && mkdir -p "$fe_stub" && : >"$fe_log"
+  git -C "$fe_src" push -q "$fe_remote" "$fe_c2:refs/heads/main"
+  run_fe_bump
+  [[ $status == 0 ]] || fail "no-op fe bump exited $status: $stderr"
+  bump=$(git -C "$fe_origin" rev-parse --verify --quiet "refs/heads/$branch") || fail "no second $branch pushed"
+  touched=$(git -C "$fe_origin" diff-tree --no-commit-id --name-only -r "$bump" | sort)
+  [[ $touched == 'packages/cloudlands-fe' ]] || fail "no-op fe bump touched extra paths: $touched"
+  ! grep -q 'stale staged row' "$fe_stub/body" || fail "no-op fe bump PR body claimed pruning"
+
+  # Land bump on main; fe_c3 adopts the last pending row -> empty valid table.
+  git -C "$fe_mono" fetch -q origin "refs/heads/$branch"
+  git -C "$fe_mono" reset -q --hard FETCH_HEAD
+  git -C "$fe_mono" push -q origin HEAD:main
+  git -C "$fe_origin" update-ref -d "refs/heads/$branch"
+  rm -rf "$fe_stub" && mkdir -p "$fe_stub" && : >"$fe_log"
+  git -C "$fe_src" push -q "$fe_remote" "$fe_c3:refs/heads/main"
+  run_fe_bump
+  [[ $status == 0 ]] || fail "final fe bump exited $status: $stderr"
+  bump=$(git -C "$fe_origin" rev-parse --verify --quiet "refs/heads/$branch") || fail "no third $branch pushed"
+  ver=$(git -C "$fe_origin" show "$bump:docs/protocol/versioning.md")
+  [[ $ver != *'`submodules`'* ]] || fail "last stale staged row was not removed"
+  [[ $ver == *'| Row | Field | Contract | App adoption |'* && $ver == *'|---|---|---|---|'* ]] || fail "table header/separator lost: $ver"
+}
+
+staged_row_prune_fail_soft() {
+  local fx="$temp_dir/fe-case-fault" fault bump touched
+  mkdir -p "$fx"
+  make_fe_bump_fixture "$fx"
+  git -C "$fe_src" push -q "$fe_remote" "$fe_c1:refs/heads/main"
+  for fault in "hash-object -w" "update-index --cacheinfo 100644,"; do
+    rm -rf "$fe_stub" && mkdir -p "$fe_stub" && : >"$fe_log"
+    GIT_STUB_FAIL="$fault" run_fe_bump
+    [[ $status == 0 ]] || fail "fe bump with failing 'git $fault' exited $status: $stderr"
+    [[ $stderr == *"warning: could not "*"docs/protocol/versioning.md"* ]] || fail "failing 'git $fault' did not warn: $stderr"
+    bump=$(git -C "$fe_origin" rev-parse --verify --quiet "refs/heads/$branch") || fail "failing 'git $fault' pushed no $branch"
+    touched=$(git -C "$fe_origin" diff-tree --no-commit-id --name-only -r "$bump" | sort)
+    [[ $touched == 'packages/cloudlands-fe' ]] || fail "failing 'git $fault' touched: $touched"
+    ! grep -q 'stale staged row' "$fe_stub/body" || fail "failing 'git $fault' PR body claimed pruning"
+    git -C "$fe_origin" update-ref -d "refs/heads/$branch"
+  done
+}
+
 run_case 'queued PR with a newer tip defers before push' queued_new_tip
 run_case 'enqueue after preflight defers only the queue rejection' enqueue_after_check
 run_case 'queued identical-tree rerun preserves PR metadata' queued_identical_tree
@@ -641,6 +814,8 @@ run_case 'workflow continuation filters match only main gitlinks' workflow_filte
 run_case 'workflow checks out current main' workflow_checkout
 run_case 'workflow retains dispatches, cron, PAT, and serialization' workflow_existing_guards
 run_case 'merge event automatically carries pending tips and stops when current' automatic_continuation
+run_case 'cloudlands-fe bump drops stale staged rows and keeps pending ones' staged_row_pruned_on_fe_bump
+run_case 'staged-row pruning failures stay fail-soft on cloudlands-fe bump' staged_row_prune_fail_soft
 
 [[ $failures == 0 ]] || fail "$failures regression case(s) failed"
 echo "auto-bump-submodules tests passed"

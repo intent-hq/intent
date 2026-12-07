@@ -16,6 +16,7 @@ import {
   STAGED_DOC,
   STAGED_HEADING,
   comparePair,
+  extractDocumentedRowFields,
   extractRustFields,
   extractTsKeys,
   formatDiagnostic,
@@ -23,7 +24,10 @@ import {
   formatRefOffPinWarning,
   inheritedTsKeys,
   interfaceHeritage,
+  listTsFiles,
   parseStagedFields,
+  pruneStagedFields,
+  removeStagedRows,
   runChecks,
   toCamelCase,
 } from './check-protocol-field-parity.mjs';
@@ -1701,4 +1705,268 @@ test('only the live z.infer alias makes a schema the base', () => {
   const result = inheritedTsKeys(inheritPair(NODE_BASE), INHERIT_TS, [changed]);
   assert.match(result.errors[0].message, /z\.infer<typeof NodeFieldsSchema> not found/);
   assert.deepEqual(result.keys, []);
+});
+
+// ---- Stale staged-row pruning and docs-PR staging enforcement ----
+
+test('comparePair marks a staged field as stale when TS declares it even before Rust emits it', () => {
+  const ts = TS_FULL.replace('  id: string;\n', '  id: string;\n  upcoming?: boolean;\n');
+  const diags = comparePair(pair(), RUST, ts, stagedEntry('upcoming'));
+  assert.equal(diags.length, 1);
+  assert.equal(diags[0].severity, 'warning');
+  assert.deepEqual(diags[0].staleStaged, { struct: 'Row', wire: 'upcoming' });
+  assert.match(diags[0].message, /stale staged field upcoming — Row now declares it/);
+});
+
+test('listTsFiles returns deduplicated cloudlands-fe paths including inherits', async () => {
+  const files = listTsFiles();
+  assert.deepEqual(files, [
+    'src/shared/types/agent-session.ts',
+    'src/shared/types/agent-node.ts',
+    'src/shared/types.ts',
+  ]);
+  const { code, stdout, stderr } = await runCli('--list-ts-files');
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(stdout.trim().split('\n'), files);
+});
+
+test('removeStagedRows drops only the named 1-based lines and preserves formatting', () => {
+  const doc = stagedDoc([
+    ['`AgentLite`', '`first`', LINK, 'fe#1'],
+    ['`AgentLite`', '`second`', LINK, 'fe#2'],
+    ['`Workspace`', '`third`', LINK, 'fe#3'],
+  ]);
+  const lines = doc.split('\n');
+  const secondLine = lines.findIndex((l) => l.includes('`second`')) + 1;
+  const pruned = removeStagedRows(doc, new Set([secondLine]));
+  assert.ok(!pruned.includes('`second`'));
+  assert.ok(pruned.includes('`first`'));
+  assert.ok(pruned.includes('`third`'));
+  assert.equal(pruned.endsWith('\n'), doc.endsWith('\n'));
+  assert.equal(removeStagedRows(doc, new Set()), doc);
+});
+
+test('pruneStagedFields drops direct and inherited stale rows without requiring .git, and keeps pending rows', async (t) => {
+  const root = await fixture(t, {
+    [STAGED_DOC]: stagedDoc([
+      ['`AgentLite`', '`compactable`', LINK, 'cloudlands-fe#5451'],
+      ['`AgentLite`', '`cloudStart`', LINK, 'cloudlands-fe#4000'],
+      ['`AgentLite`', '`submodules`', LINK, 'pending'],
+      ['`Workspace`', '`workDone`', LINK, 'cloudlands-fe#4900'],
+      ['`Workspace`', '`attentionReminder`', LINK, 'pending'],
+    ]),
+    // Note: no packages/cloudlands-fe/.git (mirrors auto-bump single-blob extraction).
+    'packages/cloudlands-fe/src/shared/types/agent-session.ts': [
+      'export interface AgentSession extends AgentNodeFields {',
+      '  id: string;',
+      '  compactable?: true;',
+      '}',
+      '',
+    ].join('\n'),
+    'packages/cloudlands-fe/src/shared/types/agent-node.ts': [
+      'export const AgentNodeFieldsSchema = z.object({',
+      '  cloudStart: z.object({ step: z.string() }).optional(),',
+      '});',
+      'export type AgentNodeFields = z.infer<typeof AgentNodeFieldsSchema>;',
+      '',
+    ].join('\n'),
+    'packages/cloudlands-fe/src/shared/types.ts': [
+      'export interface Workspace {',
+      '  id: string;',
+      '  workDone?: boolean;',
+      '}',
+      '',
+    ].join('\n'),
+  });
+
+  const { code, stdout, stderr } = await runCli('--prune-staged', root);
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /Pruned 3 stale staged row\(s\) from docs\/protocol\/versioning\.md: AgentLite\.compactable, AgentLite\.cloudStart, Workspace\.workDone\./);
+  const after = await fs.readFile(path.join(root, STAGED_DOC), 'utf8');
+  assert.ok(!after.includes('`compactable`'));
+  assert.ok(!after.includes('`cloudStart`'));
+  assert.ok(!after.includes('`workDone`'));
+  assert.ok(after.includes('`submodules`'));
+  assert.ok(after.includes('`attentionReminder`'));
+  assert.deepEqual(parseStagedFields(after).errors, []);
+
+  // Second run is a no-op.
+  const second = await pruneStagedFields(root);
+  assert.deepEqual(second.errors, []);
+  assert.deepEqual(second.removed, []);
+  assert.equal(second.wrote, false);
+});
+
+test('pruneStagedFields leaves a valid empty table when all staged rows are removed', async (t) => {
+  const root = await fixture(t, {
+    [STAGED_DOC]: stagedDoc([['`Workspace`', '`workDone`', LINK, 'cloudlands-fe#1']]),
+    'packages/cloudlands-fe/src/shared/types.ts': 'export interface Workspace {\n  id: string;\n  workDone?: boolean;\n}\n',
+  });
+  const res = await pruneStagedFields(root);
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.removed.length, 1);
+  assert.equal(res.wrote, true);
+  const after = await fs.readFile(path.join(root, STAGED_DOC), 'utf8');
+  const parsed = parseStagedFields(after);
+  assert.deepEqual(parsed.errors, []);
+  assert.equal(parsed.staged.size, 0);
+});
+
+test('pruneStagedFields fails closed without modifying versioning.md on malformed table or missing TS file', async (t) => {
+  const badDoc = stagedDoc([['`Workspace`', '`workDone`', 'not a link', '']]);
+  const badRoot = await fixture(t, { [STAGED_DOC]: badDoc });
+  const badRes = await pruneStagedFields(badRoot);
+  assert.ok(badRes.errors.length > 0);
+  assert.equal(badRes.wrote, false);
+  assert.equal(await fs.readFile(path.join(badRoot, STAGED_DOC), 'utf8'), badDoc);
+
+  const missingTsDoc = stagedDoc([['`Workspace`', '`workDone`', LINK, 'fe#1']]);
+  const missingRoot = await fixture(t, { [STAGED_DOC]: missingTsDoc });
+  const { code, stderr } = await runCli('--prune-staged', missingRoot);
+  assert.equal(code, 1);
+  assert.match(stderr, /cannot read packages\/cloudlands-fe\/src\/shared\/types\.ts/);
+  assert.equal(await fs.readFile(path.join(missingRoot, STAGED_DOC), 'utf8'), missingTsDoc);
+});
+
+test('extractDocumentedRowFields extracts dotted, agent.list bullet, and Workspace list fields without false positives', () => {
+  const docs = [
+    {
+      file: STAGED_DOC,
+      markdown: [
+        '# Versioning',
+        '',
+        '**Version 17.0 — CoW isolation setting retirement (breaking).**',
+        'Old behavior retired. `Workspace.cowSupported` and `system.capabilities.cowSupported` are',
+        'removed.',
+        '',
+        '**Within 18.1 — additive.**',
+        'Adds `AgentLite.steerable` and [link](https://example.com/Workspace.ignoredUrl).',
+        '',
+        '```ts',
+        'const x = AgentLite.inCodeFence;',
+        '```',
+        '',
+        `### ${STAGED_HEADING}`,
+        '',
+        '| Row | Field | Contract | App adoption |',
+        '|---|---|---|---|',
+        '| `AgentLite` | `onlyInStagedTable` | [§5.5](./methods/agents.md) | pending |',
+        '',
+      ].join('\n'),
+    },
+    {
+      file: 'docs/protocol/methods/agents.md',
+      markdown: [
+        '| Method | Params | Result |',
+        '| --- | --- | --- |',
+        '| agent.list | workspaceId (req), retiredOnly? *(v8.3)*, scope? | { agents: AgentLite[], retiredCount, scopeCounts } |',
+        '',
+        '**`agent.list` details.**',
+        '',
+        '- **Retired-bin read:** `retiredOnly: true` filters.',
+        '- **`retiredCount` (v8.3):** count.',
+        '- **`goal` (additive):** user goal.',
+        '- **`permissionPolicy` / `effectivePermissionPolicy` (additive):** policy.',
+        '- **Compact command (resume cost, additive):** `compactable: true` is present.',
+        '- **Cache expiry:** `contextUsage.cacheExpiresAt?` is nested.',
+        '- **Plain prose bullet:** nothing declared here.',
+        '',
+        '**`agent.getConversation` details.**',
+        '',
+        '- **`notAnAgentLiteField` (additive):** belongs to getConversation, not agent.list.',
+        '',
+      ].join('\n'),
+    },
+    {
+      file: 'docs/protocol/methods/workspace.md',
+      markdown: [
+        '**Workspace status fields (new in intentd).**',
+        '',
+        '- `activity` — derived.',
+        '- `workDone?` <a id="work-done"></a> — stored flag.',
+        '',
+        '**`status` wire form.** Optional',
+        '`Workspace` fields (`statusMessage`, `parentWorkspaceId`, `pullRequestsTotal` (list rows only, see `notAField`),',
+        '`retiredAt`, …) are omitted when absent.',
+        '',
+      ].join('\n'),
+    },
+  ];
+
+  const found = extractDocumentedRowFields(docs);
+  const keys = found.map((f) => `${f.struct}.${f.field}`);
+  assert.deepEqual(keys.sort(), [
+    'AgentLite.compactable',
+    'AgentLite.effectivePermissionPolicy',
+    'AgentLite.goal',
+    'AgentLite.permissionPolicy',
+    'AgentLite.steerable',
+    'Workspace.activity',
+    'Workspace.parentWorkspaceId',
+    'Workspace.pullRequestsTotal',
+    'Workspace.retiredAt',
+    'Workspace.statusMessage',
+    'Workspace.workDone',
+  ]);
+});
+
+test('CLI: a docs-only AgentLite or Workspace field addition without a staged row fails and passes once staged', async (t) => {
+  const baseFiles = {
+    'packages/intentd/.git': 'gitdir: ../../.git/modules/packages/intentd\n',
+    [PAIRS[0].rust.file]: [
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct AgentLite {',
+      '    pub id: String,',
+      '}',
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct Workspace {',
+      '    pub id: String,',
+      '}',
+      '',
+    ].join('\n'),
+    'packages/cloudlands-fe/.git': 'gitdir: ../../.git/modules/packages/cloudlands-fe\n',
+    [PAIRS[0].ts.file]: 'export interface AgentSession {\n  id: string;\n}\n',
+    [PAIRS[1].ts.file]: 'export interface Workspace {\n  id: string;\n}\n',
+    'docs/protocol/methods/agents.md': [
+      '| Method | Params | Result |',
+      '| --- | --- | --- |',
+      '| agent.list | workspaceId (req) | { agents: AgentLite[], retiredCount } |',
+      '',
+      '**`agent.list` details.**',
+      '',
+      '- **Compact command (resume cost, additive):** `compactable: true` is present.',
+      '',
+    ].join('\n'),
+    'docs/protocol/methods/workspace.md': [
+      '**Workspace status fields (new in intentd).**',
+      '',
+      '- `workDone?` — stored flag.',
+      '',
+    ].join('\n'),
+    'docs/protocol/06-events.md': 'Carries `AgentLite.contextUsage` (ignored) and `Workspace.brandNew`.\n',
+  };
+
+  // Without staged rows: compactable, workDone, and brandNew all fail; contextUsage is in PAIRS.ignore so it passes.
+  const unstaged = await fixture(t, baseFiles);
+  const failRes = await runCli(unstaged);
+  assert.equal(failRes.code, 1);
+  assert.match(failRes.stderr, /docs\/protocol\/methods\/agents\.md:7: error: AgentLite → AgentSession: documented row field AgentLite\.compactable is not declared by AgentSession .*; add a row to the "Staged row fields \(app adoption pending\)" table of docs\/protocol\/versioning\.md in this docs PR/);
+  assert.match(failRes.stderr, /docs\/protocol\/methods\/workspace\.md:3: error: Workspace → Workspace: documented row field Workspace\.workDone is not declared by Workspace/);
+  assert.match(failRes.stderr, /docs\/protocol\/06-events\.md:1: error: Workspace → Workspace: documented row field Workspace\.brandNew is not declared by Workspace/);
+  assert.doesNotMatch(failRes.stderr, /: error: .*contextUsage/);
+  assert.match(failRes.stderr, /check-protocol-field-parity: 3 error\(s\)/);
+
+  // Adding the three staged rows in the same docs PR makes the check pass (warnings only).
+  const staged = await fixture(t, {
+    ...baseFiles,
+    [STAGED_DOC]: stagedDoc([
+      ['`AgentLite`', '`compactable`', LINK, 'pending fe PR'],
+      ['`Workspace`', '`workDone`', LINK, 'pending fe PR'],
+      ['`Workspace`', '`brandNew`', LINK, 'pending fe PR'],
+    ]),
+  });
+  const passRes = await runCli(staged);
+  assert.equal(passRes.code, 0, passRes.stderr);
+  assert.doesNotMatch(passRes.stderr, /: error: /);
+  assert.match(passRes.stdout, /Protocol field parity holds for 2 pair\(s\)/);
 });
