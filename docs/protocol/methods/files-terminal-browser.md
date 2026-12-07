@@ -1093,6 +1093,44 @@ agents can branch on it:
 | `file-pull-unsupported` | The source's machine runs a link protocol below 16; the message names the machine to update |
 | `remote-agent-unsupported` | A remote caller on a machine or backend too old for `ws.file.pull` |
 
+### Agent file publish
+
+`ws.file.publish({ path, originalName?, mimeType? }) → { assetId, url, originalName, mimeType, size, markdownLink }`
+copies a regular file from the calling agent's checkout into the workspace's durable
+asset store on the backend (`assets_root/<workspaceId>/`) and returns a
+`workspace-asset://<workspaceId>/<assetId>` URL that remains viewable and downloadable
+in the app even after a remote sandbox or checkout is gone. It is MCP-only (no public
+wire method, like `ws.file.pull`) and needs an agent caller.
+
+- **`path`** (required) is relative to the calling agent's checkout and follows the same
+  checkout confinement rules as `ws.file.pull` (no `..`, no absolute paths, no `.git`,
+  no symlinks resolving outside the checkout; must be a regular file).
+- **`originalName`** (optional) overrides the stored display/download filename in
+  `<assetId>.meta.json` (defaults to the basename of `path`).
+- **`mimeType`** (optional) overrides the inferred MIME type; parameterized or malformed
+  values are rejected. When omitted, the backend infers `mimeType` from `path`'s
+  extension and file signature, falling back to `application/octet-stream`.
+- **Transfer & cap.** For a remote agent, the call forwards to the backend as
+  `file.publish` over `workspace.call`, and the backend pulls the file from the agent's
+  checkout in 4 MiB chunks using [`checkoutRead`](../node-link.md#checkout-files-nodeprotocol-16)
+  (bypassing the 8 MiB single-frame link cap and keeping file bytes out of the LLM
+  context). Up to 100 MiB (104857600 bytes) per published file.
+- **Result.** `assetId` preserves a safe extension derived from `mimeType` or
+  `originalName`, `url` is `workspace-asset://<workspaceId>/<assetId>`, `size` is the
+  raw byte length, and `markdownLink` is a Markdown image embed (`![label](workspace-asset://...)`)
+  for inline images/videos or a Markdown link (`[label](workspace-asset://...)`) for documents
+  and binary files.
+
+**Automatic remote artifact transfer.** When an isolated remote agent (one not working
+in the workspace home's checkout) finishes a turn or writes a note (`note.create`,
+`note.setContent`, `note.add`, `note.edit`, `note.editLines`), the backend also scans
+for workspace-local links (`intent://local/file/...`, `workspace-file://...`,
+`ws-block:video`, and relative markdown links/images) pointing at media, document, or
+binary artifacts in that agent's checkout. Matching files within the eager caps
+(25 MiB per file, 100 MiB total, 32 files, 30 s budget) are pulled via `checkoutRead`,
+saved in the workspace asset store, and rewritten to `workspace-asset://` URLs
+fail-soft before persistence. Source-code links are left untouched.
+
 ### 5.13 Interactive `terminal.*`
 
 > **Workspace homes.** On an orchestrator with `workspaceHomes: 1`, a workspace's
