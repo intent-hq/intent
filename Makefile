@@ -347,8 +347,9 @@ check-makefile-targets: ensure-intentd-submodule ## Check Makefile-referenced in
 # monorepo main; a field that passes there is a pin-drift warning, not an error.
 # PARITY_BASE= keeps the strict comparison against this worktree's docs and pins.
 PARITY_BASE ?= $(if $(filter-out false 0,$(CI)),,origin/main)
-check-protocol-field-parity: ensure-intentd-submodule ensure-fe-submodule ## Check intentd row struct fields against the cloudlands-fe types that consume them (PARITY_BASE=<ref> for off-pin checkouts, default origin/main)
-	@node scripts/check-protocol-field-parity.mjs --intentd-dir "$(INTENTD_DIR)" --fe-dir "$(FE_DIR)" $(if $(PARITY_BASE),--base "$(PARITY_BASE)")$(CHECK_DEFER_PARITY)
+CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM ?=
+check-protocol-field-parity: ensure-intentd-submodule ensure-fe-submodule ## Check intentd row struct fields against the cloudlands-fe types that consume them (PARITY_BASE=<ref> for off-pin checkouts, default origin/main; CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM=1 warns on docs-only row-field mismatches)
+	@node scripts/check-protocol-field-parity.mjs --intentd-dir "$(INTENTD_DIR)" --fe-dir "$(FE_DIR)" $(if $(PARITY_BASE),--base "$(PARITY_BASE)") $(if $(filter 1,$(CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM)),--upstream)$(CHECK_DEFER_PARITY)
 
 # Every agentFeatures.* setting intentd registers for settings.list must have a
 # Settings -> Agent features toggle in cloudlands-fe (FEATURE_PATHS / FEATURES),

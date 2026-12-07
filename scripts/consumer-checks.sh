@@ -134,6 +134,12 @@ make_args() {
       else
         echo "$1"
       fi ;;
+    check-protocol-field-parity)
+      if [ "$context" = "upstream" ]; then
+        echo "CHECK_PROTOCOL_FIELD_PARITY_UPSTREAM=1 $1"
+      else
+        echo "$1"
+      fi ;;
     check-app-guide-sources)
       if [ "$context" = "upstream" ]; then
         echo "CHECK_APP_GUIDE_SOURCES_UPSTREAM=1 $1"

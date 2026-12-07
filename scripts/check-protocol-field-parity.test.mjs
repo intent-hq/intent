@@ -1839,6 +1839,9 @@ test('extractDocumentedRowFields extracts dotted, agent.list bullet, and Workspa
         'Old behavior retired. `Workspace.cowSupported` and `system.capabilities.cowSupported` are',
         'removed.',
         '',
+        '**Version 9.0 — CoW support flag (additive).**',
+        'Adds historical `Workspace.cowSupported` before 17.0 retired it.',
+        '',
         '**Within 18.1 — additive.**',
         'Adds `AgentLite.steerable` and [link](https://example.com/Workspace.ignoredUrl).',
         '',
@@ -1866,6 +1869,8 @@ test('extractDocumentedRowFields extracts dotted, agent.list bullet, and Workspa
         '- **Retired-bin read:** `retiredOnly: true` filters.',
         '- **`retiredCount` (v8.3):** count.',
         '- **`goal` (additive):** user goal.',
+        '- **`lastMessageRole` ([intent-hq/intentd#807](https://github.com/intent-hq/intentd/pull/807), additive):** role.',
+        '- **`lastMessageId` ([intent-hq/intentd#1039](https://github.com/intent-hq/intentd/pull/1039), additive; [monorepo#1597](https://github.com/intent-hq/monorepo/issues/1597)):** id.',
         '- **`permissionPolicy` / `effectivePermissionPolicy` (additive):** policy.',
         '- **Compact command (resume cost, additive):** `compactable: true` is present.',
         '- **Cache expiry:** `contextUsage.cacheExpiresAt?` is nested.',
@@ -1899,6 +1904,8 @@ test('extractDocumentedRowFields extracts dotted, agent.list bullet, and Workspa
     'AgentLite.compactable',
     'AgentLite.effectivePermissionPolicy',
     'AgentLite.goal',
+    'AgentLite.lastMessageId',
+    'AgentLite.lastMessageRole',
     'AgentLite.permissionPolicy',
     'AgentLite.steerable',
     'Workspace.activity',
@@ -1908,6 +1915,12 @@ test('extractDocumentedRowFields extracts dotted, agent.list bullet, and Workspa
     'Workspace.statusMessage',
     'Workspace.workDone',
   ]);
+  // A retired field still left in an active contract doc (outside versioning.md) is still reported.
+  const activeDoc = extractDocumentedRowFields([
+    docs[0],
+    { file: 'docs/protocol/methods/workspace.md', markdown: 'Still mentions `Workspace.cowSupported`.\n' },
+  ]);
+  assert.ok(activeDoc.some((f) => f.struct === 'Workspace' && f.field === 'cowSupported'));
 });
 
 test('CLI: a docs-only AgentLite or Workspace field addition without a staged row fails and passes once staged', async (t) => {
@@ -1969,4 +1982,71 @@ test('CLI: a docs-only AgentLite or Workspace field addition without a staged ro
   assert.equal(passRes.code, 0, passRes.stderr);
   assert.doesNotMatch(passRes.stderr, /: error: /);
   assert.match(passRes.stdout, /Protocol field parity holds for 2 pair\(s\)/);
+
+  // Upstream mode downgrades docs-only row-field mismatches to warnings (so component-first removals pass),
+  // while emitted-field mismatches stay hard errors.
+  const upstreamPass = await runCli(unstaged, '--upstream');
+  assert.equal(upstreamPass.code, 0, upstreamPass.stderr);
+  assert.match(upstreamPass.stderr, /docs\/protocol\/methods\/agents\.md:7: warning: AgentLite → AgentSession: documented row field AgentLite\.compactable is not declared by AgentSession/);
+  assert.doesNotMatch(upstreamPass.stderr, /: error: /);
+
+  const upstreamEmitted = await fixture(t, {
+    ...baseFiles,
+    [PAIRS[0].rust.file]: [
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct AgentLite {',
+      '    pub id: String,',
+      '    pub compactable: Option<bool>,',
+      '}',
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct Workspace {',
+      '    pub id: String,',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  const upstreamFail = await runCli(upstreamEmitted, '--upstream');
+  assert.equal(upstreamFail.code, 1);
+  assert.match(upstreamFail.stderr, /: error: AgentLite → AgentSession: emitted field AgentLite\.compactable/);
+});
+
+test('off the intentd pin: documented row fields follow --base pin-drift rules while genuinely unstaged docs stay errors', async (t) => {
+  const { root, pins, advance } = await makeGitRoot(t);
+  const head = await advance();
+  // Document AgentLite.parentAgentId locally (without staging it locally) to mirror an older worktree.
+  await fs.writeFile(path.join(root, 'docs/protocol/06-events.md'), 'Mentions `AgentLite.parentAgentId`.\n');
+
+  // Case 1: origin/main stages parentAgentId -> both emitted and documented errors downgrade to pin-drift warnings.
+  makeBase(root, { files: { [STAGED_DOC]: stagedDoc([AGENT_PARENT_ROW]) }, gitlinks: { 'packages/intentd': head } });
+  const stagedRes = await runCli(root, '--base', 'origin/main');
+  assert.equal(stagedRes.code, 0, stagedRes.stderr);
+  assert.match(stagedRes.stderr, /pin drift: emitted field AgentLite\.parentAgentId/);
+  assert.match(stagedRes.stderr, /pin drift: documented row field AgentLite\.parentAgentId .*: staged in origin\/main:docs\/protocol\/versioning\.md\./);
+  assert.doesNotMatch(stagedRes.stderr, /: error: /);
+
+  // Case 2: origin/main's cloudlands-fe pin declares parentAgentId -> both downgrade to pin-drift warnings.
+  const fe = 'packages/cloudlands-fe';
+  const { ts } = PAIRS[0];
+  const adopted = await commitUnchecked(root, fe, ts.file, (s) => s.replace(`export interface ${ts.type} {\n`, `export interface ${ts.type} {\n  parentAgentId?: string;\n`), pins[fe]);
+  makeBase(root, { gitlinks: { 'packages/intentd': head, [fe]: adopted } });
+  const fePinRes = await runCli(root, '--base', 'origin/main');
+  assert.equal(fePinRes.code, 0, fePinRes.stderr);
+  assert.match(fePinRes.stderr, new RegExp(`pin drift: documented row field AgentLite\\.parentAgentId .*: declared by AgentSession at origin/main's cloudlands-fe pin ${adopted.slice(0, 7)}\\.`));
+  assert.doesNotMatch(fePinRes.stderr, /: error: /);
+
+  // Case 3: a genuinely new unstaged doc field that origin/main neither stages nor declares stays an error.
+  await fs.writeFile(path.join(root, 'docs/protocol/06-events.md'), 'Mentions `AgentLite.parentAgentId` and `AgentLite.brandNew`.\n');
+  const newDocRes = await runCli(root, '--base', 'origin/main');
+  assert.equal(newDocRes.code, 1);
+  assert.match(newDocRes.stderr, /docs\/protocol\/06-events\.md:1: error: AgentLite → AgentSession: documented row field AgentLite\.brandNew/);
+  assert.match(newDocRes.stderr, /also fail against origin\/main/);
+
+  // Case 4: at the pins, a documented field missing locally stays an error even when origin/main stages it.
+  git(path.join(root, 'packages/intentd'), 'checkout', '-q', pins['packages/intentd']);
+  await fs.writeFile(path.join(root, 'docs/protocol/06-events.md'), 'Mentions `AgentLite.parentAgentId`.\n');
+  makeBase(root, { files: { [STAGED_DOC]: stagedDoc([AGENT_PARENT_ROW]) } });
+  const atPinsRes = await runCli(root, '--base', 'origin/main');
+  assert.equal(atPinsRes.code, 1);
+  assert.match(atPinsRes.stderr, /docs\/protocol\/06-events\.md:1: error: AgentLite → AgentSession: documented row field AgentLite\.parentAgentId/);
+  assert.doesNotMatch(atPinsRes.stderr, /pin drift:/);
 });
