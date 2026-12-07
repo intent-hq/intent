@@ -42,6 +42,7 @@
         "isolatedPlacement": 1,
         "lineageSenderVerified": 1,
         "liveState": true,
+        "localRunners": 1,
         "localWhisper": 1,
         "machineOrder": 1,
         "machineStrategy": 1,

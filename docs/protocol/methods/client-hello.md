@@ -307,6 +307,12 @@ on agent create routes and never places such an agent in a shared checkout
 together with `machineOrder: 1`. Clients and agent tools offer the option only when
 it is exactly `1`; it grants no caller authority.
 
+**Local runners (additive, docs first).** Exact integer
+`server.capabilities.localRunners: 1` means a regular daemon gives "This computer"
+isolated checkouts through a second intentd it starts and pairs as an ordinary
+machine ([local runners](./nodes.md#local-runners)). It is advertised only together
+with `isolatedPlacement: 1`; it grants no caller authority.
+
 **Workspace discussions (additive extension).**
 Exactly integer `server.capabilities.discussionConversations: 1` advertises the
 [§5.55 contract](./multiplayer.md#555-workspace-discussions): conversation and

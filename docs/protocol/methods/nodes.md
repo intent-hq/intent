@@ -1006,6 +1006,43 @@ reach the parent through its `head` ref, which is merged as usual. A batch
 `held:conflict` row's `reason` adds that delegating the task with
 `isolated: true` runs it in parallel in its own checkout.
 
+##### Local runners
+
+*(Additive, docs first.)* `client.hello.server.capabilities.localRunners: 1`
+means a regular daemon gives "This computer" isolated checkouts through a
+**local runner**. Only a regular daemon advertises it, together with
+`isolatedPlacement: 1`. The flag grants no authority.
+
+1. **What it is.** A second `intentd serve --node` on the backend's computer,
+   as the same user, with its own data dir `<data dir>/local-runner` (its own store,
+   socket, settings and workspaces). Its listener binds `127.0.0.1` on a port
+   that is free when it starts. It shares the user's home, so sign-ins kept
+   there work; a provider profile's environment is sent with each launch, as
+   on any machine.
+2. **Pairing.** On first use the backend starts it, mints an executor
+   credential over the runner's local socket, and adds it as an ordinary
+   exposed machine named "This computer (isolated)" with host `127.0.0.1`. It
+   is a normal row of `remoteMachines.list` and the ordered list; removing it
+   only means the next isolated create pairs it again. Each agent on it gets
+   its own checkout, as on any machine.
+3. **Use.** Where an isolated create would run on "This computer" (a local
+   parent's place, or the "This computer" row of the walk), the backend
+   starts and pairs the runner if needed and admits the agent on it as
+   `{ target: "remote", nodeId: <runner> }`. A local parent's child starts
+   from the workspace checkout's commit and uncommitted changes (tracked and
+   untracked, ignored files left out), also in each checked-out submodule,
+   copied when it is created; the workspace checkout and its index are not
+   changed. A workspace with no commit yet cannot be copied: the create fails. Its commits come back on
+   its `head` ref.
+4. **Lifetime.** The backend starts the paired runner when it starts, asks it
+   to shut down (`system.shutdown`) when it stops, and reuses a runner that
+   still answers. A runner that does not start or pair within 60 s is a
+   refusal of that row (`placement-unavailable` `machine-unreachable`, naming
+   "This computer (isolated)" and, once paired, its machine id; an empty
+   `nodeId` before that), so the walk tries the next row. For 30 s after a
+   failed start, isolated creates get the same refusal at once instead of
+   another start.
+
 ##### Placement across machines
 
 The agent's provider reference must first pass the **launch rules**, before any

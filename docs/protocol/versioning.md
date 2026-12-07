@@ -87,8 +87,11 @@ a copy of the parent's work instead of the parent's checkout; "This computer" co
 only through a local runner. The `placement-unavailable` reason `no-isolated-place`
 and the `-32602` `isolated-conflict` code are new
 ([isolated sub-agents](./methods/nodes.md#isolated-sub-agents)). Support is detected
-by exact integer `isolatedPlacement: 1`. No store migration and no nodeProtocol
-version.
+by exact integer `isolatedPlacement: 1`. A regular daemon also advertises
+`localRunners: 1`: "This computer" gives isolated checkouts through a second
+intentd under its data dir, paired as an ordinary machine
+([local runners](./methods/nodes.md#local-runners)). No store migration and no
+nodeProtocol version.
 
 Also within 18.1 (behavior change, no new field, so no version bump): **effective
 provider enablement** ([rule](./methods/settings.md#effective-provider-enablement)).
