@@ -5462,6 +5462,11 @@ over the agent's journal and answers provider stop requests on the control lane:
 - For each diverted worker frame, the machine appends a
   `JournalBody::WorkerEvent` record (`kind: "workerEvent"`,
   `connectionGeneration`, optional `sessionId`, `update`, `receivedAtMs`).
+- When a restarted backend connects (`headSession` changes) on **nodeProtocol 25**
+  or later, the machine re-emits `JournalBody::WorkerSession` and the spawn
+  `JournalBody::WorkerEvent` for each still-running worker of surviving agents
+  before journal replay finishes, so the new backend restores its in-memory
+  worker projection even when the original records were already acknowledged.
 - When the provider exits (`JournalBody::Exited`), the backend marks that
   generation disconnected in `AgentWorkers`.
 - To serve `agent.workers.stop`, the backend sends `workerStop`
