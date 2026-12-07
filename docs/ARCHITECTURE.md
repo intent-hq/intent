@@ -1355,7 +1355,8 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Tenant state | [intentd#3836](https://github.com/intent-hq/intentd/pull/3836) | `intent-store/src/tenant_state.rs`, `postgres/lease.rs`, `intentd-orchestrator/src/serve.rs` |
 | Settings and GitLab pair in the store | [intentd#3780](https://github.com/intent-hq/intentd/pull/3780) | `intent-services/src/settings_registry.rs`, `settings_store_follower.rs`, `intent-store/src/postgres/tenant_config.rs` |
 | Agent queues from the store | [intentd#3782](https://github.com/intent-hq/intentd/pull/3782) | `intent-store/src/agent_queue_merge.rs`, `agent_queue_repo.rs`, `intent-services/src/agent_ops.rs` |
-| Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089) | `intent-store/src/job_repo.rs`, `postgres/jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `retention.rs` |
+| Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089), [#4101](https://github.com/intent-hq/intentd/pull/4101), [#4141](https://github.com/intent-hq/intentd/pull/4141), [#4157](https://github.com/intent-hq/intentd/pull/4157), [#4159](https://github.com/intent-hq/intentd/pull/4159), [#4163](https://github.com/intent-hq/intentd/pull/4163), [#4171](https://github.com/intent-hq/intentd/pull/4171), [#4156](https://github.com/intent-hq/intentd/pull/4156) | `intent-store/src/job_repo.rs`, `postgres/jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `retention.rs`, `intent-app/src/tenant.rs` (`shared_jobs`) |
+| Graceful owner hand-off (off by default) | [intentd#4100](https://github.com/intent-hq/intentd/pull/4100) | `intentd-orchestrator/src/lib.rs` (`HANDOFF_ENV`, `StopMode`), `src/main.rs` (`stop_all`, `release`), `intent-app/src/tenant.rs` (`JobRunnerSlot`), `tests/owner_handoff.rs` |
 | Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-orchestrator/tests/request_write_scope.rs` |
 | Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064) | `intentd-orchestrator/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`), `intentd-orchestrator/tests/replica_two_process_e2e.rs` |
 
@@ -1458,13 +1459,11 @@ not depend on which process owns the tenant.
    renewal does not answer before expiry, its `LeaseFence` fires and the
    held work stops. `release` frees the key on a clean stop.
 6. Users:
-   1. `spawn_token_usage_scan_loop` (scope `"token-usage-scan"`): a process
-      without the lease skips the tick.
-   2. Machine link ownership (scope `"machine-link"`, below).
-   3. Tenant ownership (scope `"tenant"`, below).
-   4. Delivery claims (scopes `"completion-watch"` and
+   1. Machine link ownership (scope `"machine-link"`, below).
+   2. Tenant ownership (scope `"tenant"`, below).
+   3. Delivery claims (scopes `"completion-watch"` and
       `"delegation-group"`, below).
-   5. Lifecycle gates (`intent-store/src/lifecycle_leases.rs`, Postgres
+   4. Lifecycle gates (`intent-store/src/lifecycle_leases.rs`, Postgres
       only): scopes `"agent-retirement"`, `"workspace-retirement"`,
       `"archive-fence"` and `"workspace-deletion"`, taken after the
       in-process lock. While the deletion lease is live, it refuses agent
@@ -1476,25 +1475,25 @@ not depend on which process owns the tenant.
       the TTL; work outside the store (stopping runtimes, publishing events,
       deleting folders) stops only at the next lease check. SQLite keeps
       the local gates and takes no lifecycle lease.
-   6. Single-flight work: `"pr-refresh"` (per workspace and root),
+   5. Single-flight work: `"pr-refresh"` (per workspace and root),
       `"pr-monitor-poll"` (per monitor; the row is re-read after taking the
       lease) and `"gitlab-credential-refresh"` (per host, plus a version
       check on the stored refresh token; a token a peer already rotated is a
       transient error, not a disconnect).
-   7. Background jobs (scopes `"job.<kind>"`, see
-      [Background jobs](#background-jobs)): taken only through
-      `acquire_job_lease`, under the per-tenant job cap.
+   6. Background jobs (scopes `"job.<kind>"`, see
+      [Background jobs](#background-jobs)): taken only through the job
+      store, under the job cap. The token-usage scan is one of them; its
+      own `"token-usage-scan"` scope is gone.
 7. `LeaseKeeper::guard_writes(fut)` makes every owner-checked Postgres
    write inside `fut` guard the lease in its own transaction, so work that
    lost its lease writes nothing late.
 
 Limits:
 
-1. The other 21 tenant loops do not use leases yet. Event retention and the
-   idempotency reap run as [background jobs](#background-jobs).
-2. The token-usage scan's writes still go through `begin_write`, so they
-   still pass the tenant-owner fence.
-3. The SQLite `guard_lease` is a check when the write starts, not a row
+1. The tenant loops in `BACKGROUND_LOOPS` (`intent-app/src/tenant.rs`) do
+   not use leases yet. The work in the
+   [jobs table](#background-jobs) runs as jobs.
+2. The SQLite `guard_lease` is a check when the write starts, not a row
    lock. That is enough for one process.
 
 ### Background jobs
@@ -1547,45 +1546,109 @@ then on each pass reads the due jobs of its kinds (oldest first, up to
 job lease (`tenant_cap`, default 2), keeps it with a `LeaseKeeper`, calls
 `start_job` with the retry time, and runs the handler on its own task inside
 `guard_writes`. The result goes to `finish_job`, then the lease is released.
-The runner sleeps until the next due time, clamped to 1 s and 30 s, or until
-a run ends.
+The runner sleeps until the next due time, clamped to `poll_min` (1 s) and
+`poll_max` (30 s), or until a run ends.
 
 1. **Backoff:** 30 s doubling, capped at the period (1 h for a one-shot job),
    with ±10 % jitter. A periodic job never goes dead.
 2. **Seeding:** a seed the store refuses for a shape change drops that kind
-   with a WARN; the other kinds run.
-3. **Stopping:** the settings drain stops taking jobs, cancels running
-   handlers at their next await and releases their leases within 5 s; a
-   cancelled run records nothing and is due again at its retry time. The
-   tenant's self-fence and a `NotOwner` refusal stop the runner. While the
-   tenant is not `open`, the runner takes no job and polls every 30 s.
-4. **Replicas** never run jobs: `spawn_job_runner` calls `refuse_owner_start`
+   with a WARN; the other kinds run. `JobHandler::wanted` (default true) is
+   asked once per runner start, before the seed: a handler that is not
+   wanted seeds nothing. A job with `JobSpec::with_revive_dead` is made
+   `scheduled` again on each runner start when it is `dead`
+   (`Store::revive_dead_job`: attempt 0, due after its first delay); a
+   pending row keeps its due time and attempts.
+3. **Held jobs (lease-expiry wake):** when a pass leaves a due job untaken
+   because another runner holds its job lease or the cap has no free place,
+   the runner sleeps until the tenant's earliest live job lease lapses
+   (`Store::next_job_lease_expiry_in`, any job kind, any process; the
+   database clock on Postgres, the in-process lease map on SQLite), clamped
+   to `poll_min` and `poll_max`. A lease that lapsed during the pass, or no
+   live job lease, gives `poll_min`. A live holder renews before its expiry,
+   so the runner finds the job held again and sleeps again. After a failed
+   take (a store error, or a job no longer due at its start) or a read
+   error, it sleeps `poll_max`, so a write that keeps failing is not retried
+   every second. A job of a killed runner therefore runs again soon after
+   its lease TTL (60 s), not up to `poll_max` later.
+4. **Stopping:** the settings drain stops taking jobs, cancels running
+   handlers at their next await and releases their leases within
+   `stop_grace` (5 s); a cancelled run records nothing and is due again at
+   its retry time. The tenant's self-fence and a `NotOwner` refusal stop the
+   runner. While the tenant is not `open`, the runner takes no job and polls
+   every `poll_max`.
+5. **Graceful stop:** the runner is held in a `JobRunnerSlot`
+   (`intent-app/src/tenant.rs`). `JobRunnerSlot::stop` starts the settings
+   drain and waits for the runner to end, so its runs release their job
+   leases and the next owner takes those jobs at once. Past
+   `2 × stop_grace + 1 s` it aborts the runner, and its leases lapse after
+   their TTL. The orchestrator's tenant drain (`ServedTenant::drain`) and the
+   desktop daemon's drain call it before they abort the loops, on a close and
+   on a hand-off. The self-fence aborts the runner and does not wait for this
+   join; the fence refuses the releases.
+6. **Replicas** never run jobs: `spawn_job_runner` calls `refuse_owner_start`
    first and returns `None`.
 
 **Jobs today.** A tenant runtime starts one job runner
 (`intent_app::tenant::start_job_runner`) with the orchestrator's two store
-sweeps (`intent-services/src/retention.rs`):
+sweeps (`intent-services/src/retention.rs`) and the shared jobs
+(`intent_app::tenant::shared_jobs`). The desktop daemon starts one runner
+with the shared jobs only (`start_daemon_job_runner`, no switch). The shared
+jobs that need orchestration (`orchestration` admission) do not run in node
+mode; there the desktop runner runs only the attachment sweep and the
+identity refresh.
 
-| Kind | Handler | First run | Next run |
-|---|---|---|---|
-| `store.event-retention` | `EventRetentionJob`: one retention tick with the live `events.streamRetentionHours` and tool-payload settings | 30 s after the row is first seeded | the retention interval for the hours read on that run (period 1 h) |
-| `store.idempotency-reap` | `IdempotencyReapJob`: one reap of idempotency keys and usage-rate buckets past their retention | at once | its period, 1 h |
+| Kind | Handler | Runs on | First run | Next run |
+|---|---|---|---|---|
+| `store.event-retention` | `EventRetentionJob`: one retention tick with the live `events.streamRetentionHours` and tool-payload settings | orchestrator | 30 s after the row is first seeded | the retention interval for the hours read on that run (period 1 h) |
+| `store.idempotency-reap` | `IdempotencyReapJob`: one reap of idempotency keys and usage-rate buckets past their retention | orchestrator | at once | its period, 1 h |
+| `store.attachment-idempotency-sweep` | `AttachmentIdempotencySweepJob`: deletes expired attachment idempotency bindings (7-day retention), never the attachment rows | both daemons, node mode too | 30 s after the row is first seeded | its period, 24 h |
+| `identity.primary-refresh` (one-shot) | `PrimaryIdentityRefreshJob`: a linked primary principal needs nothing; an unlinked one gets one bounded identity refresh from the selected forge | both daemons, node mode too, only while the daemon holds a forge credential (`wanted`, a local lookup) | at once | none: success deletes the row; a failure backs off and goes `dead` after 5 attempts; revived on the next runner start |
+| `usage.token-scan` | `TokenUsageScanJob`: one token-usage reconciliation sweep (watermark skip, zero-regression guard, 50 ms pause between workspaces) | both daemons, with orchestration | 300 s after the row is first seeded | its period, 300 s |
+| `workspace.auto-archive` | `AutoArchiveJob`: one sweep with the live `workspace.autoArchiveIdleAfterDays` (0: archives nothing) | both daemons, with orchestration | 180 s after the row is first seeded | its period, 1 h |
+| `workspace.auto-retire` | `AutoRetireJob`: one purge sweep with the live `workspace.purgeArchivedAfterDays` (absent: purges nothing) | both daemons, with orchestration | 120 s after the row is first seeded | its period, 1 h |
+| `jobs.reconcile-keyed` | `ReconcileKeyedJobsJob`: reconciles the rows of the keyed job kinds (none yet) | both daemons, with orchestration | at once | its period, 1 h |
 
-Both delete by cutoff in bounded batches, so a repeated run deletes nothing
-extra. A failed sweep is logged at WARN and the run still succeeds. The job
-rows keep their due times, so the cadence survives a restart or a takeover:
-an overdue sweep runs on the next holder's first pass. The desktop daemon
-still runs its own retention and reaper loops, which also run SQLite vacuum
-and optimize. A tenant stop aborts the runner with the tenant's other loops,
-so a run in flight keeps its job lease until the TTL (60 s), and the next
-holder takes that job only after it lapses.
+1. **Repeats are safe.** The store sweeps delete by cutoff in bounded
+   batches, so a repeated run deletes nothing extra. A refresh writes the
+   profile the forge returns. Each archive takes the per-workspace
+   `"archive-fence"` lease, and a retired workspace is not due again, so a
+   repeated or overlapping pass archives or purges nothing twice.
+2. **Failures.** A failed store sweep is logged at WARN and the run still
+   succeeds. The archive and purge sweeps log and count each failed
+   workspace, and the run still succeeds.
+3. **Writes under the job lease.** The scan's tally write, each archive and
+   each purge flip run on a store writer task that inherits the job lease's
+   write guard (`inherit_lease_write_guards`). On Postgres, a run whose job
+   lease was lost writes nothing (`Error::LeaseLost`), and the sweep stops
+   before the next workspace. The archive and purge sweeps also stop once
+   the job fence fired or the drain began. A run that the runner drops does
+   not cut a started archive or purge short: it ends on its own task.
+4. **Steps after the commit.** Once an archive or a purge flip has
+   committed, its later steps do not guard the job lease (an archive's
+   cleanup guards only the archive fence; a purge's later steps run with no
+   caller lease guard). A lost job lease therefore cannot leave a
+   workspace archived with its monitors still live, or retired with its
+   agents not stopped or its folder still on disk.
+5. **Cadence across restarts.** The job rows keep their due times, so the
+   cadence survives a restart or a takeover: an overdue job runs on the
+   next holder's first pass. A daemon that restarts often no longer runs
+   each sweep a fixed time after every start, and a daemon that runs for
+   weeks sweeps attachment bindings daily, not only at start. The token
+   scan's per-workspace watermarks are in memory, so the first scan after
+   any start tallies every active workspace again.
+6. **Desktop sweeps.** The desktop daemon still runs its own event
+   retention and idempotency reaper loops, which also run SQLite vacuum and
+   optimize.
 
 Limits: only the process that started the tenant runtime runs jobs, so jobs
 do not yet spread across processes; a pool of non-owner runners needs a job
 write role (a fence that checks the tenant state and the lease guard, not the
-owner). There is no process-wide cap across tenants, no per-tenant or
-per-kind rate limit and no priorities. Due rows of a kind with no handler
-are skipped; remove a kind's rows when its handler goes.
+owner). The archive and purge jobs run the archive script
+(`archive_script_gates`) and remove folders on this process's disk, so a
+non-owner runner must gate them first. There is no process-wide cap across
+tenants, no per-tenant or per-kind rate limit and no priorities. Due rows of
+a kind with no handler are skipped; remove a kind's rows when its handler
+goes.
 
 ### Tenant ownership as a lease
 
@@ -1628,11 +1691,33 @@ Limit: `postgres/lease.rs` still holds the tenant claim, the owner check
    and the move to `closed` 1 s; a failure or timeout is logged, and a
    tenant that already lost its lease skips them, so an error, a timeout or
    a lost lease can leave the tenant in another state.
-5. SQLite: always open; a move is a no-op.
+5. **Graceful hand-off** (intentd#4100, off by default): with
+   `INTENTD_ORCHESTRATOR_HANDOFF` set to `1` or `true`, a Ctrl-C or SIGTERM
+   hands each cleanly stopped tenant off instead of closing it. The
+   orchestrator reads the switch once at start; `0`, `false` or unset
+   closes, and another value is a startup error that claims nothing. The
+   order: stop the replicas this process serves, drain each tenant (the job
+   runner stops on its own before the loops are aborted), do not move to
+   `closing`, fire the fence and wait for the work to stop, then release
+   the tenant lease with the tenant still `open`. A replica's lease watcher
+   reads the released lease as free on its next poll and claims it through
+   the normal reclaim; the lease decides a race. With no replica, the
+   stopping owner exits at once and the next start claims the lease at
+   once. A tenant whose fence fired for another reason keeps its lease
+   until the TTL. To close a tenant on a fleet that hands off, stop with
+   the switch off.
+6. SQLite: always open; a move is a no-op.
 
-Limit: the event bus logs `TenantClosed` refusals at error level during
-the window between `closing` and the fence; only `NotOwner` is treated as
-expected there.
+Limits:
+
+1. The event bus logs `TenantClosed` refusals at error level during the
+   window between `closing` and the fence; only `NotOwner` is treated as
+   expected there.
+2. Owner-disk state does not move with the lease: head's git hub
+   repositories, receive-hook state and head checkouts are under the
+   owner's tenant directory. A replica on another host that becomes the
+   owner does not have them, after a hand-off as after a crash reclaim.
+   Shared storage for the tenant directory prevents this.
 
 ### Delivery claims as leases
 
@@ -1809,8 +1894,8 @@ moves off the lease only when it gets its own claim.
 | Owned work | Where | Why it needs one owner |
 |---|---|---|
 | Tenant lease bookkeeping | `lease.rs`: `claim_tenant`, `TenantLeaseKeeper` | It is how the fence changes. |
-| Tenant loops not on leases or jobs (21 of 24) | `intent-app/src/tenant.rs`: `spawn_pr_refresh_loop`, `spawn_pr_monitor_loop`, `spawn_completion_delivery_loop`, `spawn_auto_commit_loop`, `spawn_push_publisher`, `spawn_auto_archive_loop`, `spawn_auto_retire_loop`, ... | Two runners double forge calls, wakes, commits and pushes. |
-| Job runner (`start_job_runner`) | `intent-app/src/tenant.rs`; jobs in `intent-services/src/retention.rs` | Each job takes its own lease, but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
+| Tenant loops not on leases or jobs | `intent-app/src/tenant.rs` (`BACKGROUND_LOOPS`): `spawn_pr_refresh_loop`, `spawn_pr_monitor_loop`, `spawn_completion_delivery_loop`, `spawn_auto_commit_loop`, `spawn_push_publisher`, ... | Two runners double forge calls, wakes, commits and pushes. |
+| Job runner (`start_job_runner`) | `intent-app/src/tenant.rs` (`shared_jobs`); jobs in `intent-services/src/retention.rs`, `token_usage_scan.rs`, `auto_archive.rs`, `auto_retire.rs` and others | Each job takes its own lease, but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
 | Startup rehydration | `rehydrate_hooks`, `rehydrate_pr_monitors`, `heal_event_subscriptions_on_startup` | They start timers and delivery tasks in this process. A second process would deliver again. |
 | Machine links (start only) | `resume_exposed_machines` | Each link holds its own lease (`LeaseLinkOwnership`), but connectors still start only in the owner. |
 | Git receive hooks | head's git hub, installed by `serve_tenant` (`intentd-orchestrator/src/serve.rs`; test `tests/node_git_hooks.rs`) | Hub repositories are on the owner's local disk. |
@@ -1819,8 +1904,9 @@ moves off the lease only when it gets its own claim.
 Rules:
 
 1. An owned item leaves the tenant lease only after it holds its own
-   lease (`acquire_lease(scope, key, ttl)` with a `LeaseKeeper`). The
-   token-usage scan, machine links and delivery claims do this.
+   lease (`acquire_lease(scope, key, ttl)` with a `LeaseKeeper`, or a job
+   lease). Machine links, delivery claims and the
+   [background jobs](#background-jobs) do this.
 2. A request replica starts no owned work. It does not call
    `start_background` and does not dial machines.
 
@@ -2057,15 +2143,15 @@ token rotates (within its 60 s cache), or the read fails, the frame runs
 nothing and the connection closes.
 
 **When the lease frees up.** A replica claims the tenant once its lease
-watcher reads no live lease while the tenant is still open: its owner crashed
-or lost the lease. It claims through `try_serve_tenant`, the same open a
-normal start uses (`ServedReplica::try_claim`), so the owner's work starts
-only after the claim. The reclaim claim
-(`Store::try_reclaim_postgres_owned`) checks that the tenant is open under
-the writer lock in the claim transaction and never moves the tenant state,
-so a closed or closing tenant is never reopened. The lease decides a race
-between replicas: the losers write and start nothing, and keep serving as
-replicas that name the new holder.
+watcher reads no live lease while the tenant is still open: its owner crashed,
+lost the lease or handed the tenant off. It claims through
+`try_serve_tenant`, the same open a normal start uses
+(`ServedReplica::try_claim`), so the owner's work starts only after the
+claim. The reclaim claim (`Store::try_reclaim_postgres_owned`) checks that
+the tenant is open under the writer lock in the claim transaction and never
+moves the tenant state, so a closed or closing tenant is never reopened. The
+lease decides a race between replicas: the losers write and start nothing,
+and keep serving as replicas that name the new holder.
 
 On a win, the replica keeps serving while the owner is built. Its request
 handle shares the process's claim slot, so from the claim on its writes
@@ -2075,14 +2161,23 @@ watches the owner's fence. A failure before any claim leaves the replica
 serving and retries with backoff (up to 30 s). A failed open after a claim
 gives the lease back, and the claim's fence stops the replica too.
 
-A clean owner stop moves the tenant to `Closed` before it releases the lease.
+By default, a clean owner stop moves the tenant to `Closed` before it
+releases the lease.
 The watcher reads the lease holder first and the tenant state second, then
 publishes the state before the holder. A holder read that finds the lease
 released therefore pairs with a state read taken after the release, which
 already shows `Closed`, so a released lease on a closed tenant is never
 reported free: a closed tenant stops its replicas,
-and the process exits 1 for its supervisor to restart it. Replicas therefore
-cover an owner crash or a lost lease, not a graceful owner restart.
+and the process exits 1 for its supervisor to restart it. With the
+[graceful hand-off](#tenant-state) on (`INTENTD_ORCHESTRATOR_HANDOFF`), the
+owner releases the lease with the tenant still `Open`, and the watcher reads
+it as free on its next poll, with no wait for the TTL. Replicas therefore
+cover an owner crash or a lost lease, and a graceful owner restart only
+while the hand-off is on. `intentd-orchestrator/tests/owner_handoff.rs`
+proves the hand-off with real binaries: replica B holds the lease before
+A's last lease would have lapsed, the tenant stays open, and A holds no
+tenant or job lease; with the switch off the tenant closes and the replica
+exits 1.
 
 **Two-process proof.** `intentd-orchestrator/tests/replica_two_process_e2e.rs`
 runs replica mode with real orchestrator binaries on one Postgres tenant, in
@@ -2104,7 +2199,8 @@ the `store-postgres` CI job (about 25 s). `orch-a` claims the tenant and
 6. A is killed. B claims the tenant and serves it as its owner on the same
    socket, and a third replica, `orch-c`, names B.
 7. A process with the replica switch off still waits for the held lease.
-8. A clean stop of the owner closes the tenant, and the replica exits.
+8. A clean stop of the owner with the hand-off off closes the tenant, and
+   the replica exits.
 
 The test writes a JSON report (steps, timings, counts) to
 `$INTENTD_REPLICA_E2E_REPORT`.
@@ -2116,19 +2212,19 @@ The test writes a JSON report (steps, timings, counts) to
 2. **A networked event fabric** (NATS, a second `EventFabric`), so a
    replica's clients see other processes' events, and with it event appends
    inside the domain write.
-3. **A graceful owner hand-off** that releases the lease without closing the
-   tenant, so replicas cover an owner restart.
-4. **Replica-safe sources for owner-local reads:** 55 read-only methods read
+3. **Replica-safe sources for owner-local reads:** 55 read-only methods read
    owner-local live state (`READ_ONLY_OWNER_LOCAL_READS`; for example
    `workspace.get`, `agent.list`, `settings.get`), and 14 hand work to the
    owner (`READ_ONLY_HANDOFFS`). Clients do not read
    `agent:queue:updated.data.queueVersion` yet.
-5. **Owner-only families to move:** settings writes (mutation in a spawned
+4. **Owner-only families to move:** settings writes (mutation in a spawned
    task, per-process revision counter), member removal (in-process queue
    purge and connection close), app sessions, the archive-script lease
    (`archive_script_gates`) and `browser_tab_displayed`.
-6. **Background work as jobs** with their own leases, so the tenant lease
-   shrinks to a tenant state.
+5. **The rest of the background work as jobs** with their own leases, so
+   the tenant lease shrinks to a tenant state. The
+   [graceful hand-off](#tenant-state) already lets replicas cover an owner
+   restart, while it is switched on.
 
 ### Gate conversion table
 

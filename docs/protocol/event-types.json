@@ -140,6 +140,7 @@
     "providers:profiles-changed",
     "remoteLinkTraffic:records",
     "remoteMachine:changed",
+    "savedHosts:changed",
     "script:changed",
     "script:output",
     "script:state",
