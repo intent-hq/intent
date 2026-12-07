@@ -964,7 +964,10 @@ means the backend implements this section. It is advertised only together with
 
 **Request.** `isolated: true` asks for an agent with **its own checkout**: it
 never shares a checkout or a workspace worktree with another agent, so parallel
-agents cannot see or break each other's files, builds, ports or dev servers.
+agents do not see or change each other's files or build outputs. The guarantee
+is the checkout's contents only: an isolated agent can share a computer with
+other agents, as the same user, so fixed ports, dev servers and other shared
+services still need coordination.
 It is a boolean create option on `agent.create`, single `agent.delegate`, batch
 `agent.delegate` (top level, the default for every task, and on an object
 entry, which overrides it for that task) and `agent.wakeOrCreate`'s
@@ -982,12 +985,24 @@ follows the same precedence, with one rule added: **no shared place**.
    1. a remote parent's machine, or a cloud parent's sandbox: the child runs
       there in a **new checkout** that starts from a copy of the parent's work,
       as a child on another machine does (no `sharedCheckoutOf`);
-   2. a local parent's place, "This computer": only through a
+   2. a parent in a workspace home's checkout: the child gets a new checkout,
+      on the home's machine too. It starts from the home's `home/head` and
+      `home/wip`, which the home is asked to push when the child starts; when
+      that push fails, from the home's last push, and the child's start
+      notice says so;
+   3. a local parent's place, "This computer": only through a
       [local runner](#local-runners) when the backend advertises
       `localRunners: 1`; otherwise it is skipped.
-2. **The ordered list**, in the strategy's order: "This computer" as in 1.2, an
+2. **The ordered list**, in the strategy's order: "This computer" as in 1.3, an
    exposed machine in a new checkout (as today), a cloud entry as a new sandbox
    (as today).
+
+**Copy of a local parent's work.** Wherever an isolated child of a local
+parent runs (the local runner, an exposed machine or a sandbox), it starts
+from the workspace checkout's commit and uncommitted changes (tracked and
+untracked, ignored files left out), also in each checked-out submodule,
+copied when it is created. The workspace checkout and its index are not
+changed. A workspace with no commit yet cannot be copied: the create fails.
 3. When no row passes, the refusal of the first row tried that refused; when
    nothing refused, `-32602` `placement-unavailable` reason
    `no-isolated-place` with the message "No place can give this agent its own
@@ -1029,14 +1044,15 @@ means a regular daemon gives "This computer" isolated checkouts through a
    parent's place, or the "This computer" row of the walk), the backend
    starts and pairs the runner if needed and admits the agent on it as
    `{ target: "remote", nodeId: <runner> }`. A local parent's child starts
-   from the workspace checkout's commit and uncommitted changes (tracked and
-   untracked, ignored files left out), also in each checked-out submodule,
-   copied when it is created; the workspace checkout and its index are not
-   changed. A workspace with no commit yet cannot be copied: the create fails. Its commits come back on
+   from a [copy of its work](#isolated-sub-agents). Its commits come back on
    its `head` ref.
-4. **Lifetime.** The backend starts the paired runner when it starts, asks it
-   to shut down (`system.shutdown`) when it stops, and reuses a runner that
-   still answers. A runner that does not start or pair within 60 s is a
+4. **Lifetime.** The backend starts the paired runner when it starts, and
+   reuses a runner that still answers or is still starting; it never starts a
+   second one in the same data dir. When the backend stops or closes its links,
+   it asks the runner to shut down (`system.shutdown`), and kills a runner it
+   started that is still running 20 s later; no runner starts after that. A
+   paired row whose credential is gone is removed and the runner is paired
+   again. A runner that does not start or pair within 60 s is a
    refusal of that row (`placement-unavailable` `machine-unreachable`, naming
    "This computer (isolated)" and, once paired, its machine id; an empty
    `nodeId` before that), so the walk tries the next row. For 30 s after a
@@ -2906,7 +2922,8 @@ are `refs/intent/ws/<workspaceId>/home/head` (commits) and `.../home/wip`
 1. **Sharing.** An agent placed on the home **without** an explicit
    `checkout` works in the home checkout, so it and the user's terminal see
    the same files at once. `checkout: "isolated"` keeps today's per-agent
-   checkout. Agents on other machines start from the home refs, as from a
+   checkout, and an [isolated](#isolated-sub-agents) agent always gets its
+   own. Agents on other machines start from the home refs, as from a
    [parent's work on another machine](../node-link.md#parents-work-on-another-machine).
 2. **Lifetime.** The home checkout is removed only when the workspace is
    archived or deleted, or by a [home move](#moving-the-home), never by an
