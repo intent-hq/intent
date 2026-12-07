@@ -10,6 +10,14 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from ._vendor import tomli
+else:
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    from _vendor import tomli
+
 
 SCRIPT = Path(__file__).with_name("live_rig.py")
 SPEC = importlib.util.spec_from_file_location("live_rig", SCRIPT)
@@ -430,13 +438,11 @@ class StateTests(unittest.TestCase):
         self.assertNotIn("INTENTD_CONFIG", env)
 
     def test_rig_config_is_loopback_only(self):
-        import tomllib
-
-        config = tomllib.loads(MODULE.rig_config(None))
+        config = tomli.loads(MODULE.rig_config(None))
         self.assertFalse(config["server"]["wsApi"]["enabled"])
         self.assertFalse(config["server"]["tunnel"]["enabled"])
         self.assertNotIn("derpUrl", config["server"]["tunnel"])
-        relayed = tomllib.loads(MODULE.rig_config("http://203.0.113.7:18080/derpmap.json"))
+        relayed = tomli.loads(MODULE.rig_config("http://203.0.113.7:18080/derpmap.json"))
         self.assertEqual(relayed["server"]["tunnel"]["derpUrl"], "http://203.0.113.7:18080/derpmap.json")
 
 

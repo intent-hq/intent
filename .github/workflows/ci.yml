@@ -130,7 +130,7 @@ jobs:
 
   # Standard-library-only Python suites run without submodules, except the
   # intentd-marked classes below on a PR that changes what they read. Use the same
-  # entry point locally and in CI; tomllib requires Python 3.11 or newer.
+  # entry point locally and in CI; bundled tomli supports Python 3.10 or newer.
   # Includes offline prerelease retention/deletion tests and a functional check
   # that their failures fail this target. No cleanup credentials or live scan.
   # Runs on PRs too, so a broken test is not first found in the merge queue

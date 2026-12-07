@@ -553,7 +553,7 @@ if { [ "$run_all_shell" = 1 ] || [ -n "$selection" ]; } && [ ! -f packages/inten
   die "the shell suites need the intentd submodule, as in CI: git submodule update --init packages/intentd"
 fi
 if { [ "$run_all_py" = 1 ] || [ -n "$py_selection" ]; } && ! command -v python3 >/dev/null 2>&1; then
-  die "python3 (3.11+) is required for the make test-scripts modules; run make bootstrap-dev-host"
+  die "python3 (3.10+) is required for the make test-scripts modules; run make bootstrap-dev-host"
 fi
 if [ -n "$node_tests" ] && ! command -v node >/dev/null 2>&1; then
   die "node is required for the node:test suites; run make bootstrap-dev-host"

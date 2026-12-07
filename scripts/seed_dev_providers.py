@@ -8,7 +8,14 @@ import json
 import os
 from pathlib import Path
 import sys
-import tomllib
+
+if __package__:
+    from ._vendor import tomli
+else:
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    from _vendor import tomli
 
 
 def default_prod_config() -> Path | None:
@@ -76,8 +83,8 @@ def seed(dev_data_dir: Path, source: Path | None) -> str:
     if source is None or not source.is_file():
         return "packaged config not found; provider seed skipped"
     try:
-        config = tomllib.loads(source.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as error:
+        config = tomli.loads(source.read_text(encoding="utf-8"))
+    except (OSError, tomli.TOMLDecodeError) as error:
         return f"packaged config unreadable ({error}); provider seed skipped"
     rendered = render_seed(config.get("providers"))
     if rendered is None:

@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -24,7 +23,13 @@ SPEC = importlib.util.spec_from_file_location("resumable_nextest", SCRIPT)
 gate = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(gate)
-sys.path.insert(0, str(SCRIPT.parent))
+_scripts_dir = str(SCRIPT.resolve().parent)
+if _scripts_dir not in sys.path:
+    sys.path.insert(0, _scripts_dir)
+if __package__:
+    from ._vendor import tomli  # noqa: E402
+else:
+    from _vendor import tomli  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
 
 
@@ -297,7 +302,7 @@ class AttemptReceiptTests(unittest.TestCase):
 
                 def popen(command, **kwargs):
                     config = Path(command[command.index("--tool-config-file") + 1].split(":", 1)[1])
-                    data = tomllib.loads(config.read_text())
+                    data = tomli.loads(config.read_text())
                     profile = command[command.index("--profile") + 1]
                     junit = Path(data["store"]["dir"]) / profile / data["profile"][profile]["junit"]["path"]
                     outcomes = {}
@@ -452,13 +457,15 @@ class RealChildReceiptTests(unittest.TestCase):
     snapshot = staticmethod(AttemptReceiptTests.snapshot)
 
     CHILD = r"""
-import json, signal, sys, time, tomllib
+import json, signal, sys, time
 from pathlib import Path
 payload = json.loads(sys.argv[1])
+sys.path.insert(0, payload['scripts_dir'])
+from _vendor import tomli
 command = payload['command']
 config = Path(command[command.index('--tool-config-file') + 1].split(':', 1)[1])
 profile = command[command.index('--profile') + 1]
-data = tomllib.loads(config.read_text())
+data = tomli.loads(config.read_text())
 settings = data['profile'][profile]
 junit = Path(data['store']['dir']) / profile / settings['junit']['path']
 def cancel(signum, frame):
@@ -485,7 +492,7 @@ import json, sys
 from pathlib import Path
 from unittest import mock
 from scripts.test_resumable_nextest import (
-    gate, PlannedRunHarness, RealChildReceiptTests, CAPTURED_NEXTEST, make_args, KEY,
+    gate, PlannedRunHarness, RealChildReceiptTests, CAPTURED_NEXTEST, make_args, KEY, SCRIPT,
 )
 root = Path({str(root)!r})
 mode = {mode!r}
@@ -495,7 +502,7 @@ harness.listing = fixture['listing']
 popen = gate.subprocess.Popen
 parse = gate.test_outcome
 def child(command, **kwargs):
-    payload = dict(command=command, fixture=fixture, mode=mode)
+    payload = dict(command=command, fixture=fixture, mode=mode, scripts_dir=str(SCRIPT.resolve().parent))
     return popen([sys.executable, '-S', '-B', '-c', RealChildReceiptTests.CHILD,
                   json.dumps(payload)], **kwargs)
 def parse_line(line):
@@ -1672,7 +1679,7 @@ class ResumableNextestTests(unittest.TestCase):
             config = root / "tree" / "nextest.toml"
             config.parent.mkdir()
             gate.write_tool_config(config, root, "a" * 64)
-            parsed = tomllib.loads(config.read_text(encoding="utf-8"))
+            parsed = tomli.loads(config.read_text(encoding="utf-8"))
             profile = parsed["profile"]["a" * 64]
             self.assertEqual(profile["inherits"], "default")
             self.assertNotIn("default-filter", profile)
@@ -1747,7 +1754,7 @@ class ResumableNextestTests(unittest.TestCase):
             self.assertNotIn("--no-tests", harness.run_commands[0])
 
             for index in (1, 2):
-                config = tomllib.loads((latest_attempt(record_dir) / f"nextest-{index}.toml").read_text())
+                config = tomli.loads((latest_attempt(record_dir) / f"nextest-{index}.toml").read_text())
                 self.assertEqual(config["store"]["dir"], str(record_dir / "attempts"))
                 profile = config["profile"][latest_attempt(record_dir).name]
                 self.assertEqual(profile["junit"]["path"], f"junit-{index}.xml")
@@ -1910,7 +1917,7 @@ class ResumableNextestTests(unittest.TestCase):
             self.assertEqual(harness.execute(make_args(root, resume="1")), 0)
             self.assertEqual(harness.run_commands[0][-2:], ["--no-tests", "pass"])
             record_dir = run_dir / "changed" / gate.plan_key(gate.split_plans(["-p alpha --test one"]))
-            profile = tomllib.loads((latest_attempt(record_dir) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_dir).name]
+            profile = tomli.loads((latest_attempt(record_dir) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_dir).name]
             self.assertNotIn("default-filter", profile)
             self.assertEqual(
                 harness.run_commands[0][harness.run_commands[0].index("-E") + 1],
@@ -2709,7 +2716,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
             self.assertTrue((run_dir / "complete").is_file())
             self.assertFalse((run_dir / "changed").exists())
             self.assertTrue((latest_attempt(run_dir) / "run.json").exists())
-            config = tomllib.loads((latest_attempt(run_dir) / "nextest.toml").read_text())
+            config = tomli.loads((latest_attempt(run_dir) / "nextest.toml").read_text())
             self.assertEqual(config["store"]["dir"], str(run_dir / "attempts"))
             self.assertEqual(config["profile"][latest_attempt(run_dir).name]["junit"]["path"], "junit.xml")
             summary = (
@@ -2760,7 +2767,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
             self.assertEqual(resumed.execute(make_args(root, resume="1")), 100)
             self.assertEqual(len(resumed.list_commands), 1)
             self.assertEqual(len(resumed.run_commands), 1)
-            profile = tomllib.loads((latest_attempt(record_dir) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_dir).name]
+            profile = tomli.loads((latest_attempt(record_dir) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_dir).name]
             self.assertNotIn("default-filter", profile)
             self.assertEqual(
                 resumed.run_commands[0][resumed.run_commands[0].index("-E") + 1],
@@ -2798,7 +2805,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
             self.assertEqual(resumed.execute(workspace), 100)
             self.assertEqual(len(resumed.run_commands), 1)
             self.assertEqual(resumed.run_commands[0][3], "--workspace")
-            config = tomllib.loads((latest_attempt(run_dir) / "nextest.toml").read_text())
+            config = tomli.loads((latest_attempt(run_dir) / "nextest.toml").read_text())
             self.assertNotIn("default-filter", config["profile"][latest_attempt(run_dir).name])
             self.assertEqual(
                 resumed.run_commands[0][resumed.run_commands[0].index("-E") + 1],
@@ -2825,7 +2832,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
             self.assertEqual(rerun.execute(plan_b), 0)
             self.assertEqual(len(rerun.list_commands), 1)
             self.assertEqual(len(rerun.run_commands), 1)
-            profile = tomllib.loads((latest_attempt(record_b) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_b).name]
+            profile = tomli.loads((latest_attempt(record_b) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_b).name]
             self.assertNotIn("default-filter", profile)
             self.assertEqual(
                 rerun.run_commands[0][rerun.run_commands[0].index("-E") + 1],
@@ -2950,7 +2957,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
             self.assertEqual(resumed.execute(plan_b), 100)
             self.assertEqual(len(resumed.list_commands), 1)
             self.assertEqual(len(resumed.run_commands), 1)
-            profile = tomllib.loads((latest_attempt(record_b) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_b).name]
+            profile = tomli.loads((latest_attempt(record_b) / "nextest-1.toml").read_text())["profile"][latest_attempt(record_b).name]
             self.assertNotIn("default-filter", profile)
             self.assertEqual(
                 resumed.run_commands[0][resumed.run_commands[0].index("-E") + 1],
@@ -2978,7 +2985,7 @@ class IsolatedOutputTests(unittest.TestCase):
                     "build_directory": json.loads(original[3].split("=", 1)[1]),
                 })):
                     self.assertEqual(original, gate.isolated_output_args(first, [], {}))
-                parsed = tomllib.loads(original[3])
+                parsed = tomli.loads(original[3])
                 self.assertIn("🚀", parsed["build"]["build-dir"])
                 other = gate.isolated_output_args(root / "other", [], {})
                 self.assertNotEqual(original[1], other[1])
@@ -3099,11 +3106,14 @@ class LargeResumeTransportTests(unittest.TestCase):
                 def spawn(command, **kwargs):
                     # Pass the entire real command through OS exec, not a mock.
                     # The child verifies the disk transport before emitting a pass.
-                    code = r'''
-import json, pathlib, sys, tomllib
+                    code = (
+                        f"import json, pathlib, sys\n"
+                        f"sys.path.insert(0, {str(SCRIPT.resolve().parent)!r})\n"
+                        f"from _vendor import tomli\n"
+                    ) + r'''
 command = sys.argv[1:]
 config = pathlib.Path(command[command.index('--tool-config-file') + 1].split(':', 1)[1])
-settings = tomllib.loads(config.read_text())
+settings = tomli.loads(config.read_text())
 profile = settings['profile'][command[command.index('--profile') + 1]]
 assert 'default-filter' not in profile
 assert settings['nextest-version'] == '0.9.133'
@@ -3567,10 +3577,13 @@ class StackSettingResumeTests(unittest.TestCase):
             config = command[command.index("--tool-config-file") + 1].split(":", 1)[1]
             # The child observes the actual launch environment and honors the
             # generated resume filter. No Rust build or user cache is involved.
-            code = r'''
-import json, os, pathlib, sys, tomllib
+            code = (
+                f"import json, os, pathlib, sys\n"
+                f"sys.path.insert(0, {str(SCRIPT.resolve().parent)!r})\n"
+                f"from _vendor import tomli\n"
+            ) + r'''
 config, receipt, interrupted = sys.argv[1:]
-profile = next(iter(tomllib.loads(pathlib.Path(config).read_text())["profile"].values()))
+profile = next(iter(tomli.loads(pathlib.Path(config).read_text())["profile"].values()))
 assert "default-filter" not in profile
 expression = profile.get("overrides", [{"filter": ""}])[0]["filter"]
 tests = [name for name in ("passes", "fails") if "test(/^" + name + "$/)" not in expression]
@@ -3588,7 +3601,7 @@ sys.exit(101 if interrupted == "1" else 0)
             # environment and stack assertions remain unchanged.
             kwargs["env"] = {**kwargs["env"], **python_loader_env}
             process = real_popen(
-                [sys.executable, "-S", "-c", code, config, str(harness.children),
+                [sys.executable, "-S", "-B", "-c", code, config, str(harness.children),
                  "1" if harness.interrupt else "0"], **kwargs
             )
             self.addCleanup(process.stdout.close)
@@ -5013,7 +5026,7 @@ class CapturedNextestTests(unittest.TestCase):
         def popen(command, **kwargs):
             config = Path(command[command.index('--tool-config-file') + 1].split(':', 1)[1])
             profile = command[command.index('--profile') + 1]
-            junit = tomllib.loads(config.read_text())['profile'][profile]['junit']['path']
+            junit = tomli.loads(config.read_text())['profile'][profile]['junit']['path']
             (config.parent / junit).write_text(next(children)['junit'])
             return original(command, **kwargs)
         harness.fake_popen = popen

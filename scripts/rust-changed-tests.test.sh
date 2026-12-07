@@ -471,6 +471,7 @@ else
     '{"type":"test","event":"ok","name":"alpha::one$also_passes"}' \
     '{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":0,"nextest":{"crate":"alpha","test_binary":"one","kind":"test"}}' >"$temp_dir/events.jsonl"
   export NEXTEST_STUB_LISTING="$temp_dir/listing.json" NEXTEST_STUB_EVENTS="$temp_dir/events.jsonl"
+  export NEXTEST_STUB_SCRIPTS="$mono/scripts"
   export CARGO_COMPACT_LOG="$temp_dir/compact.log"
   printf '#!/usr/bin/env bash\necho "rustc 1.99.0 (stub)"\n' >"$e2e_bin/rustc"
   cat >"$e2e_bin/cargo" <<'SH'
@@ -496,12 +497,15 @@ case "$2" in
       case "$arg" in intent-gate:*) config=${arg#intent-gate:} ;; esac
     done
     [[ -n "$config" && -f "$config" ]] || { echo "cargo stub: --tool-config-file is missing: '$config'" >&2; exit 98; }
-    python3 - "$config" "$@" <<'PY'
-import json, os, sys, tomllib
+    python3 -S -B - "$config" "$@" <<'PY'
+import json, os, sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-config = tomllib.loads(Path(sys.argv[1]).read_text())
+sys.path.insert(0, os.environ['NEXTEST_STUB_SCRIPTS'])
+from _vendor import tomli
+
+config = tomli.loads(Path(sys.argv[1]).read_text())
 profile = sys.argv[sys.argv.index('--profile') + 1]
 settings = config['profile'][profile]
 # These cases execute the entire selection or take the completed shortcut.
