@@ -3721,7 +3721,7 @@ interface SavedHost {
 interface SavedHostInput {
   id?: string;              // optional; reused when valid or generated on create
   label: string;            // required, non-empty
-  host?: string;            // required unless `hosts` or `tcAddress` provides a route
+  host?: string;            // required unless `tcAddress` provides a route
   hosts?: string[];         // optional list of additional hostnames/IPs
   port: number;             // required, 1..65535
   fingerprint?: string;     // optional TLS SHA-256 fingerprint (normalized)
@@ -3751,22 +3751,25 @@ interface SavedHostTransferItem {
   label: string;            // host label (empty on malformed input)
   id?: string;              // present when created, updated, or already-present
   status:
-    | "copied"              // newly stored (or updated in `"sync"` mode)
+    | "copied"              // newly stored entry
+    | "updated"             // updated an existing host in `"sync"` mode
     | "already-present"     // `"import"` mode matched an existing host (kept as-is)
     | "skipped-self"        // matched the target daemon's own fingerprint
-    | "failed";             // item-level validation or secret-store failure
-  code?: string;            // machine-readable reason on failure (e.g. "invalid-host", "missing-token", "secret-store")
+    | "failed";             // item-level validation, missing-token, or limit failure
+  code?: string;            // machine-readable reason on failure (e.g. "invalid-host", "missing-token", "limit-reached")
   error?: string;           // human-readable explanation on failure
 }
 ```
 
 **Partial failures and `replaceAll`.** `savedHosts.upsert` and
 `remoteMachines.transferImport` process items independently and return an RPC
-result even when individual items fail (`status: "failed"` with `code` and
-`error`). When `mode: "sync"` and `replaceAll: true` are passed, existing
-records not present in the sync payload are removed **only** when every item in
-the batch validates cleanly; if any item fails validation, existing records and
-their tokens are preserved rather than pruned.
+result even when individual items fail validation (`status: "failed"` with `code`
+and `error`). Persistence errors (reading or writing the secret store or the
+settings table) fail the RPC itself rather than returning an item-level failure.
+When `mode: "sync"` and `replaceAll: true` are passed, existing records not
+present in the sync payload are removed **only** when every item in the batch
+validates cleanly; if any item fails validation, existing records and their
+tokens are preserved rather than pruned.
 
 **Transfer semantics.** Transfer is **copy-only**: the source host keeps all of
 its exposed machines, cloud entries, runner order/strategy, and saved hosts. On
