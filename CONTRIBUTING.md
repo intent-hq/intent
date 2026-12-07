@@ -572,7 +572,7 @@ selection's `evidence_attempt` in the coverage report. Its pass categories are
 resumed, while native outcomes still belong to that referenced source attempt.
 
 `make test-scripts` checks receipt/resume behavior using captured nextest fixtures
-and tiny Python child processes; it needs Python 3.11+, without Rust, nextest or
+and tiny Python child processes; it needs Python 3.10+, without Rust, nextest or
 initialized submodules.
 
 ## Filing issues

@@ -1,8 +1,16 @@
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
-import tomllib
 import unittest
+
+if __package__:
+    from ._vendor import tomli
+else:
+    _scripts_dir = str(Path(__file__).resolve().parent)
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    from _vendor import tomli
 
 
 SCRIPT = Path(__file__).with_name("seed_dev_providers.py")
@@ -30,7 +38,7 @@ class SeedDevProvidersTests(unittest.TestCase):
             result = MODULE.seed(dev, source)
 
             self.assertIn("seeded provider preferences", result)
-            providers = tomllib.loads((dev / "config.toml").read_text())["providers"]
+            providers = tomli.loads((dev / "config.toml").read_text())["providers"]
             self.assertEqual(providers["active"], "auggie")
             self.assertEqual(providers["enabled"], {"auggie": True, "codex": False})
             self.assertEqual(providers["paths"], {"codex": absolute})
