@@ -45,7 +45,7 @@ and locations (`providers.paths`, `context.auggiePath`, `workspace.defaultShell`
 `workspace.worktreesLocation`), `permissions.rules`, `agents.permissionPolicy`, the prompt rules injected into every
 agent (`userRules`, `workspaceRules`), the
 [remote agent settings](#remote-agent-settings)
-(`remoteAgents.permission`, `daemon.mode`), and opaque state
+(`remoteAgents.permission`, `remoteAgents.allowHomes`, `remoteAgents.workDir`, `daemon.mode`), and opaque state
 (`quickActions.providerSettings`, `repos.known`, `workspace.changeHistory`,
 `workspaceInitializer.state`, `hardwareConsole.state`, `providerSwitch.state`,
 `setupScriptBanner.state`). Every other setting is `true`.
@@ -852,6 +852,30 @@ executor credential for it.
 - `remoteAgents.permission` (enum `allowAll` | `autoByRisk` | `denyAll`, default
   `allowAll`). Machine side: how provider permission prompts of remote agents are
   answered, since no client is attached. Applies in regular and node mode.
+- `remoteAgents.workDir` (string, default `""` / unset). Machine side: base
+  directory for remote agent checkouts and [workspace homes](./nodes.md#workspace-homes)
+  (`<workDir>/<8 hex of the credential>/...`). Precedence: the startup-pinned
+  `INTENTD_EXECUTOR_WORK_DIR` env var wins (and blocks wire edits while set),
+  then a non-empty `remoteAgents.workDir` (tilde-expanded; must be an absolute
+  path without `..` parent-directory segments — invalid paths fail `-32602` on
+  `settings.update` and fail checkout allocation rather than falling back),
+  then `~/.intentd/w`, falling back to `<data_dir>/executor/<credentialId>/`
+  only when `$HOME` is unavailable. Must not equal, enclose, or lie inside the
+  host's local workspaces root (`INTENTD_WORKSPACES_DIR` /
+  `workspace.worktreesLocation` / `~/intent/workspaces`), and
+  `workspace.worktreesLocation` enforces the same non-overlap symmetrically so
+  Storage Guard never treats runner folders as orphaned local workspaces. Read
+  live for new checkouts; existing agent and pointer-tracked workspace home
+  checkouts remain in place via their pointer records under
+  `<data_dir>/executor/<credentialId>/`, and pre-pointer workspace homes under
+  the default `~/.intentd/w` (or the active boot directory) are migrated to
+  pointer records on startup/open before a switch. Bare git caches and `.warm`
+  templates stay under `<data_dir>/executor/<credentialId>/cache`, so placing
+  `workDir` on another filesystem skips copy-on-write warm copies
+  automatically. Short, space-free paths are recommended. Applies in regular
+  and node mode; in node mode `system.status` samples this volume for
+  `workspacesDisk*` (resolved once at boot, so a live `workDir` change applies
+  to disk reporting on restart, matching `workspace.worktreesLocation`).
 - `daemon.mode` (enum `regular` | `node` | `orchestrator`, default `regular`).
   `node` starts the daemon with its own orchestration off and the node-mode
   method list. `orchestrator` starts it with orchestration on and local agent
