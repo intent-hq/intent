@@ -2082,6 +2082,16 @@ implements it offers `{ min: 7, max: 24 }` on both sides. On a link below 24 the
 backend sends no GitLab `forgeToken` and no GitLab `forge`, and agents of a
 GitLab workspace start as before.
 
+**nodeProtocol 25** is protocol 24 plus [agent background workers](#agent-background-workers-nodeprotocol-25):
+the `workerSession` and `workerEvent` journal bodies and the `workerStop` /
+`workerStopReply` control frames. A machine that negotiates 25 requests the
+provider's AIR `asyncTasks` extension (when the provider supports it), diverts
+worker frames out of `session/update` notifications, journals each session's
+adapter identity and worker updates in order, and answers `workerStop` with
+`_session/async_task/stop`. A daemon that implements it offers `{ min: 7, max: 25 }`
+on both sides. On a link below 25 the machine requests no `asyncTasks` extension
+and sends neither journal body, and the backend sends no `workerStop`.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -2139,6 +2149,8 @@ Each WebSocket binary message on `/node/link` is one JSON frame of at most
 | `homeEvents` | machine → backend | script | Protocol 19 or later: see [file and git events of a home](#file-and-git-events-of-a-home) |
 | `setupRetry` | backend → machine | control | Protocol 22 or later: `requestId`, `agentId`, `setup`; see [setup retry](#setup-retry-nodeprotocol-22) |
 | `setupRetryReply` | machine → backend | control | Protocol 22 or later: `requestId`, `agentId`, `outcome`, `startedAt?`, `error?` |
+| `workerStop` | backend → machine | control | Protocol 25 or later: `requestId`, `agentId`, `connectionGeneration`, `sessionId`, `asyncTaskId`; see [agent background workers](#agent-background-workers-nodeprotocol-25) |
+| `workerStopReply` | machine → backend | control | Protocol 25 or later: `requestId`, `stopped`, `error?` |
 
 `intentdVersion` is recorded for diagnostics and is not a compatibility gate.
 Heartbeats run every 15 s and a link silent for 45 s is dead. The backend
@@ -2162,6 +2174,7 @@ constant with a golden test: `hello`, `heartbeat` / `heartbeatReply`, `launch`,
 `homeOpen`, `homeStop`, `homePush`, `ptyOpen`, `ptyInput`, `ptyResize`,
 `ptyKill`, `ptyAck`, `homeCall` and `homeCallCancel` (protocol 19 or later),
 `setupRetry` (protocol 22 or later),
+`workerStop` (protocol 25 or later),
 and git sessions on `/node/git` for agents on that credential's binding. Any
 other frame is `node-link-protocol`.
 `stopAck` travels machine → backend, so it is not in that list; the backend
@@ -5429,6 +5442,35 @@ Only the way the machine is enrolled, reached and resumed differs.
    [final stop](#final-stop-nodeprotocol-9) is acknowledged, or after its wait
    ends. Deleting the sandbox also removes the credential, certificate and
    tailcat key; the backend then removes the machine row and lease.
+
+### Agent background workers (nodeProtocol 25)
+
+When the link negotiated **nodeProtocol 25** or later, the machine forwards
+provider background-worker observations ([§5.5b](./methods/agent-workers.md))
+over the agent's journal and answers provider stop requests on the control lane:
+
+- When spawning a remote agent's provider, the machine requests the AIR
+  `asyncTasks` extension when the provider enables `requests_agent_workers`
+  (currently Claude Code) and diverts `async_task_spawned` /
+  `async_task_state_update` notifications out of `session/update` so they never
+  enter the turn stream or wake an idle agent.
+- Once `session/new` or `session/load` succeeds and `JournalBody::Started` is
+  recorded, when the provider enables `requests_agent_workers`, the machine
+  appends a `JournalBody::WorkerSession` record (`kind: "workerSession"`,
+  `connectionGeneration`, `acpSessionId`, optional `adapterName` and
+  `adapterVersion`, `negotiated`) to the agent's journal.
+- For each diverted worker frame, the machine appends a
+  `JournalBody::WorkerEvent` record (`kind: "workerEvent"`,
+  `connectionGeneration`, optional `sessionId`, `update`, `receivedAtMs`).
+- When the provider exits (`JournalBody::Exited`), the backend marks that
+  generation disconnected in `AgentWorkers`.
+- To serve `agent.workers.stop`, the backend sends `workerStop`
+  (`requestId`, `agentId`, `connectionGeneration`, `sessionId`, `asyncTaskId`).
+  The machine verifies `connectionGeneration` matches the live provider
+  connection, calls `_session/async_task/stop`, and replies with
+  `workerStopReply` (`requestId`, `stopped`, optional `error`). Any mismatch,
+  closed connection, or provider error sets `error`, which `agent.workers.stop`
+  maps to `-32603` (`provider-error`).
 
 ### Errors
 
