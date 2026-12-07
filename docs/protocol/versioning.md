@@ -2917,21 +2917,5 @@ here.
 
 | Row | Field | Contract | App adoption |
 |---|---|---|---|
-| `AgentLite` | `steerable` | [Steering a running turn](./methods/agents.md#steering-a-running-turn) | [cloudlands-fe#5278](https://github.com/intent-hq/cloudlands-fe/pull/5278) |
 | `Workspace` | `attentionReminder` | [Workspace reminder projection (§5.1)](methods/workspace.md) | [cloudlands-fe#3308](https://github.com/intent-hq/cloudlands-fe/pull/3308) |
-| `Workspace` | `retiredAt` | [Retired workspaces](./methods/workspace.md#retired-workspaces) | Pending cloudlands-fe retired-workspaces PR (home, search and workspace view) |
-| `Workspace` | `scriptsRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home Running/Waiting groups PR |
 | `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
-| `AgentLite` | `setup` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
-| `Workspace` | `backgroundTasksRunning` | [Workspace fields](./methods/workspace.md#51-workspace) | Pending cloudlands-fe Home background-task Running PR |
-| `Workspace` | `autoArchiveDisabled` | [Auto-archive opt-out](./methods/workspace.md#auto-archive-opt-out) | Pending [cloudlands-fe#3863](https://github.com/intent-hq/cloudlands-fe/pull/3863) (Home Disable auto-archive toggle) |
-| `Workspace` | `parentWorkspaceId` | [Workspace lineage](./methods/workspace.md#workspace-lineage) | Pending cloudlands-fe workspace lineage PR (New workspace from this, Related section) |
-| `Workspace` | `plainFolder` | [Plain-folder workspaces](./methods/workspace.md#plain-folder-workspaces) | Pending cloudlands-fe plain-folder workspaces PR (Labs git toggle and hidden git UI) |
-| `AgentLite` | `pinned` | [Agent sidebar pins](./methods/agents.md) | Pending cloudlands-fe sidebar pin PR (Pin to top in the agent row menu) |
-| `AgentLite` | `permissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |
-| `AgentLite` | `effectivePermissionPolicy` | [Per-agent permission policy](./08-permission-flow.md#per-agent-permission-policy) | Pending [cloudlands-fe#4458](https://github.com/intent-hq/cloudlands-fe/pull/4458) (Ask before using tools) |
-| `AgentLite` | `cloudStart` | [Placement on E2B](./methods/nodes.md#placement-on-e2b) | Pending cloudlands-fe E2B cloud machines PR (Start On, machine badges) |
-| `Workspace` | `home` | [Workspace homes](./methods/nodes.md#workspace-homes) | Pending cloudlands-fe homes PR (home on the workspace card and the detached banner); emitted only on an orchestrator serving homes |
-| `AgentLite` | `nodeName` | [Placed agent projection](./methods/nodes.md#placement-and-creation) | Pending: the complete node contract that advertises `agentNodes`; agents placed on [remote machines](./methods/nodes.md#placement-subset) carry it on detail reads, but the app does not read it yet |
-| `AgentLite` | `goal` | [Conversation goal](./methods/agents.md#conversation-goal) | [cloudlands-fe#4947](https://github.com/intent-hq/cloudlands-fe/pull/4947) |
-| `AgentLite` | `goalSetBy` | [Conversation goal attribution](./methods/agents.md#conversation-goal-attribution) | Pending cloudlands-fe goal attribution PR ([intent-hq/intent#9646](https://github.com/intent-hq/intent/issues/9646)) |
