@@ -330,7 +330,7 @@ The `system.status` result additionally reports the host's 1-, 5-, and 15-minute
 }
 ```
 
-- Sampled in the background resource sampler (~1 s cadence, synchronous initial sample) via `sysinfo::System::load_average()`, so reading `system.status` never touches the OS.
+- Sampled in the background resource sampler (~1 s cadence; synchronous initial sample on the regular daemon, asynchronous on the orchestrator) via `sysinfo::System::load_average()`, so reading `loadAverage` never touches the OS on the `system.status` read path.
 - Follows the **presence-detection convention**: **omitted** — never `null` — on platforms without load averages (Windows), when the OS read fails, or if any component is non-finite or negative.
 - Administrator-only (excluded from the collaborator projection). Additive response field shipped without a protocol version bump; clients detect it by **presence**, not by protocol version.
 
