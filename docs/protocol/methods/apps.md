@@ -1510,7 +1510,8 @@ Not wire surface; recorded so the desktop, Intent OS and the SDK mock agree.
   `features` / `grantedScopes`.
 - **Window chrome.** An open level 3 window shows host-owned UI outside the app's web
   contents (the app cannot draw over it or remove it): a permission pill with the
-  granted classes (`NET`, `CLI`, `FS`) and a one-click **Revoke & Close**, which calls
+  granted classes (`NET`, `CLI`, `FS`) and **Revoke & Close**, which asks the user to
+  confirm in a host-owned sheet (hiding the app view at once) and then calls
   `app.revoke` and closes the window. When `app.revoke` fails, the window still closes
   and the host shows the failure in the App Library, so the user can revoke again. The
   manifest `window` size is the app area; the host adds the chrome to the window
