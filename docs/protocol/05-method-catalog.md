@@ -132,6 +132,10 @@ owner-only router methods, `remoteLinkTraffic.*`, gated by
 methods, `cloudMachines.*`, gated by `cloudMachines: 1`: `configure` and
 `remove` are owner-only; `list` is also open to shared-host members, and
 `pause` and `kill` to the member who started the sandbox.
+[Machine transfer](./methods/nodes.md#machine-transfer) adds six owner-only
+router methods — `remoteMachines.transferExport`, `remoteMachines.transferImport`,
+`savedHosts.list`, `savedHosts.upsert`, `savedHosts.remove`, and
+`savedHosts.exportSecrets` — gated by `machineTransfer: 1`.
 
 The [secret request contract (§5.56)](./methods/secrets.md) adds four
 workspace router methods for answering, dismissing, listing and forgetting
@@ -161,9 +165,9 @@ administrator-only router methods (`providers.authFlow.start`, `status`, `submit
 official Claude Code CLI inside a private daemon PTY. `providerAuthFlow: 1` gates support (omitted
 by orchestrator and node daemons).
 
-The documented surface reserves **566 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **572 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 510 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 516 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -184,7 +188,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (510 total)
+### Router methods by namespace (516 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -226,10 +230,11 @@ which desktop release contains the feature. All existing methods remain present.
 | providers | 12 | authFlow.cancel, authFlow.deliverCallback, authFlow.start, authFlow.status, authFlow.submitCode, catalog, profiles.create, profiles.delete, profiles.list, profiles.reorder, profiles.update, profiles.updateDefault — `authFlow.*` drive daemon-owned guided CLI sign-in (`claude auth login` / `claude setup-token`) inside a private PTY without exposing tokens on the wire (§5.62; administrator-only, gated by `providerAuthFlow: 1`); `catalog` is the static provider registry served over the wire (§5.38; v2.6, daemon-global result; optional routing-only `workspaceId`); `profiles.*` manage named Codex/Claude Code profiles and the Default configuration's name and environment overrides (§5.54; prepared, administrator-only) |
 | push | 3 | createLink, revokeLink, status — push relay linking for iOS Live Activities and alerts (§5.58, prepared; no params, the caller's own link; owner and host members). `createLink` is `-32602` while `push.relayEnabled` is off |
 | remoteLinkTraffic | 3 | snapshot, start, stop — executor-link traffic capture (§5.50), owner-only, daemon-global |
-| remoteMachines | 10 | add, backendInfo, claim, list, models, order, refresh, remove, setOrder, setStrategy — daemon-to-daemon exposed machines (§5.50), owner-only, daemon-global; `models` is experimental and gated by `remoteMachineModels: 1`; `claim` is gated by `remoteMachineClaim: 1`; `order` (owner and members) and `setOrder` (owner) are the [ordered machine list](./methods/nodes.md#ordered-machine-list), gated by `machineOrder: 1`; `setStrategy` (owner) is the [machine strategy](./methods/nodes.md#machine-strategy), gated by `machineStrategy: 1` |
+| remoteMachines | 12 | add, backendInfo, claim, list, models, order, refresh, remove, setOrder, setStrategy, transferExport, transferImport — daemon-to-daemon exposed machines (§5.50), owner-only, daemon-global; `models` is experimental and gated by `remoteMachineModels: 1`; `claim` is gated by `remoteMachineClaim: 1`; `order` (owner and members) and `setOrder` (owner) are the [ordered machine list](./methods/nodes.md#ordered-machine-list), gated by `machineOrder: 1`; `setStrategy` (owner) is the [machine strategy](./methods/nodes.md#machine-strategy), gated by `machineStrategy: 1`; `transferExport` and `transferImport` (owner) are [machine transfer](./methods/nodes.md#machine-transfer), gated by `machineTransfer: 1` |
 | repo | 3 | list, remove, warmCache — opportunistic background repo-cache refresh for one GitHub repo (§5.11; v6.10, daemon-global — no `workspaceId`) |
 | repoConfig | 4 | ensureDir, get, has, save |
 | rules | 3 | get, list, update |
+| savedHosts | 4 | exportSecrets, list, remove, upsert — owner-only saved hosts registry for [machine transfer](./methods/nodes.md#machine-transfer) (§5.50), daemon-global, gated by `machineTransfer: 1` |
 | script | 12 | archive, create, get, list, output, remove, restart, restore, run, start, status, stop |
 | scriptMonitor | 4 | cancel, cancelRun, get, list — script run monitors (§5.8a); registration is MCP-only |
 | search | 7 | cancel, codebase, events, fileNames, inFiles, messages, notes |

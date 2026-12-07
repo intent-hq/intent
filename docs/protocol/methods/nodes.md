@@ -3655,6 +3655,7 @@ in `payload` and `summary` alike, and this cannot be turned off:
 - `scriptStart.env[].value` (keys stay visible);
 - `secretPut.value` (protocol 14; `agentId` and `name` stay visible);
 - `forgeToken.token` (protocol 15; `host` stays visible);
+- `nodeInviteReply.uri` (protocol 25; `requestId` and `outcome` stay visible);
 - at any depth of a `request` or `response` frame's params or result, every
   value inside a member named `env`: in the `{ key, value }[]` form each
   `value`, and in the object form each member's value (keys stay visible). This
@@ -3675,3 +3676,113 @@ never recorded. These rules cover the
 [script environments](../node-link.md#saved-scripts-nodeprotocol-8),
 [agent secrets](../node-link.md#secrets-on-the-machine-nodeprotocol-14)
 and any secret a frame carries.
+
+##### Machine transfer
+
+*(Additive, docs first.)* `client.hello.server.capabilities.machineTransfer: 1`
+means the daemon implements copy-only transfer of a host's runners (exposed
+machines, invite-only nodes, cloud entries, runner order and strategy) and saved
+hosts to another connected host. It is advertised only together with
+`remoteMachines: 1` (regular and orchestrator modes; never in
+[node mode](#node-mode)).
+
+All methods below are strictly owner-only: they are on neither the collaborator
+nor the member allowlist, are refused in node mode (`-32003` `node-mode`), and
+recheck the durable owner role in depth. Secrets (`inviteUri`, cloud `apiKey`,
+saved-host `token`) are never stored in SQLite rows, never logged, never placed
+in events, and never returned to renderer processes.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| remoteMachines.transferExport | targetBackendId?, targetBackendName?, includeInvites? (boolean, default `true`) | `{ sourceBackendId, sourceBackendName, runners, cloudEntries, order, strategy }`; when `includeInvites: false` returns a secret-free preview; when `true`, asks each exposed runner over `nodeProtocol 25` (`nodeInvite`) for a single-use 5-minute `intent://node` URI and includes cloud entry `apiKey`s from the secret store |
+| remoteMachines.transferImport | runners?, cloudEntries?, order?, strategy?, savedHosts? | `{ runners, cloudEntries, orderApplied, strategyApplied, savedHosts? }`; claims each runner invite (skipping self and already-present non-revoked runners), imports each cloud entry (skipping matching `id` or `(provider, name)`), merges `order` and applies `strategy`, and optionally imports `savedHosts` (`SavedHostInput[]`, producing `SavedHostTransferItem[]`) |
+| savedHosts.list | — | `{ hosts: SavedHost[] }`; metadata only, never returns bearer tokens |
+| savedHosts.upsert | hosts (req, `SavedHostInput[]`, max 256), mode? (`"import"` \| `"sync"`, default `"sync"`), replaceAll? (boolean, default `false`) | `{ items: SavedHostTransferItem[], hosts: SavedHost[] }`; skips entries matching this daemon's own WSS fingerprint; deduplicates by `fp:<FINGERPRINT>`, `addr:<host>:<port>` or `tc:<tcAddress>`; in `"import"` mode keeps existing entries untouched; stores tokens in the secret store under `savedHosts.<id>.token` and emits owner-only `savedHosts:changed` |
+| savedHosts.remove | id (req) | `{ ok: true }`; deletes the saved host row and its token from the secret store; unknown id is a no-op; emits `savedHosts:changed` |
+| savedHosts.exportSecrets | — | `{ hosts: SavedHostWithToken[] }`; owner-only read including bearer tokens from the secret store for local desktop import and `intentd machines transfer` |
+
+```ts
+interface SavedHost {
+  id: string;
+  label: string;
+  host: string;
+  hosts: string[];
+  port: number;
+  fingerprint: string;
+  tcAddress?: string;
+  hostname?: string;
+  detectHosts: boolean;
+  accent?: string;
+  deviceIcon?: string;
+  detectedDeviceKind?: string;
+  daemonMode?: "regular" | "node" | "orchestrator";
+  updatedAt: number;
+}
+
+interface SavedHostInput {
+  id?: string;              // optional; reused when valid or generated on create
+  label: string;            // required, non-empty
+  host?: string;            // required unless `tcAddress` provides a route
+  hosts?: string[];         // optional list of additional hostnames/IPs
+  port: number;             // required, 1..65535
+  fingerprint?: string;     // optional TLS SHA-256 fingerprint (normalized)
+  tcAddress?: string;       // optional Tailcat address
+  hostname?: string;
+  detectHosts?: boolean;    // default true
+  accent?: string;
+  deviceIcon?: string;
+  detectedDeviceKind?: string;
+  daemonMode?: "regular" | "node" | "orchestrator";
+  /**
+   * Bearer token for the host. Required when creating a new entry (in both
+   * `"import"` and `"sync"` modes): omitting it fails that item with
+   * `status: "failed"` (`code: "missing-token"`). In `"sync"` mode, omitting
+   * `token` on an update to an already-stored host preserves its existing
+   * token in the secret store.
+   */
+  token?: string;
+}
+
+interface SavedHostWithToken extends SavedHost {
+  token: string;            // bearer token loaded from the secret store
+}
+
+interface SavedHostTransferItem {
+  identity: string;         // canonical dedup key (`fp:...`, `addr:...`, `tc:...`) or ""
+  label: string;            // host label (empty on malformed input)
+  id?: string;              // present when created, updated, or already-present
+  status:
+    | "copied"              // newly stored entry
+    | "updated"             // updated an existing host in `"sync"` mode
+    | "already-present"     // `"import"` mode matched an existing host (kept as-is)
+    | "skipped-self"        // matched the target daemon's own fingerprint
+    | "failed";             // item-level validation, missing-token, or limit failure
+  code?: string;            // machine-readable reason on failure (e.g. "invalid-host", "missing-token", "limit-reached")
+  error?: string;           // human-readable explanation on failure
+}
+```
+
+**Partial failures and `replaceAll`.** `savedHosts.upsert` and
+`remoteMachines.transferImport` process items independently and return an RPC
+result even when individual items fail validation (`status: "failed"` with `code`
+and `error`). Persistence errors (reading or writing the secret store or the
+settings table) fail the RPC itself rather than returning an item-level failure.
+When `mode: "sync"` and `replaceAll: true` are passed, existing records not
+present in the sync payload are removed **only** when every item in the batch
+validates cleanly; if any item fails validation, existing records and their
+tokens are preserved rather than pruned.
+
+**Transfer semantics.** Transfer is **copy-only**: the source host keeps all of
+its exposed machines, cloud entries, runner order/strategy, and saved hosts. On
+the target host, existing non-revoked runners, matching cloud entries, and
+matching saved hosts are preserved and reported as `already-present`. For a
+runner below `nodeProtocol 25`, `transferExport` reports `update-required`; a
+desktop client that holds an owner connection to that runner may fall back to
+`executor.mint` + `remoteMachines.add`.
+
+**Desktop sync and CLI.** The desktop app mirrors its saved owner hosts (never
+guest sessions or display-only rows) to its local daemon via `savedHosts.upsert`
+(`mode: "sync"`, `replaceAll: true`) and imports incoming hosts whenever it
+connects or receives `savedHosts:changed { action: "imported" }`. The CLI
+provides `intentd machines list` and `intentd machines transfer <target>` (where
+`<target>` is a saved host name/id or an `intent://pair` URI).

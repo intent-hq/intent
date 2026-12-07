@@ -2082,6 +2082,13 @@ implements it offers `{ min: 7, max: 24 }` on both sides. On a link below 24 the
 backend sends no GitLab `forgeToken` and no GitLab `forge`, and agents of a
 GitLab workspace start as before.
 
+**nodeProtocol 25** is protocol 24 plus [delegated node invites](#delegated-node-invite-nodeprotocol-25):
+the `nodeInvite` and `nodeInviteReply` frames. They are new frame types, which
+an older peer rejects as `node-link-protocol`, so they need a new version. A
+daemon that implements them offers `{ min: 7, max: 25 }` on both sides. On a
+link below 25 the backend sends no `nodeInvite`, and transferring that runner
+without an owner connection reports `update-required`.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -2139,6 +2146,8 @@ Each WebSocket binary message on `/node/link` is one JSON frame of at most
 | `homeEvents` | machine → backend | script | Protocol 19 or later: see [file and git events of a home](#file-and-git-events-of-a-home) |
 | `setupRetry` | backend → machine | control | Protocol 22 or later: `requestId`, `agentId`, `setup`; see [setup retry](#setup-retry-nodeprotocol-22) |
 | `setupRetryReply` | machine → backend | control | Protocol 22 or later: `requestId`, `agentId`, `outcome`, `startedAt?`, `error?` |
+| `nodeInvite` | backend → machine | control | Protocol 25 or later: `requestId`, `label?`; see [delegated node invite](#delegated-node-invite-nodeprotocol-25) |
+| `nodeInviteReply` | machine → backend | control | Protocol 25 or later: `requestId`, `outcome`, `uri?` (secret, redacted in link traffic), `error?` |
 
 `intentdVersion` is recorded for diagnostics and is not a compatibility gate.
 Heartbeats run every 15 s and a link silent for 45 s is dead. The backend
@@ -5450,6 +5459,39 @@ and `refresh` report them per route in `machine-unreachable`'s `attempts`:
 | `node-link-binding-store` | The machine cannot read or persist the binding | With backoff |
 | `node-link-orchestrator-mode` | The machine runs as an [orchestrator](./methods/nodes.md#an-orchestrator-leaves-its-backends) and refuses every bind; reported as `machine-orchestrator`, not in `attempts` | Every 60 s until the backend has removed it |
 | `node-link-frame-too-large` / `node-link-frame-invalid` | A frame over 8 MiB, or malformed | n/a (frame rejected) |
+
+#### Delegated node invite (nodeProtocol 25)
+
+On a link that negotiated protocol 25, an authorized backend can ask a runner to
+mint a short-lived, single-use [`intent://node`](./methods/nodes.md#node-invites-and-claim)
+invite so another backend can claim the runner during
+[machine transfer](./methods/nodes.md#machine-transfer), without the source
+backend holding an owner token for the runner.
+
+```ts
+interface NodeInviteFrame {        // backend → machine, closed
+  type: "nodeInvite";
+  requestId: string;               // UUID, echoed by the reply
+  label?: string;                  // 1-128 UTF-8 bytes; defaults to "Transferred from <backendName>"
+}
+interface NodeInviteReplyFrame {   // machine → backend, closed
+  type: "nodeInviteReply";
+  requestId: string;
+  outcome: "created" | "refused";
+  uri?: string;                    // created: single-use intent://node URI (secret, redacted in link traffic)
+  error?: string;                  // refused: "<code>: <detail>"
+}
+```
+
+**On the machine.** The machine refuses the frame if it runs in orchestrator
+mode (`node-invite-orchestrator-mode`) or has no listener/tunnel route
+(`node-invite-no-route`). Otherwise it stores one single-use invite expiring in
+300 seconds in its `node_invites` table with `label` (or
+`"Transferred from <backendName>"`) and answers `created` with the
+`intent://node` URI. When the target backend claims the invite over
+`/node/claim`, the runner mints an independent executor credential for that
+target backend; the source backend's own credential is unchanged, and the
+runner's owner sees and can revoke each backend separately in `executor.list`.
 
 Without a connected machine an agent cannot start (`node-unavailable`); an
 agent whose lease the backend no longer holds cannot start again
