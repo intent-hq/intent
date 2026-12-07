@@ -677,6 +677,127 @@ class CallbackPreflightTests(unittest.TestCase):
             with self.subTest(plans=plans):
                 self.assertFalse(gate.needs_callback_fixture(plans))
 
+    def test_callback_fixture_mode_distinguishes_static_and_filterset_plans(self):
+        always = [[], [["--workspace"]], [["-p", "intent-acp"]],
+                  [["-p", "intent-services", "--tests"]], [["--package=intent-acp", "--lib"]],
+                  [["-p", "intent-*", "--lib"]], [["-p", "alpha", "--unknown-selector"]],
+                  [["-p", "intent-acp", "--lib"], ["--workspace", "-E", "test(foo)"]],
+                  [["--workspace", "-E"]]]
+        listing = [[["--workspace", "-E", "test(claude_account_models::tests::)"]],
+                   [["--workspace", "--features", "intent-store/postgres", "-E", "all()"]],
+                   [["-E", "test(callback)"]],
+                   [["-p", "intent-services", "-E", "test(claude_account_models::tests::)"]],
+                   [["-p", "intent-services", "--lib", "--filterset=test(foo)"]],
+                   [["--workspace", "--filter-expr", "test(foo)", "--run-ignored", "all"]],
+                   [["-p", "alpha", "--lib"], ["--workspace", "-E", "test(foo)"]]]
+        none = [[["-p", "alpha", "--lib", "--bins", "--tests"]],
+                [["-p", "alpha", "-E", "test(foo)"]],
+                [["-p", "intent-acp", "--test", "wire_contract", "-E", "test(foo)"]],
+                [["-p", "intent-acp", "--test=wire_contract", "-E", "test(foo)"]],
+                [["-p", "intent-services", "--bins", "-E", "test(foo)"]]]
+        for plans in always:
+            with self.subTest(mode="always", plans=plans):
+                self.assertEqual(gate.callback_fixture_mode(plans), "always")
+        for plans in listing:
+            with self.subTest(mode="listing", plans=plans):
+                self.assertEqual(gate.callback_fixture_mode(plans), "listing")
+        for plans in none:
+            with self.subTest(mode="none", plans=plans):
+                self.assertEqual(gate.callback_fixture_mode(plans), "none")
+
+    def test_listing_scoping_requires_fixture_only_for_matched_callback_suites(self):
+        plan = [["--workspace", "-E", "test(claude_account_models::tests::)"]]
+        non_callback = json.dumps({"rust-suites": {"intent-services": {
+            "package-name": "intent-services", "binary-name": "intent_services",
+            "binary-id": "intent-services",
+            "testcases": {
+                "claude_account_models::tests::config_lock_mtime": {
+                    "ignored": False, "filter-match": {"status": "matches"},
+                },
+                "agent_manager::repository_origin::callback_delivery::tests::live_context": {
+                    "ignored": False, "filter-match": {"status": "mismatch", "reason": "expression"},
+                },
+            },
+        }}})
+        self.assertFalse(gate.listing_needs_callback_fixture(non_callback))
+        self.assertFalse(gate.needs_callback_fixture(plan, [non_callback]))
+
+        integration_non_lib = json.dumps({"rust-suites": {"intent-acp::wire_contract": {
+            "package-name": "intent-acp", "binary-name": "wire_contract",
+            "binary-id": "intent-acp::wire_contract",
+            "testcases": {
+                "callback_registration::tests::unrelated": {
+                    "ignored": False, "filter-match": {"status": "matches"},
+                },
+            },
+        }}})
+        self.assertFalse(gate.listing_needs_callback_fixture(integration_non_lib))
+
+        ignored_callback = json.dumps({"rust-suites": {"intent-acp": {
+            "package-name": "intent-acp", "binary-name": "intent_acp",
+            "binary-id": "intent-acp",
+            "testcases": {
+                "callback_registration::tests::skipped": {
+                    "ignored": True, "filter-match": {"status": "mismatch", "reason": "ignored"},
+                },
+            },
+        }}})
+        self.assertFalse(gate.listing_needs_callback_fixture(ignored_callback))
+
+        for binary, test_name in (
+            ("intent-acp", "callback_registration::tests::registers_callback"),
+            ("intent-services", "agent_manager::repository_origin::callback_delivery::tests::confirmed_aliases::foo"),
+        ):
+            with self.subTest(binary=binary, test_name=test_name):
+                matched = json.dumps({"rust-suites": {binary: {
+                    "package-name": binary, "binary-name": binary.replace("-", "_"),
+                    "binary-id": binary,
+                    "testcases": {test_name: {"ignored": False, "filter-match": {"status": "matches"}}},
+                }}})
+                self.assertTrue(gate.listing_needs_callback_fixture(matched))
+                self.assertTrue(gate.needs_callback_fixture(plan, [matched]))
+
+        # When --run-ignored all evaluates an ignored callback test as matching, require the fixture.
+        run_ignored_callback = json.dumps({"rust-suites": {"intent-acp": {
+            "package-name": "intent-acp", "binary-name": "intent_acp",
+            "binary-id": "intent-acp",
+            "testcases": {
+                "callback_registration::tests::ignored_now_run": {
+                    "ignored": True, "filter-match": {"status": "matches"},
+                },
+            },
+        }}})
+        self.assertTrue(gate.listing_needs_callback_fixture(run_ignored_callback))
+
+    @skip_unless_intentd("crates/intent-acp/src/lib.rs", "initialize intentd to verify callback fixture suites")
+    def test_callback_fixture_suites_cover_every_intentd_source_reference(self):
+        crates = INTENTD / "crates"
+        referenced = []
+        for path in sorted(crates.rglob("*.rs")):
+            if gate.CALLBACK_FIXTURE_ENV not in path.read_text(encoding="utf-8", errors="replace"):
+                continue
+            rel = path.relative_to(crates)
+            crate = rel.parts[0]
+            if rel.parts[1] == "src":
+                module_parts = list(rel.parts[2:])
+                module_parts[-1] = module_parts[-1].removesuffix(".rs")
+                if module_parts[-1] == "mod":
+                    module_parts.pop()
+                binary_id = crate
+                prefix = "::".join(module_parts) + "::"
+            elif rel.parts[1] == "tests":
+                binary_id = f"{crate}::{rel.stem}"
+                prefix = ""
+            else:
+                self.fail(f"unexpected {gate.CALLBACK_FIXTURE_ENV} location: {rel}")
+            referenced.append((binary_id, prefix, str(rel)))
+        self.assertTrue(referenced, "expected at least one intentd source reference")
+        for binary_id, prefix, rel in referenced:
+            self.assertTrue(
+                gate.test_needs_callback_fixture(binary_id, f"{prefix}probe"),
+                f"{rel} references {gate.CALLBACK_FIXTURE_ENV} but is missing from CALLBACK_FIXTURE_SUITES",
+            )
+
 
 INTENTD = SCRIPT.parents[1] / "packages/intentd"
 
@@ -3835,15 +3956,22 @@ class FilterSelectionTests(unittest.TestCase):
         self.assertTrue(gate.needs_transfer_fixture(gate.split_plans(plans)))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            harness = PlannedRunHarness(root, [([event("ok", "alpha::one$passes")], 0)])
+            test_name = "callback_registration::tests::exact_name"
+            harness = PlannedRunHarness(root, [([event("ok", f"intent-acp::intent_acp${test_name}")], 0)])
+            harness.listing = json.dumps({"rust-suites": {"intent-acp": {
+                "package-name": "intent-acp", "binary-name": "intent_acp", "binary-id": "intent-acp",
+                "testcases": {test_name: {"ignored": False, "filter-match": {"status": "matches"}}},
+            }}})
             callback = {"root": str(root / "callback"), "manifest": "verified"}
             transfer = {"root": str(root / "transfer")}
             environment = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
             with mock.patch.dict(os.environ, environment, clear=True), \
-                    mock.patch.object(gate, "callback_fixture_identity", return_value=callback), \
+                    mock.patch.object(gate, "callback_fixture_identity", return_value=callback) as cb, \
                     mock.patch.object(gate, "transfer_fixture_identity", return_value=transfer):
                 status = harness.execute(make_args(root, plan=plans, label="test-select", base=None))
             self.assertEqual(status, 0)
+            cb.assert_called_once()
+            self.assertEqual(len(harness.list_commands), 1, "pre-listing must not list twice")
             self.assertEqual(harness.run_commands[0][3:6], ["--workspace", "-E", self.EXPRESSION])
             self.assertEqual(harness.run_environments[0][gate.CALLBACK_FIXTURE_ENV], callback["root"])
             self.assertEqual(harness.run_environments[0][gate.TRANSFER_FIXTURE_ENV], transfer["root"])
@@ -3856,6 +3984,89 @@ class FilterSelectionTests(unittest.TestCase):
             self.assertEqual(run_record["selections"], gate.split_plans(plans))
             self.assertEqual(harness.output_lines[-1],
                              f"[test-select] record: {latest_attempt(record_dir)}")
+
+    def test_non_callback_filterset_runs_without_callback_fixture_on_unsupported_host(self):
+        plans = [gate.shlex.join(["--workspace", "-E", "test(claude_account_models::tests::)"])]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            test_name = "claude_account_models::tests::mtime_check"
+            harness = PlannedRunHarness(
+                root, [([event("ok", f"intent-services::intent_services${test_name}")], 0)]
+            )
+            harness.listing = json.dumps({"rust-suites": {"intent-services": {
+                "package-name": "intent-services", "binary-name": "intent_services",
+                "binary-id": "intent-services",
+                "testcases": {
+                    test_name: {"ignored": False, "filter-match": {"status": "matches"}},
+                    "agent_manager::repository_origin::callback_delivery::tests::uses_fixture": {
+                        "ignored": False, "filter-match": {"status": "mismatch", "reason": "expression"},
+                    },
+                },
+            }}})
+            transfer = {"root": str(root / "transfer")}
+            environment = {k: v for k, v in os.environ.items()
+                           if k not in (gate.CALLBACK_FIXTURE_ENV, "NODE_OPTIONS")}
+            environment["HOME"] = str(root / "home")
+            with mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch.object(gate, "callback_fixture_identity",
+                                      side_effect=AssertionError("must not require callback fixture")), \
+                    mock.patch.object(gate, "transfer_fixture_identity", return_value=transfer):
+                status = harness.execute(make_args(root, plan=plans, label="test-select", base=None))
+            self.assertEqual(status, 0)
+            self.assertEqual(len(harness.list_commands), 1)
+            self.assertNotIn(gate.CALLBACK_FIXTURE_ENV, harness.run_environments[0])
+            record_dir = root / "cache" / KEY / "changed" / gate.plan_key(gate.split_plans(plans))
+            run_record = json.loads((latest_attempt(record_dir) / "run.json").read_text())
+            self.assertIsNone(run_record["callback_fixture"])
+
+    def test_callback_filterset_fails_fast_without_running_tests_on_unsupported_host(self):
+        for binary, test_name in (
+            ("intent-acp", "callback_registration::tests::registers_callback"),
+            ("intent-services", "agent_manager::repository_origin::callback_delivery::tests::delivers"),
+        ):
+            with self.subTest(binary=binary, test_name=test_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                plans = [
+                    gate.shlex.join(["--workspace", "-E", "test(non_callback)"]),
+                    gate.shlex.join(["--workspace", "-E", f"test(={test_name})"]),
+                ]
+                listings = iter([
+                    json.dumps({"rust-suites": {"alpha::one": {
+                        "package-name": "alpha", "binary-name": "one", "binary-id": "alpha::one",
+                        "testcases": {"non_callback": {"ignored": False, "filter-match": {"status": "matches"}}},
+                    }}}),
+                    json.dumps({"rust-suites": {binary: {
+                        "package-name": binary, "binary-name": binary.replace("-", "_"),
+                        "binary-id": binary,
+                        "testcases": {test_name: {"ignored": False, "filter-match": {"status": "matches"}}},
+                    }}}),
+                ])
+
+                def fake_run(command, cwd, env=None):
+                    if command[:2] == ["cargo", "metadata"]:
+                        return json.dumps({"target_directory": str(root / "target")})
+                    assert command[:3] == ["cargo", "nextest", "list"], command
+                    return next(listings)
+
+                (root / "intentd").mkdir()
+                environment = {k: v for k, v in os.environ.items()
+                               if k not in (gate.CALLBACK_FIXTURE_ENV, "NODE_OPTIONS")}
+                environment["HOME"] = str(root / "home")
+                with mock.patch.dict(os.environ, environment, clear=True), \
+                        mock.patch.object(gate, "apply_storage_policy"), \
+                        mock.patch.object(gate, "acquire_gate_lock", return_value=42), \
+                        mock.patch.object(gate, "release_gate_lock") as release, \
+                        mock.patch.object(gate, "transfer_fixture_identity", return_value={"root": str(root)}), \
+                        mock.patch.object(gate, "tree_key", return_value=KEY) as key, \
+                        mock.patch.object(gate, "run", side_effect=fake_run), \
+                        mock.patch.object(gate.subprocess, "Popen") as popen, \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaisesRegex(RuntimeError, "INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"):
+                        gate.run_nextest(make_args(root, plan=plans, label="test-select", resume="1"))
+                popen.assert_not_called()
+                key.assert_not_called()
+                release.assert_called_once_with(42)
 
     def test_unset_fixture_help_lists_test_select_among_preparing_targets(self):
         with tempfile.TemporaryDirectory() as temporary:

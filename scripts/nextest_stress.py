@@ -806,7 +806,7 @@ def run_stress(args, gate) -> int:
     host = host_load.check()
     if host:
         print(host_load.warning(host, label), flush=True)
-    env, _, _, cargo_config = gate.prepare_test_env(repo_root, intentd_dir, [selection], label)
+    env, fixture_identity, _, cargo_config = gate.prepare_test_env(repo_root, intentd_dir, [selection], label)
     tested = {**gate.intentd_identity(intentd_dir), "dirty": tree_dirty(intentd_dir)}
     loaded = args.load == "1"
     load_cores = getattr(args, "load_cores", None)
@@ -848,6 +848,9 @@ def run_stress(args, gate) -> int:
                       f"nothing to stress; {gate.NO_MATCH_HINT}", file=sys.stderr, flush=True)
                 status = NO_TESTS_EXIT
                 return status
+            if fixture_identity is None and gate.needs_callback_fixture([selection], [listing]):
+                fixture_identity = gate.callback_fixture_identity(intentd_dir)
+                gate.apply_callback_fixture_env(env, fixture_identity, label)
             print(f"[{label}] selected {selected} test{'' if selected == 1 else 's'}", flush=True)
             command = [
                 "cargo", "nextest", "run", *selection,
