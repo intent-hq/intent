@@ -20,6 +20,12 @@ read-only retired transcript reads for `ws.agent.readConversation` /
 ([§5.5](./methods/agents.md#resume-cost-context-usage-compaction-and-hand-off)). One store
 migration (an agent context-usage side table).
 
+Also within 18.1 (additive optional response field; no version bump): **host load averages on
+`system.status`** ([§5.7](./05-method-catalog.md#systemstatus--host-load-averages-additive-optional)).
+`system.status` adds optional, presence-detected, administrator-only `loadAverage: { one, five,
+fifteen }` (host 1-, 5-, and 15-minute load averages, sampled on the background ~1 s cadence;
+omitted on Windows and older daemons). No store migration.
+
 **Version 18.1 — composer autocomplete (additive).**
 Adds the router method `input.autocomplete` ([§5.59](./methods/input.md)): given the
 composer draft `text` (1–2,000 chars) and recent conversation `context` (0–4,000

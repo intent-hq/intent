@@ -315,6 +315,25 @@ The `system.status` result includes two **optional** self-process resource field
 - `memoryBytes` is the daemon process RSS in bytes.
 - Both fields are **additive and optional**; clients must tolerate their absence and degrade gracefully. They shipped within protocol **v2.0** without a version bump (additive optional response fields; the method surface is unchanged) — clients must detect them by **presence**, not by protocol version.
 
+#### `system.status` — host load averages (additive, optional)
+
+The `system.status` result additionally reports the host's 1-, 5-, and 15-minute load averages:
+
+```jsonc
+{
+  "loadAverage": {
+    "one": 1.42,      // 1-minute host load average (>= 0, finite)
+    "five": 1.18,     // 5-minute host load average (>= 0, finite)
+    "fifteen": 0.95   // 15-minute host load average (>= 0, finite)
+  }
+  // ...existing status fields (cpuPercent, memoryBytes, running, listenMode, ...)
+}
+```
+
+- Sampled in the background resource sampler (~1 s cadence; synchronous initial sample on the regular daemon, asynchronous on the orchestrator) via `sysinfo::System::load_average()`, so reading `loadAverage` never touches the OS on the `system.status` read path.
+- Follows the **presence-detection convention**: **omitted** — never `null` — on platforms without load averages (Windows), when the OS read fails, or if any component is non-finite or negative.
+- Administrator-only (excluded from the collaborator projection). Additive response field shipped without a protocol version bump; clients detect it by **presence**, not by protocol version.
+
 #### `system.status` — child-process tree fields (additive, v6.13)
 
 The `system.status` result additionally reports the daemon's **whole descendant process tree** — the cost `memoryBytes` above does not capture:
