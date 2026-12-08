@@ -1020,8 +1020,8 @@ gives the child a new checkout there instead of the parent's. A new sandbox
 (`target: "e2b"` or `"cloud"`) is already isolated.
 
 **Result.** The child is a placed agent like any other (`runsOn`, `nodeId`,
-`placement`, `effectiveIsolation`). The result's `notice` says that it has its
-own checkout, starting from a copy of the parent's work, and that its commits
+`placement`, `effectiveIsolation`). The result's `notice` (also on a batch
+`started` row) says that it has its own checkout, starting from a copy of the parent's work, and that its commits
 reach the parent through its `head` ref, which is merged as usual. A batch
 `held:conflict` row's `reason` adds that delegating the task with
 `isolated: true` runs it in parallel in its own checkout.
