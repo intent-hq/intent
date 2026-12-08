@@ -2599,6 +2599,7 @@ interface LaunchCommand {
   gitIdentity?: GitIdentity;       // any protocol; see Commit identity
   newMachine?: string;             // any protocol; see Relaunch without a checkout
   resumedFromDisk?: true;          // any protocol; see Cloud machines
+  loadRecordedSession?: boolean;   // any protocol; see below
   harnessVersion?: string;         // any protocol; see below
   sessionMeta?: { new?: object; load?: object }; // protocol 21 only; provider session _meta, see below
   warm?: WarmCommand;               // any protocol, only with checkout; see Warm checkouts
@@ -2690,8 +2691,8 @@ first prompt, unless the launch carries them in `sessionMeta`.
 
 `sessionMeta` (protocol 21) is the provider session `_meta` the backend builds
 for the agent as for a local session, from the instructions it stored: `new`
-for `session/new`, `load` for `session/load` of a recorded session (after a
-disk resume). For Claude Code both are `{ "claudeCode": { "options": {
+for `session/new`, `load` for `session/load` of a recorded session (on a disk
+resume or same-machine relaunch). For Claude Code both are `{ "claudeCode": { "options": {
 "disallowedTools": ["Task", ...] } }, "systemPrompt": "<instructions>" }`, so
 the agent's instructions replace the provider's own system prompt and its
 native sub-agent tool is denied (orchestrators also lose the file-write
@@ -2699,7 +2700,19 @@ tools). For Codex, `new` is `{ "sessionTitle": "<agent name>" }` and `load` is
 absent. A member or the whole field is absent for a provider with no `_meta`
 injection. When `new` holds `systemPrompt`, the backend sends no `<system>`
 copy of the instructions with the first prompt. On a link below 21 the backend sends none and the
-instructions ride the first prompt as before. A remote agent's provider, profile or model changes only through
+instructions ride the first prompt as before.
+
+`loadRecordedSession` tells the machine whether to try `session/load` on its
+recorded provider session before falling back to `session/new`. The backend
+sends `true` on a disk resume or same-machine relaunch and `false` on a first
+launch or move to another machine, regardless of provider or `sessionMeta`. When
+absent (an older backend), the machine loads on `resumedFromDisk`, starts fresh
+on `newMachine`, and otherwise loads unless `sessionMeta.new` carries
+`systemPrompt` without `sessionMeta.load`. It needs no nodeProtocol version: an
+older machine ignores it and follows `resumedFromDisk`, `newMachine`, and
+`sessionMeta`.
+
+A remote agent's provider, profile or model changes only through
 a validated `agent.setModel` or quota failover; the backend then stops the run
 and sends a new `launch` to the same machine
 ([switching a remote agent's model](./methods/nodes.md#switching-a-remote-agents-model)).
