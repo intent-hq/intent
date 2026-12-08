@@ -238,7 +238,7 @@ and refuse an intent-cache slot.
 ## Preinstalled tools
 
 Routed jobs call these without a setup step, as they would on GitHub-hosted
-`ubuntu-24.04`: bash, git, git-lfs, curl, jq, gh, make, gcc/g++
+`ubuntu-24.04`: bash, git, git-lfs, curl, jq, gh, make, cmake, gcc/g++
 (build-essential), the MinGW-w64 x86_64 C compiler (`x86_64-w64-mingw32-gcc`,
 for Windows GNU cross lint), bison/yacc, procps (ps, pgrep, pkill), iproute2 (ss), lsof, pkg-config, libssl-dev, shellcheck, tar, zip,
 unzip, xz, zstd, rsync, file, dpkg-deb, python3 with pip and venv, Node with
@@ -249,7 +249,8 @@ Playwright `install-deps` list for Ubuntu 24.04, unchanged from 1.58 through
 1.63, without fonts), so a browser job needs no `apt-get`. They grow the
 image (`xvfb` brings the X server and Mesa).
 
-The toolchain carries `llvm-tools-preview`, and `~/.cargo/bin` holds pinned
+The toolchain carries `llvm-tools-preview` plus the `x86_64-pc-windows-gnu` and
+`aarch64-apple-darwin` targets (for intentd's cross-lint jobs), and `~/.cargo/bin` holds pinned
 `cargo-nextest`, `cargo-llvm-cov` and `cargo-shear` (`CARGO_*_VERSION` and
 `_SHA256` `ARG`s, the builds `taiki-e/install-action` picks). That action
 downloads on every run even when a tool is present, so intentd's `check` and

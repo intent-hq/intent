@@ -273,17 +273,17 @@ suite is `python3 -S -B -m unittest -v scripts.test_cleanup_prereleases`.
   contents:write on `intent-hq/cloudlands-fe`) and is fail-soft: a missing secret or
   failed dispatch logs a warning and never fails the publish — the fe crons then act
   as the backstop.
-- Windows lint runs in the merge queue; the rest of Windows validation is post-merge
-  only. intentd PRs never use a Windows runner: they run `windows-cross-lint`, the
-  same `cargo check` and Clippy for the Windows GNU target on Linux
-  (`make check-windows` locally), so most Windows-only compile and lint errors fail
-  the PR. macOS works the same way: intentd PRs run `macos-cross-lint`, `cargo check`
-  and Clippy for `aarch64-apple-darwin` on Linux through a stub C compiler
-  (`make check-macos` locally), and the queue's native macOS `build` leg stays the
-  final macOS lint. Each merge-queue run has a required
-  `windows-lint` job (native Windows `cargo check` and target-gated Clippy), so a
-  Windows-only compile or lint error is ejected from the queue instead of landing.
-  Every push to `main` runs the Windows runtime and lifecycle proofs, release build,
+- Windows and macOS lint run on PRs and in the merge queue on routed self-hosted
+  Linux slots (`intent-cache`, bursting to WarpBuild 8x when full):
+  `windows-cross-lint` runs `cargo check` and Clippy for `x86_64-pc-windows-gnu`
+  (`make check-windows` locally) and `macos-cross-lint` runs `cargo check` and
+  Clippy for `aarch64-apple-darwin` through a stub C compiler (`make check-macos`
+  locally), so platform-only compile and lint errors fail before landing without
+  spending paid Windows or macOS minutes. The merge queue's native macOS `build`
+  leg runs the macOS runtime and lifecycle proofs against the real SDK (and the
+  opt-in `macos-preflight.yml` workflow stays available via `ci:macos` for native
+  C/-sys checks). The rest of Windows validation is post-merge only:
+  every push to `main` runs the Windows runtime and lifecycle proofs, release build,
   `install-ps1` and Windows Pi legs, and that push run's CI Gate requires them. A
   Windows-only runtime regression therefore lands on `main` and holds releases instead
   of merges. Before merging the Release PR,

@@ -49,7 +49,7 @@ ARG PYTHON_3_12_SHA256=dec61ed20cd3e71143f1642ef9966945dea8ae4f3e96b306205a710da
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bison build-essential ca-certificates curl file gcc-mingw-w64-x86-64 git git-lfs iproute2 jq libssl-dev lsof \
+      bison build-essential ca-certificates cmake curl file gcc-mingw-w64-x86-64 git git-lfs iproute2 jq libssl-dev lsof \
       lsb-release pkg-config procps python3 python3-pip python3-venv rsync shellcheck \
       tzdata unzip xz-utils zip zstd \
  && apt-get install -y --no-install-recommends \
@@ -107,7 +107,7 @@ ENV HOME=/home/runner \
 RUN curl -fsSL --retry 3 --retry-all-errors -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
  && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
  && chmod +x /tmp/rustup-init \
- && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c rustfmt -c clippy -c llvm-tools-preview \
+ && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c rustfmt -c clippy -c llvm-tools-preview -t x86_64-pc-windows-gnu -t aarch64-apple-darwin \
  && rm /tmp/rustup-init \
  && rm -rf /home/runner/.rustup/downloads /home/runner/.rustup/tmp
 

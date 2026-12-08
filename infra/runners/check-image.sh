@@ -20,9 +20,13 @@ for v in $NODES; do
   echo "node $("$RUNNER_TOOL_CACHE/node/$v/x64/bin/node" --version)"
 done
 python3 --version; node --version; gh --version | sed -n 1p; pwsh --version
+cmake --version | sed -n 1p; x86_64-w64-mingw32-gcc --version | sed -n 1p
 cargo --version; cargo nextest --version; cargo llvm-cov --version; cargo shear --version
 components=$(rustup component list --installed)
 grep -E "^llvm-tools" <<<"$components"
+targets=$(rustup target list --installed)
+grep -Fx "x86_64-pc-windows-gnu" <<<"$targets"
+grep -Fx "aarch64-apple-darwin" <<<"$targets"
 '
 
 dockerfile_arg() { sed -n "s/^ARG $1=//p" "$here/Dockerfile" | tr -d '"'; }
