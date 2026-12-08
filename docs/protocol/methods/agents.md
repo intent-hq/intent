@@ -1434,6 +1434,11 @@ cannot, and omitted by older daemons. The daemon sets it at each provider handsh
 | Google Antigravity (`agy acp`) | Provider rule; agy does not advertise it | A second `session/prompt` while the first runs |
 | Every other provider | — | `steerable: false` |
 
+For an agent on a remote machine, the machine reports the value instead, in its
+[`steering` record](../node-link.md#steering-a-remote-agent-nodeprotocol-27): the ACP rule
+above applies there, and Antigravity on a remote machine reports `false`. Machines below
+nodeProtocol 27 report nothing, so their agents stay `steerable: false`.
+
 The value is `false` before the first handshake and after the provider process stops.
 A change emits `agent:updated { agentId, steerable }`. Clients show a Steer action only
 while the agent is busy and `steerable` is `true`.
