@@ -80,16 +80,16 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `heal_event_subscriptions_on_startup` | restore | owner | Rehydrates persisted event subscriptions into this process; each replica would deliver them again. |
 | `hydrate_scripts` | restore | owner | Loads script definitions into the local registry. |
 | `reconcile_startup_completions` | restore | owner | Delivers completions that finished while no process served the tenant (TenantRuntime::reconcile_completions); a second process would deliver them again. |
-| `rehydrate_hooks` | restore | owner | Resumes hook timers in this process; needs per-hook claims. |
-| `rehydrate_pr_monitors` | restore | owner | Resumes PR monitors and marks catch-up; needs per-monitor claims. |
+| `rehydrate_hooks` | restore | owner | Resumes hook timers in this process; needs per-hook claims. Since this snapshot it is gone: hooks run as keyed `hook` jobs on the job runner (intentd#4194). |
+| `rehydrate_pr_monitors` | restore | owner | Resumes PR monitors and marks catch-up; needs per-monitor claims. Since this snapshot it is gone: PR monitors run as keyed `pr.monitor` jobs with stateless catch-up (intentd#4247). |
 | `refresh_primary_identity_at_startup` | restore | cache | One bounded GitHub identity refresh; harmless to repeat. |
 | `sweep_orphaned_worktree_trash` | sweep | owner | Removes local worktree trash dirs (gap F). |
 | `sweep_stale_export_staging` | sweep | owner | Removes local export staging dirs, assuming every session died with the process. |
 | `sweep_agent_tmp_root` | loop | owner | Hourly sweep of local agent temp folders. |
 | `resume_exposed_machines` | sweep | owner | Redials machines that may run this backend's agents (gap E: one owner per machine). |
 | `sweep_expired_attachment_idempotency_keys` | sweep | owner | Deletes expired idempotency bindings; idempotent, safe to run on any replica. |
-| `spawn_pr_refresh_loop` | loop | owner | Background PR refresh every 60 s tick; duplicate runs double forge load. |
-| `spawn_pr_monitor_loop` | loop | owner | Centralized PR-monitor sweep; needs per-monitor claims. |
+| `spawn_pr_refresh_loop` | loop | owner | Background PR refresh every 60 s tick; duplicate runs double forge load. Since this snapshot it is gone: replaced by keyed `pr.refresh` jobs (intentd#4219) and the `git.root-maintenance` job (intentd#4205). |
+| `spawn_pr_monitor_loop` | loop | owner | Centralized PR-monitor sweep; needs per-monitor claims. Since this snapshot it is gone: replaced by keyed `pr.monitor` jobs and the shared `forge_budget` (intentd#4247, #4251). |
 | `spawn_token_usage_scan_loop` | loop | owner | Token-usage rescan every 300 s. Since this snapshot it holds a lease (scope `token-usage-scan`, intentd#3793). |
 | `spawn_completion_delivery_loop` | loop | owner | Bus subscriber waking parents on child completion; DB delivery claims exist for watches. |
 | `spawn_auto_commit_loop` | loop | owner | agent:idle subscriber committing task-linked changes; touches the home worktree. |
