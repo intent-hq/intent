@@ -13,11 +13,13 @@ any form with a junk value for each setting the Makefile reads from the
 environment; scripts/test_make_fixture_env.py checks that every Python, shell
 and Node suite which runs make on the Makefile uses one.
 """
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,21 +99,49 @@ JUNK = "/nonexistent/make-fixture-junk"
 def junk_run(root=ROOT):
     junk = {name: JUNK for name in makefile_settings((root / "Makefile").read_text()) if not allowed(name)}
     env = {**os.environ, **junk}
-    print(f"make-fixture-env junk run: {len(junk)} Makefile settings set to {JUNK}", flush=True)
-    failed = []
-    for kind, path in users(root):
+    suites = users(root)
+    # Start Python suites first (test_rust_test_policy is the longest) so they
+    # overlap with the faster shell and Node suites.
+    order = {"python": 0, "shell": 1, "node": 2}
+    suites.sort(key=lambda item: (order.get(item[0], 9), item[1].name))
+    env_jobs = os.environ.get("MAKE_FIXTURE_ENV_JOBS", "").strip()
+    try:
+        workers = int(env_jobs) if env_jobs else max(2, min(4, os.cpu_count() or 4))
+    except ValueError:
+        workers = max(2, min(4, os.cpu_count() or 4))
+    workers = max(1, min(len(suites), workers)) if suites else 1
+    print(f"make-fixture-env junk run: {len(junk)} Makefile settings set to {JUNK} ({len(suites)} suites, {workers} workers)", flush=True)
+
+    def run_suite(item):
+        kind, path = item
         if kind == "python":
             command = [sys.executable, "-S", "-B", "-m", "unittest", f"scripts.{path.stem}"]
         elif kind == "node":
             command = ["node", "--test", str(path.relative_to(root))]
         else:
             command = ["bash", str(path.relative_to(root))]
-        print(f"== {' '.join(command)}", flush=True)
-        if subprocess.run(command, cwd=root, env=env).returncode != 0:
-            failed.append(path.name)
+        result = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return path.name, command, result.returncode, result.stdout
+
+    lock = threading.Lock()
+    failed = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(run_suite, item) for item in suites]
+        for future in as_completed(futures):
+            name, command, code, output = future.result()
+            with lock:
+                print(f"== {' '.join(command)}", flush=True)
+                if output:
+                    if not output.endswith("\n"):
+                        output += "\n"
+                    sys.stdout.write(output)
+                    sys.stdout.flush()
+            if code != 0:
+                failed.append(name)
     if failed:
         print("make-fixture-env junk run: FAILED with junk Makefile settings in the caller's environment: "
-              + ", ".join(failed) + " (build the make environment with make_fixture_env; see scripts/make_fixture_env.py)",
+              + ", ".join(sorted(failed)) + " (build the make environment with make_fixture_env; see scripts/make_fixture_env.py)",
               file=sys.stderr)
         return 1
     print("make-fixture-env junk run: every suite passed", flush=True)

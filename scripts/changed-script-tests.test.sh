@@ -54,11 +54,13 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           echo "shell tests: banner is not a step"
+          python3 -S -B scripts/run_parallel_suites.py <<'SUITES'
           bash scripts/alpha.test.sh
           bash scripts/top.test.sh
 
           python3 -S -B scripts/test_beta.py
           bash scripts/lint-fixed-sleeps.sh
+          SUITES
       - name: later step
         run: |
           bash scripts/later-step-not-selected.sh
