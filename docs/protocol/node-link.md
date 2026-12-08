@@ -2099,6 +2099,14 @@ adapter identity and worker updates in order, and answers `workerStop` with
 on both sides. On a link below 26 the machine requests no `asyncTasks` extension
 and sends neither journal body, and the backend sends no `workerStop`.
 
+**nodeProtocol 27** is protocol 26 plus [steering a remote agent](#steering-a-remote-agent-nodeprotocol-27):
+the `steering` journal body and the `steer` / `steerReply` control frames. A
+machine that negotiates 27 reports whether each agent's provider session takes a
+steer, and answers `steer` with `_session/steering`. A daemon that implements it
+offers `{ min: 7, max: 27 }` on both sides. On a link below 27 the machine sends
+no `steering` record, so the backend never marks a remote agent `steerable` and
+sends no `steer`.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -2160,6 +2168,8 @@ Each WebSocket binary message on `/node/link` is one JSON frame of at most
 | `nodeInviteReply` | machine → backend | control | Protocol 25 or later: `requestId`, `outcome`, `uri?` (secret, redacted in link traffic), `error?` |
 | `workerStop` | backend → machine | control | Protocol 26 or later: `requestId`, `agentId`, `connectionGeneration`, `sessionId`, `asyncTaskId`; see [agent background workers](#agent-background-workers-nodeprotocol-26) |
 | `workerStopReply` | machine → backend | control | Protocol 26 or later: `requestId`, `stopped`, `error?` |
+| `steer` | backend → machine | control | Protocol 27 or later: `requestId`, `agentId`, `prompt` (ACP content blocks); see [steering a remote agent](#steering-a-remote-agent-nodeprotocol-27) |
+| `steerReply` | machine → backend | control | Protocol 27 or later: `requestId`, `injected`, `error?` |
 
 `intentdVersion` is recorded for diagnostics and is not a compatibility gate.
 Heartbeats run every 15 s and a link silent for 45 s is dead. The backend
@@ -2184,6 +2194,7 @@ constant with a golden test: `hello`, `heartbeat` / `heartbeatReply`, `launch`,
 `ptyKill`, `ptyAck`, `homeCall` and `homeCallCancel` (protocol 19 or later),
 `setupRetry` (protocol 22 or later),
 `workerStop` (protocol 26 or later),
+`steer` (protocol 27 or later),
 and git sessions on `/node/git` for agents on that credential's binding. Any
 other frame is `node-link-protocol`.
 `stopAck` travels machine → backend, so it is not in that list; the backend
@@ -2539,6 +2550,7 @@ interface JournalRecord {
     | { kind: "setupStarted"; startedAt: string }    // protocol 10: see prepared checkout
     | { kind: "setupFinished"; state: "completed" | "failed" | "skipped"; exitCode?: number; error?: string; finishedAt: string } // protocol 10
     | { kind: "skills"; skills: MachineSkill[] }       // protocol 12: see skills on the machine
+    | { kind: "steering"; supported: boolean }         // protocol 27: see steering a remote agent
     | { kind: "notification"; notification: unknown } // ACP session/update params
     | { kind: "turnEnded"; stopReason: string; error?: string }
     | { kind: "exited"; exitCode?: number; error?: string; failure?: unknown }; // failure: see capacity refusal
@@ -5485,6 +5497,29 @@ over the agent's journal and answers provider stop requests on the control lane:
   `workerStopReply` (`requestId`, `stopped`, optional `error`). Any mismatch,
   closed connection, or provider error sets `error`, which `agent.workers.stop`
   maps to `-32603` (`provider-error`).
+
+### Steering a remote agent (nodeProtocol 27)
+
+When the link negotiated **nodeProtocol 27** or later, the backend can add a
+message to a remote agent's running turn without cancelling it, as it does for a
+local agent ([PROTOCOL §5.5](./07-agent-streaming.md), `priority: "steer"`):
+
+- Once the agent's provider session is ready (after `started`), the machine
+  appends a `steering` record: `supported` is true when the adapter's
+  `initialize` result advertised `_meta.steering.supported: true`.
+- When a restarted backend connects (`headSession` changes) on **nodeProtocol 27**
+  or later, the machine re-emits each ready agent's `steering` record before
+  journal replay finishes.
+- The backend marks the agent `steerable` (`agent:updated { steerable }`) from
+  that record, and clears it when the agent's runtime stops or an `exited`
+  record arrives.
+- To steer, the backend sends `steer` (`requestId`, `agentId`, `prompt`). The
+  machine sends `_session/steering` to the live provider session and replies
+  with `steerReply` (`requestId`, `injected`, optional `error`). It replies
+  `injected: false` when the agent is not running or still starting, the
+  adapter takes no steer, no turn runs, or the adapter answered anything but
+  `injected`. On `injected: false`, an error, or no reply within 20 seconds, the
+  backend delivers the message as an ordinary queued send.
 
 ### Errors
 
