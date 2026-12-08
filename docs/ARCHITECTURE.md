@@ -1582,19 +1582,24 @@ live lease columns: the lease is the `lease` row `("job.<kind>", job_key)`.
    [intentd#4181](https://github.com/intent-hq/intentd/pull/4181)). A keyed
    kind has one row per resource. The resource's own write (or a SQL trigger
    on its table) creates, moves and deletes it in the same transaction
-   (`ensure_keyed_job_tx`: `due_at = LEAST(due_at, new)`, never later;
-   `delete_keyed_job_tx`), and a run whose resource is gone returns
-   `JobResult::Remove`, which deletes the row. `jobs.reconcile-keyed`
-   (upkeep, hourly, first at once) runs each `KeyedKind`'s two statements
-   (insert the missing rows of active resources, delete the rows of gone
-   ones) in one owner write; the kinds are listed in `KEYED_KINDS` (`hook`,
-   `pr.monitor`, `pr.refresh`).
+   (`ensure_keyed_job_tx`: `due_at = LEAST(due_at, new)`, never later, and
+   lowers `wake_due_at`; `delete_keyed_job_tx`), and a run whose resource is
+   gone returns `JobResult::Remove`, which deletes the row unless a
+   concurrent write lowered `wake_due_at` during the run (in which case the
+   row stays due at `wake_due_at` so the next run re-reads a recreated
+   resource). `jobs.reconcile-keyed` (upkeep, hourly, first at once) runs
+   each `KeyedKind`'s two statements (insert the missing rows of active
+   resources, delete the rows of gone ones) in one owner write; the kinds
+   are listed in `KEYED_KINDS` (`hook`, `pr.monitor`, `pr.refresh`).
 9. **Wakes are writes.** `Store::wake_job(kind, key)` sets
-   `due_at = LEAST(due_at, now)` and `woken_at = now`; `start_job` clears
-   `woken_at`, so a value at `finish_job` means a wake came during the run
-   and the row is due now (`Done` or `Failed`) rather than after its next
-   delay. `Store::pull_job_due(kind, key, within)` moves a row earlier
-   without the mark. `Services::wake_job` / `pull_job_due` also notify this
+   `due_at = LEAST(due_at, now)` and lowers `wake_due_at` to `now`;
+   `Store::pull_job_due(kind, key, within)` and `ensure_keyed_job_tx` also
+   move `due_at` earlier and lower `wake_due_at` to their requested bound.
+   `start_job` clears `wake_due_at`, and `finish_job` keeps the row due no
+   later than `wake_due_at`: a wake, pull, or resource write during a run
+   is never lost (`Done` and `Failed` clamp `due_at` to `wake_due_at`, a
+   one-shot row stays for it, and `Remove` keeps the row when `wake_due_at`
+   is set). `Services::wake_job` / `pull_job_due` also notify this
    process's runner (`job_wake`); another process sees the row within
    `poll_max`.
 10. **Fair due page.** `Store::due_jobs_fair(kinds, per_kind)` returns at
@@ -2318,8 +2323,9 @@ exits 1.
 The three debouncers spawned on `store_tasks`
 (`schedule_line_attribution_recompute_now`, `schedule_last_activity_event`,
 `schedule_idle_debounce`) select on `settings_tasks.closed()` during their
-debounce sleep so shutdown exits them immediately instead of sleeping out
-their 3–5 s windows while an already-started write still drains cleanly
+debounce sleep so shutdown skips the remaining 3–5 s debounce delay and
+flushes the pending attribution, `lastActivity`, and idle work immediately
+rather than sleeping out the window
 ([intentd#4223](https://github.com/intent-hq/intentd/pull/4223)).
 `DeliveryTasks::drain_finite`, `Services::shutdown_store_writers_with_budget`
 (`StoreWritersShutdownReport`), `ListenersStop::stop`, and replica stop
