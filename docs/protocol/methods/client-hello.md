@@ -568,6 +568,16 @@ daemon. Clients show a cross-workspace sender only for a `"lineage_message"` wit
 `senderVerified` exactly `true`, and present any other one, including every one stored
 before the migration, as a plain agent message.
 
+#### Assistant attachments capability
+
+*(Additive.)* `server.capabilities.chiefAttachments: 1` announces that the Assistant
+workspace (`__chief__`) has an [attachment registry](files-terminal-browser.md) like any
+other workspace: `file.placeAttachment` and the chunked upload place into the Assistant
+root, `file.getAttachmentInfo` and `file.readChunk` read the placed file back, and
+`attachmentId` image references on agent sends resolve to it. Accept exactly integer `1`.
+Without it, clients send Assistant images inline only, offer no other file attachments in
+the Assistant, and do not open placed media (such as the capture editor) there.
+
 #### Repository creation capability
 
 *(Additive.)* `server.capabilities.repoCreate: 1` announces
