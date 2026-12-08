@@ -1745,6 +1745,8 @@ class Static(unittest.TestCase):
         # downloads on every run; its cargo-tools action skips that when the runner has them.
         text = (HERE / 'Dockerfile').read_text()
         self.assertRegex(text, r'rustup-init -y .*-c llvm-tools-preview')
+        self.assertRegex(text, r'rustup-init -y .*-t x86_64-pc-windows-gnu')
+        self.assertRegex(text, r'rustup-init -y .*-t aarch64-apple-darwin')
         for tool, repo in (('CARGO_NEXTEST', 'nextest-rs/nextest'), ('CARGO_LLVM_COV', 'taiki-e/cargo-llvm-cov'),
                            ('CARGO_SHEAR', 'Boshen/cargo-shear')):
             self.assertRegex(text, rf'(?m)^ARG {tool}_VERSION=\d+\.\d+\.\d+$')
@@ -2450,7 +2452,8 @@ class Rollout(Stubbed):
         self.assertIn(f"PYTHONS={' '.join(pythons)}", run)
         self.assertIn(f"NODES={' '.join(nodes)}", run)
         script = run[-1]
-        for tool in ('cargo nextest', 'cargo llvm-cov', 'cargo shear', 'llvm-tools'):
+        for tool in ('x86_64-w64-mingw32-gcc', 'cargo nextest', 'cargo llvm-cov', 'cargo shear',
+                     'llvm-tools', 'x86_64-pc-windows-gnu', 'aarch64-apple-darwin'):
             self.assertIn(tool, script)
         check = subprocess.run(['bash', str(HERE / 'check-image.sh'), 'intent-gh-runner:abc'],
                                capture_output=True, text=True, env={**self.env, 'STUB_RUN_RC': '1'})

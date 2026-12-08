@@ -107,7 +107,7 @@ ENV HOME=/home/runner \
 RUN curl -fsSL --retry 3 --retry-all-errors -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
  && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
  && chmod +x /tmp/rustup-init \
- && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c rustfmt -c clippy -c llvm-tools-preview \
+ && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" -c rustfmt -c clippy -c llvm-tools-preview -t x86_64-pc-windows-gnu -t aarch64-apple-darwin \
  && rm /tmp/rustup-init \
  && rm -rf /home/runner/.rustup/downloads /home/runner/.rustup/tmp
 

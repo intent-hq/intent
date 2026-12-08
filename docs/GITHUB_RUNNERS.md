@@ -249,7 +249,8 @@ Playwright `install-deps` list for Ubuntu 24.04, unchanged from 1.58 through
 1.63, without fonts), so a browser job needs no `apt-get`. They grow the
 image (`xvfb` brings the X server and Mesa).
 
-The toolchain carries `llvm-tools-preview`, and `~/.cargo/bin` holds pinned
+The toolchain carries `llvm-tools-preview` plus the `x86_64-pc-windows-gnu` and
+`aarch64-apple-darwin` targets (for intentd's cross-lint jobs), and `~/.cargo/bin` holds pinned
 `cargo-nextest`, `cargo-llvm-cov` and `cargo-shear` (`CARGO_*_VERSION` and
 `_SHA256` `ARG`s, the builds `taiki-e/install-action` picks). That action
 downloads on every run even when a tool is present, so intentd's `check` and
