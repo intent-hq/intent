@@ -380,8 +380,14 @@ jobs:
       - run: git submodule update --init --depth=1 packages/cloudlands-fe
       - run: |
           echo "shell tests: host-specific daemon and pnpm behavior is stubbed"
-          bash scripts/auto-bump-submodules.test.sh
+          python3 -S -B scripts/run_parallel_suites.py <<'SUITES'
+          python3 -S -B scripts/make_fixture_env.py --junk-run
+          python3 -S -B scripts/test_rust_test_policy.py
+          bash scripts/dev-sandbox.test.sh
+          bash scripts/dev-status.test.sh
+          bash scripts/shipped-in.test.sh
           bash scripts/bootstrap-dev-host.test.sh
+          bash scripts/auto-bump-submodules.test.sh
           bash scripts/ci-gate.test.sh
           bash scripts/check-dry-run-targets.test.sh
           python3 -S -B scripts/test_hosted_runners.py
@@ -391,8 +397,6 @@ jobs:
           python3 -S -B scripts/test_local_sccache.py
           bash scripts/consumer-checks.test.sh
           bash scripts/dev-ports.test.sh
-          bash scripts/dev-sandbox.test.sh
-          bash scripts/dev-status.test.sh
           python3 scripts/test_github_readiness.py
           bash scripts/docs-check.test.sh
           bash scripts/fe-verify-changed.test.sh
@@ -400,8 +404,6 @@ jobs:
           bash scripts/lint-workflows.test.sh
           bash scripts/rust-changed-tests.test.sh
           bash scripts/changed-script-tests.test.sh
-          python3 -S -B scripts/test_rust_test_policy.py
-          bash scripts/shipped-in.test.sh
           bash scripts/pin-includes.test.sh
           bash scripts/release-status.test.sh
           bash scripts/retry.test.sh
@@ -409,8 +411,8 @@ jobs:
           bash scripts/workspace-setup.test.sh
           bash scripts/workspace-archive.test.sh
           bash scripts/sweep-build-disk.test.sh
-          python3 -S -B scripts/make_fixture_env.py --junk-run
           bash scripts/lint-fixed-sleeps.sh
+          SUITES
       # sccache cache server (infra/sccache): real Caddy + rclone on loopback,
       # pinned and checksum-verified, so the token access matrix never skips here.
       - name: sccache server test
@@ -432,11 +434,9 @@ jobs:
           shellcheck -o check-set-e-suppressed infra/sccache/*.sh
       # GitHub runner slots (infra/runners): supervisor and installer against
       # stubbed curl/docker/systemctl. The image-bakes tests read every
-      # setup-python/setup-node version the components request, so check out
-      # cloudlands-fe at its pin here, after the other suites (intentd is
-      # already in); without either .github the test fails in CI. The rollout's
-      # Bash 3.2 test skips here and runs in shell-tests-bash3.
-      - run: git submodule update --init --depth=1 packages/cloudlands-fe
+      # setup-python/setup-node version the components request (both submodules
+      # are already checked out above); without either .github the test fails in
+      # CI. The rollout's Bash 3.2 test skips here and runs in shell-tests-bash3.
       - name: runner slots test
         run: |
           set -euo pipefail
@@ -524,24 +524,26 @@ jobs:
         uses: ./.github/actions/setup-bash3
       - run: |
           "$BASH3_BIN" --version
+          python3 -S -B scripts/run_parallel_suites.py <<'SUITES'
+          REQUIRE_BASH3=1 bash scripts/changed-script-tests.test.sh
+          REQUIRE_BASH3=1 bash scripts/shipped-in.test.sh
+          REQUIRE_BASH3=1 bash packages/intentd/scripts/test-changed-tests.sh
           REQUIRE_BASH3=1 bash scripts/ci-gate.test.sh
           REQUIRE_BASH3=1 bash scripts/consumer-checks.test.sh
           REQUIRE_BASH3=1 bash scripts/docs-check.test.sh
           REQUIRE_BASH3=1 DEV_SANDBOX_TEST_STARTUP_ONLY=1 "$BASH3_BIN" scripts/dev-sandbox.test.sh
           REQUIRE_BASH3=1 bash scripts/lint-fixed-sleeps.test.sh
           REQUIRE_BASH3=1 bash scripts/rust-changed-tests.test.sh
-          REQUIRE_BASH3=1 bash scripts/shipped-in.test.sh
           REQUIRE_BASH3=1 bash scripts/pin-includes.test.sh
           REQUIRE_BASH3=1 bash scripts/release-status.test.sh
           REQUIRE_BASH3=1 bash scripts/retry.test.sh
-          REQUIRE_BASH3=1 bash scripts/changed-script-tests.test.sh
           REQUIRE_BASH3=1 bash scripts/workspace-setup.test.sh
           REQUIRE_BASH3=1 bash scripts/workspace-archive.test.sh
           REQUIRE_BASH3=1 bash scripts/sweep-build-disk.test.sh
-          REQUIRE_BASH3=1 bash packages/intentd/scripts/test-changed-tests.sh
           REQUIRE_BASH3=1 python3 -S -B scripts/test_consumer_checks_shell_suites.py
           REQUIRE_BASH3=1 python3 -S -B infra/runners/test_runners.py -v Rollout.test_rollout_runs_under_bash_3
           "$BASH3_BIN" scripts/rustc-parallel.test.sh
+          SUITES
 
   # Agent-facing documentation links and root hygiene are checked without
   # dependencies or initialized submodules (docs-check reruns the link

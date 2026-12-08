@@ -79,7 +79,8 @@ changed=$( {
   git ls-files --others --exclude-standard
 } | LC_ALL=C sort -u)
 
-# Lines of the first `run: |` block in ci.yml job $1, minus echo lines.
+# Lines of the first `run: |` block in ci.yml job $1, minus echo lines and any
+# `run_parallel_suites.py <<'TAG'` / `TAG` heredoc wrapper.
 job_run_lines() {
   [ -f "$ci_file" ] || die "$ci_file not found"
   awk -v job="$1:" '
@@ -90,11 +91,19 @@ job_run_lines() {
       match($0, /^ */)
       if (RLENGTH <= block_indent) exit
       line = substr($0, RLENGTH + 1)
-      if (line !~ /^echo /) print line
+      if (line ~ /^echo /) next
+      if (line ~ /^python3 -S -B scripts\/run_parallel_suites\.py[[:space:]].*<<'\''?[A-Za-z0-9_]+'\''?[[:space:]]*$/) {
+        tag = line
+        sub(/^.*<<'\''?/, "", tag)
+        sub(/'\''?[[:space:]]*$/, "", tag)
+        next
+      }
+      if (tag != "" && line == tag) { tag = ""; next }
+      print line
       next
     }
     /^[[:space:]]*(- )?run: \|[[:space:]]*$/ {
-      match($0, /^ */); block_indent = RLENGTH; in_block = 1
+      match($0, /^ */); block_indent = RLENGTH; in_block = 1; tag = ""
     }
   ' "$ci_file"
 }
