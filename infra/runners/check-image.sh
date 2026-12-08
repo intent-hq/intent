@@ -20,7 +20,7 @@ for v in $NODES; do
   echo "node $("$RUNNER_TOOL_CACHE/node/$v/x64/bin/node" --version)"
 done
 python3 --version; node --version; gh --version | sed -n 1p; pwsh --version
-x86_64-w64-mingw32-gcc --version | sed -n 1p
+cmake --version | sed -n 1p; x86_64-w64-mingw32-gcc --version | sed -n 1p
 cargo --version; cargo nextest --version; cargo llvm-cov --version; cargo shear --version
 components=$(rustup component list --installed)
 grep -E "^llvm-tools" <<<"$components"

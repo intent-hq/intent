@@ -270,6 +270,8 @@ jobs:
           INTENT_SCCACHE_TOKEN: ${{ secrets.INTENT_SCCACHE_TOKEN }}
           INTENT_SCCACHE_MODE: ${{ vars.INTENT_SCCACHE_MODE }}
         run: python3 packages/intentd/scripts/setup-sccache.py
+      - name: Ensure CMake (whisper.cpp build)
+        run: python3 packages/intentd/scripts/ensure-cmake.py
       - name: Build intentd
         working-directory: packages/intentd
         env:

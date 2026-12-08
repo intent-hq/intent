@@ -49,7 +49,7 @@ ARG PYTHON_3_12_SHA256=dec61ed20cd3e71143f1642ef9966945dea8ae4f3e96b306205a710da
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bison build-essential ca-certificates curl file gcc-mingw-w64-x86-64 git git-lfs iproute2 jq libssl-dev lsof \
+      bison build-essential ca-certificates cmake curl file gcc-mingw-w64-x86-64 git git-lfs iproute2 jq libssl-dev lsof \
       lsb-release pkg-config procps python3 python3-pip python3-venv rsync shellcheck \
       tzdata unzip xz-utils zip zstd \
  && apt-get install -y --no-install-recommends \

@@ -2107,7 +2107,7 @@ esac
         packages = text.split('apt-get install -y --no-install-recommends')[1].split('&&')[0].split()
         # gcc-mingw-w64-x86-64: intentd's windows-cross-lint (Clippy for
         # x86_64-pc-windows-gnu) needs the target C compiler and cannot apt-get.
-        for package in ('bison', 'build-essential', 'gcc-mingw-w64-x86-64', 'git', 'iproute2', 'jq', 'lsof', 'procps',
+        for package in ('bison', 'build-essential', 'cmake', 'gcc-mingw-w64-x86-64', 'git', 'iproute2', 'jq', 'lsof', 'procps',
                         'python3-pip', 'python3-venv', 'rsync', 'shellcheck', 'unzip', 'xz-utils', 'zip', 'zstd'):
             self.assertIn(package, packages)
         for tool in ('GH', 'NODE', 'PWSH'):
@@ -2452,7 +2452,7 @@ class Rollout(Stubbed):
         self.assertIn(f"PYTHONS={' '.join(pythons)}", run)
         self.assertIn(f"NODES={' '.join(nodes)}", run)
         script = run[-1]
-        for tool in ('x86_64-w64-mingw32-gcc', 'cargo nextest', 'cargo llvm-cov', 'cargo shear',
+        for tool in ('cmake', 'x86_64-w64-mingw32-gcc', 'cargo nextest', 'cargo llvm-cov', 'cargo shear',
                      'llvm-tools', 'x86_64-pc-windows-gnu', 'aarch64-apple-darwin'):
             self.assertIn(tool, script)
         check = subprocess.run(['bash', str(HERE / 'check-image.sh'), 'intent-gh-runner:abc'],
