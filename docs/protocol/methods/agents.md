@@ -1820,7 +1820,7 @@ active under the same name; clients tell them apart by id and creation time.
 and `ws.agent.getMessageBlock` bindings accept a retired agent in the caller's workspace
 (read-only). Every other agent-facing surface still rejects a retired agent.
 
-**Settings.** `agents.resumePromptEnabled` *(boolean, default `true`)*,
+**Settings.** `agents.resumePromptEnabled` *(boolean, default `false`)*,
 `agents.resumePromptThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*,
 `agents.autoCompactEnabled` *(boolean, default `false`)* and
 `agents.autoCompactThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*, TOML-backed
