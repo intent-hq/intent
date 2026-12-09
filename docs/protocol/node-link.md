@@ -5543,14 +5543,15 @@ local agent ([PROTOCOL §5.5](./07-agent-streaming.md), `priority: "steer"`):
 - A link drop or no reply within 20 seconds leaves the outcome unknown: the
   machine may already have injected the message. Below **nodeProtocol 28** the
   backend delivers the message as a queued send.
-- On **nodeProtocol 28** or later the backend instead resends the same `steer`
-  (same `requestId`) on the next link, or again on the same link, up to twice,
-  waiting up to 10 seconds each time for a link. The machine keeps the answers
-  of its last 128 steers by `requestId`: a `requestId` it has seen is answered
-  with its first answer (waiting for it while that steer runs) and is never sent
-  to the adapter again. Only when every attempt fails does the backend deliver
-  the message as a queued send. When no link is up at the first attempt, nothing
-  was sent and the backend queues at once.
+- On **nodeProtocol 28** or later, when the link closes before the answer, the
+  backend instead resends the same `steer` (same `requestId`) on the next link,
+  up to twice, all within 25 seconds of the first send. The machine keeps the
+  answers of its last 128 steers by `requestId`: a `requestId` it has seen is
+  answered with its first answer (waiting for it while that steer runs) and is
+  never sent to the adapter again. A link that stays open without answering gets
+  no resend, since it may still answer. When no answer arrives in time the
+  backend delivers the message as a queued send. When no link is up at the first
+  attempt, nothing was sent and the backend queues at once.
 
 ### Errors
 
