@@ -3350,8 +3350,8 @@ must change first. The messages are:
 | --- | --- |
 | Profile, `not-marked` | "Work isn't marked for remote machines. Turn on Use on remote machines for it in Settings → Providers → Claude Code, or pick a configuration that is marked." |
 | Profile, `account-folder` | "Work uses an account folder (CLAUDE_CONFIG_DIR) that only exists on this backend, so it can't run on another machine; pick a configuration that uses an API key or token and is marked for remote machines." |
-| Default, `not-marked`, on E2B | "Default isn't marked for remote machines, and E2B has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
-| Default, `account-folder`, on E2B | "Default uses an account folder (CLAUDE_CONFIG_DIR) that only exists on this backend, and E2B has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
+| Default, `not-marked`, on a cloud machine | "Default isn't marked for remote machines, and a cloud machine has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
+| Default, `account-folder`, on a cloud machine | "Default uses an account folder (CLAUDE_CONFIG_DIR) that only exists on this backend, and a cloud machine has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
 
 `machine-not-signed-in` is `-32602`, raised before any write by placement and by
 `agent.setModel` on a remote agent, when a
