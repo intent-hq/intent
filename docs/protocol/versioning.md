@@ -26,6 +26,12 @@ Also within 18.1 (additive optional response field; no version bump): **host loa
 fifteen }` (host 1-, 5-, and 15-minute load averages, sampled on the background ~1 s cadence;
 omitted on Windows and older daemons). No store migration.
 
+Also within 18.1 (additive optional param; no version bump): **`presence.update` `idle`**
+([§5.46](./methods/presence.md#presenceupdate--focus--typing)). Desktop clients send
+`idle: true` while nobody uses the computer; the daemon uses it, with a visible window, to
+mark push-relay rows `desktopActive` so phones stay quiet while someone works at a desk.
+Older daemons ignore it; older clients omit it. No store migration.
+
 **Version 18.1 — composer autocomplete (additive).**
 Adds the router method `input.autocomplete` ([§5.59](./methods/input.md)): given the
 composer draft `text` (1–2,000 chars) and recent conversation `context` (0–4,000

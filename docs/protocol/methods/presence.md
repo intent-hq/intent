@@ -9,7 +9,7 @@ Ephemeral who-is-here state for shared (multi-principal) workspaces ([intent-hq/
 
 | Method | Params | Result |
 | --- | --- | --- |
-| presence.update *(fast path)* | focus (req, array of `{ workspaceId (req), agentId?, noteId? }`), typing?: `{ agentId (req) }` \| `null`, discussionTyping?: `{ workspaceId (req), conversationId? }` \| `null` *(15.1)* | `{ ok: true, typingSource }` — replaces the **connection's own** focus set and typing targets; `typingSource` is the connection's opaque typing handle (`ts-…`), the `source` its own entries carry in every roster |
+| presence.update *(fast path)* | focus (req, array of `{ workspaceId (req), agentId?, noteId? }`), typing?: `{ agentId (req) }` \| `null`, discussionTyping?: `{ workspaceId (req), conversationId? }` \| `null` *(15.1)*, idle?: boolean *(18.1)* | `{ ok: true, typingSource }` — replaces the **connection's own** focus set and typing targets; `typingSource` is the connection's opaque typing handle (`ts-…`), the `source` its own entries carry in every roster |
 | presence.snapshot | workspaceId (req) | `{ workspaceId, members: PresenceMember[] }` — the current `presence:changed` roster of a member workspace, on demand |
 | note.presence.update *(fast path)* | workspaceId (req), noteId (req), rev (req), anchor (req), head (req) — each of the three a non-negative integer | `{ ok: true }` — the caller's own caret on a note this connection is subscribed to |
 
@@ -45,6 +45,7 @@ The note-presence channel pair is a §6.9 subscription channel (intercepted on t
 - Requires a **completed `client.hello` on this connection** — before it, `-32602 "presence.update requires a completed client.hello on this connection"`.
 - **Member+ on every target**: every `focus[].workspaceId` and the workspace of `typing.agentId` (resolved daemon-side from the agent; an unknown agent is not-found) must be a member workspace of the caller — a non-member target is `-32602 { code: "not-found" }` and nothing is applied. The administrator passes the gate for every workspace.
 - `-32602 "presence.update: …"` on a malformed body: `focus` not an array, an item not an object, a missing / empty `focus[].workspaceId`, a `focus[].agentId` / `focus[].noteId` that is neither omitted / `null` (read as absent) nor a non-empty string (`"… must be a non-empty string"`), `typing` neither an object nor `null`, or a missing `typing.agentId`.
+- `idle` *(18.1, optional)*: `true` while nobody is using the client's computer (no keyboard or mouse input for two minutes, or a locked or sleeping screen); omitted or `null` means `false`, and a non-boolean is `-32602 "presence.update: idle must be a boolean"`. It is never shown on the roster. The push relay publisher reads it: a linked person counts as at a computer only while a connection has a non-empty `focus` and is not `idle`. Older daemons ignore the field.
 - Publishes `presence:changed` to every workspace the connection **left or entered** (the union of its previous and new workspace sets), so a client focusing a new workspace sees its roster at once.
 
 #### Online / offline
