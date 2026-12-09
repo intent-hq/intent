@@ -2107,6 +2107,13 @@ offers `{ min: 7, max: 27 }` on both sides. On a link below 27 the machine sends
 no `steering` record, so the backend never marks a remote agent `steerable` and
 sends no `steer`.
 
+**nodeProtocol 28** is protocol 27 plus [resending a lost steer](#steering-a-remote-agent-nodeprotocol-27),
+with no new frames or fields. A machine that negotiates 28 answers a `steer`
+whose `requestId` it has seen with that steer's first answer and never injects
+it again, so the backend may resend a steer whose answer was lost. A daemon that
+implements it offers `{ min: 7, max: 28 }` on both sides. On a link below 28 the
+backend sends each steer once.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -5534,14 +5541,16 @@ local agent ([PROTOCOL §5.5](./07-agent-streaming.md), `priority: "steer"`):
   `injected`. On `injected: false` the backend delivers the message as an
   ordinary queued send.
 - A link drop or no reply within 20 seconds leaves the outcome unknown: the
-  machine may already have injected the message. The backend then resends the
-  same `steer` (same `requestId`) on the next link, or again on the same link,
-  up to twice, waiting up to 10 seconds each time for a link. The machine keeps
-  the answers of its last 128 steers by `requestId`: a `requestId` it has seen
-  is answered with its first answer (waiting for it while that steer runs) and
-  is never sent to the adapter again. Only when every attempt fails does the
-  backend deliver the message as a queued send. When no link is up at the first
-  attempt, nothing was sent and the backend queues at once.
+  machine may already have injected the message. Below **nodeProtocol 28** the
+  backend delivers the message as a queued send.
+- On **nodeProtocol 28** or later the backend instead resends the same `steer`
+  (same `requestId`) on the next link, or again on the same link, up to twice,
+  waiting up to 10 seconds each time for a link. The machine keeps the answers
+  of its last 128 steers by `requestId`: a `requestId` it has seen is answered
+  with its first answer (waiting for it while that steer runs) and is never sent
+  to the adapter again. Only when every attempt fails does the backend deliver
+  the message as a queued send. When no link is up at the first attempt, nothing
+  was sent and the backend queues at once.
 
 ### Errors
 
