@@ -123,7 +123,7 @@ The owner can record its frames with
 | §5.31 `agent.enhancePrompt` — one-shot prompt enhancement | [methods/agent-aux.md](./methods/agent-aux.md) |
 | §5.32 `agent.completeOnce` — one-shot prompt→completion | [methods/agent-aux.md](./methods/agent-aux.md) |
 | §5.33 `repoConfig.*` — per-repository configuration | [methods/misc-namespaces.md](./methods/misc-namespaces.md) |
-| §5.34 Skills — `skill.list` | [methods/agent-aux.md](./methods/agent-aux.md) |
+| §5.34 Skills — `skill.list`, `skill.read` | [methods/agent-aux.md](./methods/agent-aux.md) |
 | §5.35 Interrupted-agent resumption — `agent.listInterrupted` / `agent.resolveInterrupted` | [methods/agent-aux.md](./methods/agent-aux.md) |
 | §5.36 Agentic usage stats — `stats.getUsage` | [methods/agent-aux.md](./methods/agent-aux.md) |
 | §5.37 Managed Unsloth server — `unsloth.status` / `unsloth.stop` | [methods/system-observability.md](./methods/system-observability.md) |

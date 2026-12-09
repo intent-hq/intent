@@ -138,7 +138,7 @@ into wire methods.
 | `search.notes`, `search.messages`, `search.events`, `events.subscribe` | Propagate | `workspaceId` | Only the variant already filtered to one workspace; never inject a filter into a global query. `search.notes` scoping requires its indexed contract (§5.15); legacy daemons ignore that filter. |
 | `rules.list`, `rules.get`, `mcp.servers.list` | Propagate | `workspaceId` | Workspace reads, preserving current rule/configuration scope. Global settings flows stay direct-only. |
 | `mcp.servers.toggle` | Propagate | `workspaceId` | Workspace override variant only. |
-| `repoConfig.get`, `repoConfig.save`, `repoConfig.has`, `repoConfig.ensureDir`, `skill.list` | Propagate | `workspaceId` | Existing repository configuration and skill operations. |
+| `repoConfig.get`, `repoConfig.save`, `repoConfig.has`, `repoConfig.ensureDir`, `skill.list`, `skill.read` | Propagate | `workspaceId` | Existing repository configuration and skill operations. |
 | `voice.transcribe`, `voice.getWorkspaceVocabulary` | Propagate | `workspaceId` | Preserve optional transcription vocabulary context and required vocabulary-read context. |
 | `host.exec`, `host.execStream` | Propagate | `workspaceId` | Workspace execution variant; preserve existing execution scope and stream ownership. |
 | `crossWorkspace.readNote`, `crossWorkspace.listNotes` | Propagate | `targetWorkspaceId` | Target reads; destination can differ from the originating workspace. |
