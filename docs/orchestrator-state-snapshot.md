@@ -187,7 +187,7 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `pr_monitor_catch_up` | Monitors whose next poll skips the debounce after a restart; set by rehydration. |
 | `review_monitor_authorities` | Original qualified registration lifetimes; never rebuilt from stored ids. |
 | `review_monitor_deliveries` | Current original deliveries; never reconstructed from persisted wake metadata. |
-| `startup_resume_candidates` | Agents reserved for startup resume. |
+| `startup_resume_candidates` | Agents reserved for startup resume. Since this snapshot it is gone: replaced by scheduled `agent.resume` job rows checked via `Store::job_rows_exist` (intentd#4283). |
 | `attachment_uploads` | Staged attachment upload sessions between begin and commit; chunks on another replica would miss the session. Staging dirs are local disk (gap F). |
 
 ## Fields: cache

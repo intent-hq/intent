@@ -1395,7 +1395,7 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Tenant state | [intentd#3836](https://github.com/intent-hq/intentd/pull/3836) | `intent-store/src/tenant_state.rs`, `postgres/lease.rs`, `intentd-orchestrator/src/serve.rs` |
 | Settings and GitLab pair in the store | [intentd#3780](https://github.com/intent-hq/intentd/pull/3780) | `intent-services/src/settings_registry.rs`, `settings_store_follower.rs`, `intent-store/src/postgres/tenant_config.rs` |
 | Agent queues from the store | [intentd#3782](https://github.com/intent-hq/intentd/pull/3782) | `intent-store/src/agent_queue_merge.rs`, `agent_queue_repo.rs`, `intent-services/src/agent_ops.rs` |
-| Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089), [#4101](https://github.com/intent-hq/intentd/pull/4101), [#4141](https://github.com/intent-hq/intentd/pull/4141), [#4157](https://github.com/intent-hq/intentd/pull/4157), [#4159](https://github.com/intent-hq/intentd/pull/4159), [#4163](https://github.com/intent-hq/intentd/pull/4163), [#4171](https://github.com/intent-hq/intentd/pull/4171), [#4156](https://github.com/intent-hq/intentd/pull/4156), [#4181](https://github.com/intent-hq/intentd/pull/4181), [#4189](https://github.com/intent-hq/intentd/pull/4189), [#4194](https://github.com/intent-hq/intentd/pull/4194), [#4201](https://github.com/intent-hq/intentd/pull/4201), [#4205](https://github.com/intent-hq/intentd/pull/4205), [#4206](https://github.com/intent-hq/intentd/pull/4206), [#4219](https://github.com/intent-hq/intentd/pull/4219), [#4247](https://github.com/intent-hq/intentd/pull/4247), [#4251](https://github.com/intent-hq/intentd/pull/4251), [#4257](https://github.com/intent-hq/intentd/pull/4257), [#4260](https://github.com/intent-hq/intentd/pull/4260), [#4261](https://github.com/intent-hq/intentd/pull/4261), [#4262](https://github.com/intent-hq/intentd/pull/4262), [#4263](https://github.com/intent-hq/intentd/pull/4263), [#4274](https://github.com/intent-hq/intentd/pull/4274), [#4276](https://github.com/intent-hq/intentd/pull/4276) | `intent-store/src/job_repo.rs`, `keyed_job_repo.rs`, `forge_budget_repo.rs`, `postgres/jobs.rs`, `postgres/keyed_jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `forge_budget.rs`, `retention.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `idle_pr_refresh.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `push_relay.rs`, `intent-svc-runtime/src/hook_jobs.rs`, `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`) |
+| Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089), [#4101](https://github.com/intent-hq/intentd/pull/4101), [#4141](https://github.com/intent-hq/intentd/pull/4141), [#4157](https://github.com/intent-hq/intentd/pull/4157), [#4159](https://github.com/intent-hq/intentd/pull/4159), [#4163](https://github.com/intent-hq/intentd/pull/4163), [#4171](https://github.com/intent-hq/intentd/pull/4171), [#4156](https://github.com/intent-hq/intentd/pull/4156), [#4181](https://github.com/intent-hq/intentd/pull/4181), [#4189](https://github.com/intent-hq/intentd/pull/4189), [#4194](https://github.com/intent-hq/intentd/pull/4194), [#4201](https://github.com/intent-hq/intentd/pull/4201), [#4205](https://github.com/intent-hq/intentd/pull/4205), [#4206](https://github.com/intent-hq/intentd/pull/4206), [#4219](https://github.com/intent-hq/intentd/pull/4219), [#4247](https://github.com/intent-hq/intentd/pull/4247), [#4251](https://github.com/intent-hq/intentd/pull/4251), [#4257](https://github.com/intent-hq/intentd/pull/4257), [#4260](https://github.com/intent-hq/intentd/pull/4260), [#4261](https://github.com/intent-hq/intentd/pull/4261), [#4262](https://github.com/intent-hq/intentd/pull/4262), [#4263](https://github.com/intent-hq/intentd/pull/4263), [#4274](https://github.com/intent-hq/intentd/pull/4274), [#4276](https://github.com/intent-hq/intentd/pull/4276), [#4283](https://github.com/intent-hq/intentd/pull/4283) | `intent-store/src/job_repo.rs`, `keyed_job_repo.rs`, `forge_budget_repo.rs`, `postgres/jobs.rs`, `postgres/keyed_jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `forge_budget.rs`, `retention.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `idle_pr_refresh.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `agent_resume_job.rs`, `push_relay.rs`, `intent-svc-runtime/src/hook_jobs.rs`, `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`) |
 | Graceful owner hand-off (off by default) | [intentd#4100](https://github.com/intent-hq/intentd/pull/4100) | `intentd-orchestrator/src/lib.rs` (`HANDOFF_ENV`, `StopMode`), `src/main.rs` (`stop_all`, `release`), `intent-app/src/tenant.rs` (`JobRunnerSlot`), `tests/owner_handoff.rs` |
 | Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-orchestrator/tests/request_write_scope.rs` |
 | Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064), [#4223](https://github.com/intent-hq/intentd/pull/4223), [#4229](https://github.com/intent-hq/intentd/pull/4229), [#4240](https://github.com/intent-hq/intentd/pull/4240) | `intentd-orchestrator/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`, `delivery_tasks.rs`), `intent-store/src/note_write_lock.rs` (`NoteWriteTx`), `intentd-orchestrator/tests/replica_two_process_e2e.rs` |
@@ -1613,29 +1613,34 @@ live lease columns: the lease is the `lease` row `("job.<kind>", job_key)`.
    [intentd#4181](https://github.com/intent-hq/intentd/pull/4181),
    [intentd#4257](https://github.com/intent-hq/intentd/pull/4257),
    [intentd#4261](https://github.com/intent-hq/intentd/pull/4261),
-   [intentd#4276](https://github.com/intent-hq/intentd/pull/4276)). A keyed
+   [intentd#4276](https://github.com/intent-hq/intentd/pull/4276),
+   [intentd#4283](https://github.com/intent-hq/intentd/pull/4283)). A keyed
    kind has one row per resource. The resource's own write (or a SQL trigger
    on its table) creates, moves and deletes it in the same transaction
    (`ensure_keyed_job` / `ensure_keyed_job_tx`: `due_at = LEAST(due_at, new)`,
    never later, lowers `wake_due_at`, accepts an optional JSON payload
    replacing on conflict, and revives `dead` one-shot keyed rows;
-   `delete_keyed_job_tx`). Additional keyed helpers support event-driven work:
-   `ensure_keyed_job_add_member` performs an order-preserving deduplicated JSON
-   string-array union on both SQLite and Postgres (reviving `dead` rows);
-   `remove_keyed_job_members` removes handled members under the job lease's
-   write guard while preserving members added during the run (and keeps the row
-   due when `wake_due_at` is set); `job_rows_exist` is a read-only batch check
-   for `scheduled` rows of a kind; `set_job_payload_if_unwoken` and
-   `set_completion_child_retry_payload` update a running one-shot job's retry
-   payload without clobbering a concurrent wake or superseding event. A run
-   whose resource is gone returns `JobResult::Remove`, which deletes the row
-   unless a concurrent write lowered `wake_due_at` during the run (in which
-   case the row stays due at `wake_due_at` so the next run re-reads a recreated
-   resource). `jobs.reconcile-keyed` (upkeep, hourly, first at once) runs each
+   `delete_keyed_job_tx`; `delete_keyed_jobs_by_kind`). Additional keyed
+   helpers support event-driven work and resumes: `ensure_keyed_job_add_member`
+   performs an order-preserving deduplicated JSON string-array union on both
+   SQLite and Postgres (reviving `dead` rows); `remove_keyed_job_members`
+   removes handled members under the job lease's write guard while preserving
+   members added during the run (and keeps the row due when `wake_due_at` is
+   set); `job_rows_exist` is a read-only batch check for `scheduled` rows of a
+   kind; `has_pending_completion_recovery_jobs` checks for scheduled
+   `completion.child` / `completion.group` rows with `origin = "recovery"`;
+   `set_job_payload_if_unwoken` and `set_completion_child_retry_payload` update
+   a running one-shot job's retry payload without clobbering a concurrent wake
+   or superseding event. A run whose resource is gone returns
+   `JobResult::Remove`, which deletes the row unless a concurrent write lowered
+   `wake_due_at` during the run (in which case the row stays due at
+   `wake_due_at` so the next run re-reads a recreated resource).
+   `jobs.reconcile-keyed` (upkeep, hourly, first at once) runs each
    `KeyedKind`'s two statements (insert the missing rows of active resources,
    delete the rows of gone ones) in one owner write; the kinds are listed in
    `KEYED_KINDS` (`hook`, `pr.monitor`, `pr.refresh`, `completion.child`,
-   `completion.group`).
+   `completion.group`, `agent.resume` — `agent.resume` prunes orphaned rows
+   whose `interrupted_agent` row is resolved or absent).
 9. **Wakes are writes.** `Store::wake_job(kind, key)` sets
    `due_at = LEAST(due_at, now)` and lowers `wake_due_at` to `now`;
    `Store::pull_job_due(kind, key, within)` and `ensure_keyed_job_tx` also
@@ -1689,10 +1694,11 @@ until a run ends, or until this process wakes a job (`job_wake`).
    `scheduled` again on each runner start when it is `dead`
    (`Store::revive_dead_job`: attempt 0, due after its first delay); a
    pending row keeps its due time and attempts. One-shot startup jobs
-   (event-subscription catch-up, completion recovery) are seeded by
-   `intent_app::tenant::seed_startup_jobs` after `restore_registries` and
-   before the job runner starts in both `TenantRuntime::start_with_sweeps` and
-   `intentd` main (refused on replicas via `refuse_owner_start`).
+   (event-subscription catch-up, completion recovery, and interrupted-agent
+   resumes) are seeded by `intent_app::tenant::seed_startup_jobs`
+   (`seed_startup_jobs_with_resume` on `intentd`) after `restore_registries`
+   and before the job runner starts in both `TenantRuntime::start_with_sweeps`
+   and `intentd` main (refused on replicas via `refuse_owner_start`).
 3. **Held jobs (lease-expiry wake):** when a pass leaves a due job untaken
    because another runner holds its job lease or the cap has no free place,
    the runner sleeps until the tenant's earliest live job lease lapses
@@ -1791,7 +1797,7 @@ identity refresh.
 | `git.root-maintenance` | `GitRootMaintenanceJob`: local git-root maintenance — registers initialized submodules as `source: "auto"` roots, prunes roots whose path vanished (`NotFound`/`NotADirectory` only), backfills NULL `registered_commit_sha`. Covers workspaces active in the last 30 min; first run after start and every 10th covers all (process-local count). No forge calls | both daemons, with orchestration (`Upkeep` class, `RuntimeHost`) | 60 s after the row is first seeded | its period, 180 s |
 | `git.tracked-changes-sweep` | `TrackedChangesSweepJob`: prunes stale `tracked_changes` rows after two clean passes (`CleanRows` in process memory, minimum confirmation age `DEFAULT_TRACKED_CHANGES_SWEEP_INTERVAL`, atomic memory commit on uninterrupted pass; per-workspace prune tasks inherit job lease write guards and check `LeaseFence::is_fired()`, [intentd#4260](https://github.com/intent-hq/intentd/pull/4260)) | both daemons, with orchestration (`Upkeep` class, `RuntimeHost`) | 120 s after the row is first seeded (`DEFAULT_TRACKED_CHANGES_SWEEP_START_DELAY`) | its period, 30 min (`DEFAULT_TRACKED_CHANGES_SWEEP_INTERVAL`) |
 | `git.auto-commit` (keyed: workspace id, one-shot) | `AutoCommitJob`: commits task-linked working-stage (`unstaged`/`staged`) tracked changes for pending agent ids unioned onto the workspace row on `agent:idle` via `ensure_keyed_job_add_member`; checks `ctx.fence().is_fired()` per agent, skips agents with no working-stage rows before LLM commit-message generation, and removes handled members via `remove_keyed_job_members` under the job lease ([intentd#4276](https://github.com/intent-hq/intentd/pull/4276)) | both daemons, with orchestration (`Upkeep` class, `RuntimeHost`) | at once when `agent:idle` enqueues an agent | one-shot; stays due if concurrent `agent:idle` additions arrive during the run |
-| `jobs.reconcile-keyed` | `ReconcileKeyedJobsJob`: reconciles the rows of `KEYED_KINDS` (`hook`, `pr.monitor`, `pr.refresh`, `completion.child`, `completion.group`) | both daemons, with orchestration (`Upkeep` class, `Any`) | at once | its period, 1 h |
+| `jobs.reconcile-keyed` | `ReconcileKeyedJobsJob`: reconciles the rows of `KEYED_KINDS` (`hook`, `pr.monitor`, `pr.refresh`, `completion.child`, `completion.group`, `agent.resume`) | both daemons, with orchestration (`Upkeep` class, `Any`) | at once | its period, 1 h |
 | `pr.refresh` (keyed: workspace id) | `PrRefreshJob`: refreshes the workspace's linked or discovered PR, then the PR of each git root, in one run; reads draw from the shared forge budget (`workspace` triggers + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Forge` class, `Any`) | at once when the workspace is created or becomes served; within 60 s when reconcile inserts it | the workspace's automatic check interval (idle tiers); during a rate-limit pause, `min(pause left, interval)` + up to 10 % jitter; period 15 min caps failure retry |
 | `pr.monitor` (keyed: `<provider>:<instance>/<project>#<n>`) | `PrMonitorPollJob`: polls one distinct monitored PR across all active sibling monitors, cancels owner-gone monitors without forge calls, draws from `forge_budget` (cost 3), performs stateless catch-up from stored `lastPolledAt`, and persists queued-wake replacement records on `pr_monitor` (`pr_monitor` triggers + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Forge` class, `RuntimeHost`) | at once on monitor insert | effective PR interval (fastest interested workspace idle tier, floor `pollSeconds`), or deferred on empty budget / list hold / pause |
 | `hook` (keyed: hook id) | `HookRunJob` (`intent-svc-runtime::hook_jobs`): runs one active background hook inline under a 90 s job lease, writes owner wakes to `hook.pending_wake` (`hook` write + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Hook` class, `Any`) | at schedule time (after validation) | next cadence fire, capped at `expiresAt`; deleted on terminal transition |
@@ -1799,6 +1805,7 @@ identity refresh.
 | `completion.child` (keyed: child agent id, one-shot) | `CompletionChildJob`: delivers ungrouped completion wakes and startup completion recovery under `completion-watch` leases and deterministic wake ids (`completion-wake:<watch>`, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once on child completion event or `seed_startup_jobs` | one-shot; `PendingScriptWake` defers `0.5 s .. 5 s`, contended claim retries in 1 s, failures use 1 s retry base |
 | `completion.group` (keyed: group id, one-shot) | `CompletionGroupJob`: delivers aggregated `after_all` delegation-group wakes under `delegation-group` leases and deterministic wake ids (`completion-group-wake:<group>`, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once on group seal, grouped child completion, or `seed_startup_jobs` | one-shot; deleted in `settle_delegation_group_after_delivery` / `delete_delegation_group` |
 | `event-subscription.catch-up` (keyed: subscription id, one-shot) | `EventSubscriptionCatchUpJob`: scans `events_after` in pages for a restored subscription lagging the event log head, delivers at most one wake (`event-sub-wake:<subscription>:<to_seq>`, capped at 200 events plus `and N more`), and advances `delivered_seq` under the job lease ([intentd#4263](https://github.com/intent-hq/intentd/pull/4263)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once from `seed_startup_jobs` when `delivered_seq` lags log head | one-shot; chains newer events via `next_to_seq` while preserving any unfinished `(from_seq, to_seq]` range |
+| `agent.resume` (keyed: agent id, one-shot) | `AgentResumeJob`: resumes one pending interrupted agent (excluding `node_restart` rows) through `settings_tasks.spawn_draining`; defers 1 s behind pending startup completion recovery (`has_pending_completion_recovery_jobs`), deletes the row before `startupRecoveryFailed` on normal failure/hold, and preserves the row for takeover on lease/ownership loss or graceful shutdown ([intentd#4283](https://github.com/intent-hq/intentd/pull/4283)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once from `seed_startup_jobs` / `seed_startup_jobs_with_resume` when resume-on-start/claim is enabled (cleared via `delete_keyed_jobs_by_kind` when disabled) | one-shot; defers 1 s while completion recovery rows are pending; retries with 1 s base on lease/ownership loss |
 
 1. **Repeats are safe.** The store sweeps delete by cutoff in bounded
    batches, so a repeated run deletes nothing extra. A refresh writes the
@@ -1845,19 +1852,48 @@ identity refresh.
    ([intentd#4276](https://github.com/intent-hq/intentd/pull/4276)) to pull
    `pr.refresh` / `pr.monitor` rows due or union the agent id into the
    workspace's `git.auto-commit` row.
-8. **Completion recovery & startup ordering.** `prepare_startup_completion_recovery`
-   restores the in-memory watch and group registries before listeners open,
-   `seed_startup_jobs` seeds `completion.child` (`{"origin":"recovery","watchIds":[...]}`
-   — a live event arriving on a scheduled recovery row attaches `event` without
-   downgrading `origin: "recovery"`, so restored watches keep the boot rule) and
-   `completion.group` recovery rows plus lagging `event-subscription.catch-up`
-   rows before the job runner starts, and `run_startup_resume_sweep` waits for
-   seeded completion recovery rows (`job_rows_exist`) to clear before resuming
-   interrupted agents. The job lease (`job.completion.child` /
-   `job.completion.group`) keeps each run single-flight, while the existing
-   `completion-watch` and `delegation-group` delivery claims and deterministic
-   wake ids remain the exactly-once fence across both job and direct non-job
-   paths.
+8. **Completion recovery, interrupted-agent resumes & startup ordering.**
+   `prepare_startup_completion_recovery` restores the in-memory watch and group
+   registries before listeners open, and `seed_startup_jobs`
+   (`seed_startup_jobs_with_resume` on `intentd`) seeds `completion.child`
+   (`{"origin":"recovery","watchIds":[...]}` — a live event arriving on a
+   scheduled recovery row attaches `event` without downgrading
+   `origin: "recovery"`, so restored watches keep the boot rule),
+   `completion.group` recovery rows, lagging `event-subscription.catch-up`
+   rows, and — when resume-on-start/claim is enabled — one `agent.resume` row
+   per eligible pending `interrupted_agent` row (excluding `node_restart` rows,
+   which wait for their execution node to reconnect; cleared via
+   `Store::delete_keyed_jobs_by_kind` when disabled,
+   [intentd#4283](https://github.com/intent-hq/intentd/pull/4283)) before the
+   job runner starts. `agent.listInterrupted` hides any pending interrupted
+   agent with a scheduled `agent.resume` row (`Store::job_rows_exist`),
+   replacing the process-local `startup_resume_candidates` set across processes
+   (including replicas). Each `agent.resume` run checks
+   `Store::has_pending_completion_recovery_jobs` and defers with
+   `JobNext::After(1 s)` while any `completion.child` or `completion.group`
+   recovery row is still scheduled, keeping completion recovery ahead of agent
+   resumes across restarts and takeovers. The claimed resume executes inside
+   `settings_tasks.spawn_draining` (without inheriting the job-lease write
+   guard so graceful shutdown can release `LeaseKeeper` without failing
+   `reset_interrupted_resolution`; the tenant lease and atomic
+   `set_interrupted_resolution` CAS protect the claim and rollback until
+   `ServedTenant::drain` finishes): a normal failure or unattended hold deletes
+   the `agent.resume` row (under the job lease write guard) before publishing
+   `agent:updated` (`startupRecoveryFailed: true`) and finishes without retry,
+   while lease/ownership loss (`LeaseLost` / `TenantClosed` / `NotOwner` /
+   fired fence) or graceful shutdown (`is_settings_shutting_down()`) returns
+   `Err` without deleting the row or publishing `startupRecoveryFailed`,
+   leaving it for the next owner to resume exactly once. The legacy startup
+   resume sweep (`run_startup_resume_sweep`, `resume_startup_candidates`,
+   `prepare_startup_resume`, `StartupResumeCandidates`,
+   `startup_resume_candidates`, `struct Recovery`,
+   `TenantRuntime::resume_interrupted`, `TenantRuntime::recovered`,
+   `TenantRuntime::drain_reconcile`) is deleted (guarded by
+   `agent_resume_job::tests::gone_guards_for_slice_4e`). For completion
+   delivery, the job lease (`job.completion.child` / `job.completion.group`)
+   keeps each run single-flight, while the existing `completion-watch` and
+   `delegation-group` delivery claims and deterministic wake ids remain the
+   exactly-once fence across both job and direct non-job paths.
 9. **What stays outside jobs on purpose & loop count after slice 4.**
    - **Push publisher (`push_publisher`):** stays a runtime-host loop in
      `BACKGROUND_LOOPS` under the `"push-publisher"` store lease
@@ -1899,7 +1935,8 @@ do not yet spread across processes; a pool of non-owner runners needs a job
 write role (a fence that checks the tenant state and the lease guard, not the
 owner). Worktree- and runtime-bound kinds (`git.root-maintenance`,
 `git.tracked-changes-sweep`, `git.auto-commit`, `pr.monitor`,
-`event-subscription.catch-up`, `completion.child`, `completion.group`) are
+`event-subscription.catch-up`, `completion.child`, `completion.group`,
+`agent.resume`) are
 gated to runtime hosts by `JobPlacement::RuntimeHost` registration; `workspace.auto-archive`
 and `workspace.auto-retire` still touch local worktree paths
 (`archive_script_gates`, folder removal) until shared checkout/object storage
@@ -2152,7 +2189,7 @@ moves off the lease only when it gets its own claim.
 |---|---|---|
 | Tenant lease bookkeeping | `lease.rs`: `claim_tenant`, `TenantLeaseKeeper` | It is how the fence changes. |
 | Tenant loops not on leases or jobs | `intent-app/src/tenant.rs` (`BACKGROUND_LOOPS`, 5 loops total): `agent_locks`, `script_output_sweep`, `auto_compact`, `execution_context` (`push_publisher` holds the `"push-publisher"` lease, [intentd#4262](https://github.com/intent-hq/intentd/pull/4262); `completion_delivery`, `idle_pr_refresh`, `auto_commit`, and `tracked_changes_sweep` moved to jobs/direct triggers) | Two runners would double local snapshots, disk sweeps, or compactions. |
-| Job runner (`start_job_runner`) | `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`); jobs in `intent-services/src/retention.rs`, `token_usage_scan.rs`, `auto_archive.rs`, `auto_retire.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `intent-svc-runtime/src/hook_jobs.rs` and others | Each job takes its own lease (and `RuntimeHost` kinds register only on runtime hosts), but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
+| Job runner (`start_job_runner`) | `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`); jobs in `intent-services/src/retention.rs`, `token_usage_scan.rs`, `auto_archive.rs`, `auto_retire.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `agent_resume_job.rs`, `intent-svc-runtime/src/hook_jobs.rs` and others | Each job takes its own lease (and `RuntimeHost` kinds register only on runtime hosts), but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
 | Startup rehydration | `restore_registries` (`heal_event_subscriptions_on_startup`, `hydrate_scripts`, `hydrate_context_usages`) and `seed_startup_jobs` | They start live delivery tasks, populate local registries in this process, or seed one-shot startup jobs. (`reconcile_startup_completions` moved to `seed_startup_completion_jobs` + `completion.child` / `completion.group` jobs, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261).) |
 | Machine links (start only) | `resume_exposed_machines` | Each link holds its own lease (`LeaseLinkOwnership`), but connectors still start only in the owner. |
 | Git receive hooks | head's git hub, installed by `serve_tenant` (`intentd-orchestrator/src/serve.rs`; test `tests/node_git_hooks.rs`) | Hub repositories are on the owner's local disk. |
