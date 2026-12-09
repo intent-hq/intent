@@ -77,9 +77,9 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 
 | Name | Kind | Class | Note |
 |---|---|---|---|
-| `heal_event_subscriptions_on_startup` | restore | owner | Rehydrates persisted event subscriptions into this process; each replica would deliver them again. |
-| `hydrate_scripts` | restore | owner | Loads script definitions into the local registry. |
-| `reconcile_startup_completions` | restore | owner | Delivers completions that finished while no process served the tenant (TenantRuntime::reconcile_completions); a second process would deliver them again. |
+| `heal_event_subscriptions_on_startup` | restore | owner | Rehydrates persisted event subscriptions into this process; each replica would deliver them again. Since this snapshot, startup/takeover backlog catch-up runs as keyed `event-subscription.catch-up` jobs using persisted `delivered_seq` (intentd#4263), while live delivery tasks stay on the runtime host. |
+| `hydrate_scripts` | restore | owner | Loads script definitions into the local registry (stays a runtime-host startup step). |
+| `reconcile_startup_completions` | restore | owner | Delivers completions that finished while no process served the tenant (TenantRuntime::reconcile_completions); a second process would deliver them again. Since this snapshot it is gone: replaced by `seed_startup_completion_jobs` and keyed `completion.child` / `completion.group` jobs (intentd#4261). |
 | `rehydrate_hooks` | restore | owner | Resumes hook timers in this process; needs per-hook claims. Since this snapshot it is gone: hooks run as keyed `hook` jobs on the job runner (intentd#4194). |
 | `rehydrate_pr_monitors` | restore | owner | Resumes PR monitors and marks catch-up; needs per-monitor claims. Since this snapshot it is gone: PR monitors run as keyed `pr.monitor` jobs with stateless catch-up (intentd#4247). |
 | `refresh_primary_identity_at_startup` | restore | cache | One bounded GitHub identity refresh; harmless to repeat. |
@@ -91,12 +91,12 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `spawn_pr_refresh_loop` | loop | owner | Background PR refresh every 60 s tick; duplicate runs double forge load. Since this snapshot it is gone: replaced by keyed `pr.refresh` jobs (intentd#4219) and the `git.root-maintenance` job (intentd#4205). |
 | `spawn_pr_monitor_loop` | loop | owner | Centralized PR-monitor sweep; needs per-monitor claims. Since this snapshot it is gone: replaced by keyed `pr.monitor` jobs and the shared `forge_budget` (intentd#4247, #4251). |
 | `spawn_token_usage_scan_loop` | loop | owner | Token-usage rescan every 300 s. Since this snapshot it holds a lease (scope `token-usage-scan`, intentd#3793). |
-| `spawn_completion_delivery_loop` | loop | owner | Bus subscriber waking parents on child completion; DB delivery claims exist for watches. |
-| `spawn_auto_commit_loop` | loop | owner | agent:idle subscriber committing task-linked changes; touches the home worktree. |
-| `spawn_push_publisher` | loop | owner | Push relay publisher; one per tenant. |
-| `spawn_idle_pr_refresh_loop` | loop | owner | agent:idle subscriber refreshing that workspace's PRs. |
-| `spawn_agent_locks_loop` | loop | owner | Recomputes and publishes changes:agent-locks snapshots from bus events. |
-| `spawn_tracked_changes_sweep_loop` | loop | owner | Deletes stale tracked-change rows after git checks. |
+| `spawn_completion_delivery_loop` | loop | owner | Bus subscriber waking parents on child completion; DB delivery claims exist for watches. Since this snapshot it is gone: replaced by direct triggers (`agent_completion_triggers`) and keyed `completion.child` / `completion.group` jobs (intentd#4261). |
+| `spawn_auto_commit_loop` | loop | owner | agent:idle subscriber committing task-linked changes; touches the home worktree. Since this snapshot it is gone: replaced by a direct trigger (`trigger_auto_commit_on_agent_idle`) and keyed `git.auto-commit` jobs (intentd#4276). |
+| `spawn_push_publisher` | loop | owner | Push relay publisher; one per tenant. Since this snapshot it holds the per-tenant `push-publisher` store lease (intentd#4262). |
+| `spawn_idle_pr_refresh_loop` | loop | owner | agent:idle subscriber refreshing that workspace's PRs. Since this snapshot it is gone: replaced by a direct trigger (`refresh_prs_on_agent_idle`) pulling `pr.refresh` and `pr.monitor` job rows due (intentd#4274). |
+| `spawn_agent_locks_loop` | loop | owner | Recomputes and publishes changes:agent-locks snapshots from bus events (stays a runtime-host loop). |
+| `spawn_tracked_changes_sweep_loop` | loop | owner | Deletes stale tracked-change rows after git checks. Since this snapshot it is gone: replaced by the periodic `git.tracked-changes-sweep` job (intentd#4260). |
 | `spawn_script_output_sweep_loop` | loop | owner | Deletes old local script output logs (gap F). |
 | `spawn_auto_retire_loop` | loop | owner | Hourly purge of long-archived workspaces. |
 | `spawn_auto_archive_loop` | loop | owner | Hourly archive of idle workspaces. |
@@ -118,9 +118,9 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `pending_delete_tasks` | Finite pending-delete tasks drained at shutdown. |
 | `host_exec_runtime` | Owns one-shot host command processes and their reaping. |
 | `provider_preparation` | Bounded provider preparation scheduler. |
-| `completion_delivery_retries` | Per-child terminal-delivery retry tasks with generations (intent-hq/intent#3728). The durable watch stays armed; the retry owner is in memory. |
-| `pending_completion_retries` | Per-child bounded-backoff retry owner for deferred deliveries. |
-| `completion_group_delivery_retries` | Delegation groups with an active aggregated-wake retry task. |
+| `completion_delivery_retries` | Per-child terminal-delivery retry tasks with generations (intent-hq/intent#3728). The durable watch stays armed; the retry owner is in memory. Since this snapshot it is gone: replaced by `completion.child` job retries (intentd#4261). |
+| `pending_completion_retries` | Per-child bounded-backoff retry owner for deferred deliveries. Since this snapshot it is gone: replaced by `completion.child` job retries (intentd#4261). |
+| `completion_group_delivery_retries` | Delegation groups with an active aggregated-wake retry task. Since this snapshot it is gone: replaced by `completion.group` job retries (intentd#4261). |
 | `pty` | PTY host backing terminal.* and ACP terminals; processes live here (gap D). |
 | `pulls` | Serves ws.file.pull pieces from snapshots under a local staging folder. |
 | `profile_activation` | Live provider profile processes, one per agent at most. |
@@ -183,11 +183,11 @@ Gates: 0 covered, 12 partial, 23 not covered by the tenant writer lock.
 | `identity_rekey_generation` | Bumped by every identity.provider write; a stale re-key probe is dropped. Process-local counter. |
 | `invite_nonces` | Outstanding invite.challenge nonces awaiting invite.prove; a prove on another replica would fail. |
 | `turn_attachments` | Turn-attachment registry: MCP dispatch registers, transcript writer claims. Both run with the agent's session. |
-| `pr_monitor_queued_wakes` | Each monitor's last changed wake still queued, so a newer one replaces it. |
+| `pr_monitor_queued_wakes` | Each monitor's last changed wake still queued, so a newer one replaces it. Since this snapshot it is gone: replaced by `pr_monitor.queued_wake_message_id` / `queued_wake_baseline` columns (intentd#4274). |
 | `pr_monitor_catch_up` | Monitors whose next poll skips the debounce after a restart; set by rehydration. |
 | `review_monitor_authorities` | Original qualified registration lifetimes; never rebuilt from stored ids. |
 | `review_monitor_deliveries` | Current original deliveries; never reconstructed from persisted wake metadata. |
-| `startup_resume_candidates` | Agents reserved for startup resume. |
+| `startup_resume_candidates` | Agents reserved for startup resume. Since this snapshot it is gone: replaced by scheduled `agent.resume` job rows checked via `Store::job_rows_exist` (intentd#4283). |
 | `attachment_uploads` | Staged attachment upload sessions between begin and commit; chunks on another replica would miss the session. Staging dirs are local disk (gap F). |
 
 ## Fields: cache
