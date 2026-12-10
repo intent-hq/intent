@@ -845,7 +845,8 @@ runs update that PR instead of opening new ones. Each submodule repo triggers it
 `MONOREPO_DISPATCH_TOKEN` secret stored in each submodule repo (a fine-grained PAT with
 contents:write on `intent-hq/intent`). Monorepo `main` pushes that change submodule
 gitlinks trigger a continuation to pick up deferred tips after a queued bump merges. A
-cron run every 30 minutes is the backstop, and `workflow_dispatch` handles urgent bumps.
+cron run every 30 minutes is the backstop and picks up Android changes.
+`workflow_dispatch` handles urgent bumps.
 
 The workflow authenticates with `SUBMODULE_BUMP_TOKEN` — a fine-grained PAT with
 contents:read on `intent-hq/intentd`, `intent-hq/cloudlands-fe`, `intent-hq/ios`,

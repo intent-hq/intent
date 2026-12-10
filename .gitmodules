@@ -19,3 +19,7 @@
 	path = packages/intent-os
 	url = https://github.com/intent-hq/intent-os.git
 	branch = main
+[submodule "packages/android"]
+	path = packages/android
+	url = https://github.com/intent-hq/android.git
+	branch = main

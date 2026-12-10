@@ -9,6 +9,7 @@ on:
       - packages/intentd
       - packages/cloudlands-fe
       - packages/ios
+      - packages/android
       - packages/intent-apps
       - packages/intent-os
   schedule:
