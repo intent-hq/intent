@@ -1723,6 +1723,10 @@ until a run ends, or until this process wakes a job (`job_wake`).
    finish within `stop_grace`, leaves the lease to lapse by its TTL.
    A run still going when the grace ends is aborted and keeps its lease
    until the TTL, so no successor runs a job this process may still run.
+   `Services::run_job_now` does the same for a call dropped anywhere outside
+   its run, from the acquire's commit to the release; a call dropped while
+   its run is in flight leaves the lease to lapse by its TTL
+   ([intentd#4315](https://github.com/intent-hq/intentd/pull/4315)).
    The tenant's self-fence and a `NotOwner` refusal stop the
    runner. While the tenant is not `open`, the runner takes no job and polls
    every `poll_max`.
