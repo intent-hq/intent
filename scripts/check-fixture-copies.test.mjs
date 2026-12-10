@@ -260,7 +260,7 @@ test('a hand-edited revision copy prints the export command that repairs it', as
 
 test('the real registry covers every adopted copy', () => {
   assert.deepEqual(REGISTERED.map((copy) => copy.name).sort(), [
-    'backend-keychain', 'browser-routing', 'checkout-repo-config', 'event-stream-recovery', 'hello-capabilities', 'note-truncated-read',
+    'backend-keychain', 'browser-routing', 'checkout-repo-config', 'condensed-timeline', 'event-stream-recovery', 'hello-capabilities', 'note-truncated-read',
     'scripts-compact', 'suggested-prompts', 'turn-start',
   ]);
   // Each spec names the script that defines it, so its printed export command runs that script.

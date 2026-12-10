@@ -1339,6 +1339,12 @@ complete historical message rows and a terminal completion frame, not live block
 deltas. They are emitted only to clients that requested progressive history and
 received its snapshot echo. Other channels and atomic chat delivery are unchanged.
 
+The prepared opt-in condensed timeline mode (§7.1, gated by `condensedTimeline: 1`)
+additionally emits `kind: "timeline_delta"` with a `timelineDelta` payload
+(`{ replaceFromSeq, items, totalMessages, turnInFlight }`), sharing this same
+per-subscription sequence. It is emitted only to clients that requested
+`timeline: "condensed"` and received its snapshot echo; raw subscriptions are unchanged.
+
 `added`/`updated`/`removedIds` are each present only when non-empty; the **invariant** is that the seq-0 snapshot reduced with every delta (honoring `removedIds`) equals a fresh full read of the channel. Connection-channel teardown returns `{ success }` (`false` if the id is unknown for this connection). Subscriptions are **per-connection** and are dropped on disconnect.
 
 The prepared workspace teardown params for `note.unsubscribe`, `task.unsubscribe`,

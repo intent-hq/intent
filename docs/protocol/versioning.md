@@ -11,6 +11,17 @@ capability; documentation alone does not identify a carrying desktop release.
 **Documented version:** `18.1` — composer autocomplete, on top of 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
 Every extension retains its independent support gate.
 
+**Within 18.1 — condensed timeline pagination (additive, prepared).**
+Adds `agent.getCondensedTimeline` and `agent.getCondensedGroup`
+([§5.5](./methods/agents.md#condensed-timeline-pagination-prepared)), the opt-in
+`chat.subscribe` `timeline: "condensed"` mode with `kind: "timeline_delta"` settlement
+patches ([§7.1](./07-agent-streaming.md)), and the shared classifier fixture contract
+([condensed-timeline.md](./condensed-timeline.md)). Gated by exact integer
+`server.capabilities.condensedTimeline: 1`. Older daemons omit the capability and answer
+`-32601` for the new methods; clients fall back to `agent.getConversation` and raw
+`chat.subscribe`. Planned store migration: one compact clustered side table
+(`agent_message_timeline_meta`) with lazy per-agent backfill.
+
 **Within 18.1 — resume cost (additive, intent-hq/intent#10787).**
 Persists `contextUsage` and adds `contextUsage.cacheExpiresAt` / `cacheLifetimeMs`, the
 `compactable` agent field, the router methods `agent.compact` and `agent.handOff`,

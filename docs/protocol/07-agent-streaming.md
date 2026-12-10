@@ -127,7 +127,7 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
 
 - **Methods:** `chat.subscribe` / `chat.unsubscribe`, intercepted on the subscription fast-path
   before the JSON-RPC dispatcher (like `events.subscribe`). `params` is
-  `{ agentId, limit?, sinceMessageId?, historyDelivery?, deltaEncoding?, projection?, replaceGroup?, workspaceId? }` — a missing/empty `agentId` is a
+  `{ agentId, limit?, sinceMessageId?, sinceSeq?, historyDelivery?, deltaEncoding?, projection?, timeline?, replaceGroup?, workspaceId? }` — a missing/empty `agentId` is a
   `-32602` error.
   `chat.subscribe` returns `{ subscriptionId }`, then
   pushes a seq-0 `subscription.push` **snapshot**, then ordered **deltas** (seq 1, 2, …).
@@ -208,6 +208,31 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
 
   The echo negotiates delivery: older daemons ignore the request parameter and send
   an ordinary snapshot without the echo, which a new client treats as complete.
+- **Condensed timeline mode (prepared additive contract; gated by `condensedTimeline: 1`).**
+  `timeline` accepts `"raw"` (default when absent or `null`) or `"condensed"`. Any other
+  value or type returns `-32602`. When `timeline: "condensed"` is active:
+  - **Initial seq-0 snapshot** carries `timeline: "condensed"`, `classifierVersion`,
+    `items: CondensedTimelineItem[]` (newest `limit` visible timeline items, default `20`,
+    max `100`, bounded by `SLIM_PAGE_BUDGET_BYTES`), `hasOlder`, `nextToken`, `totalMessages`,
+    activity flags (`isResponding`, `turnInFlight`, `lastStreamActivityAt`, …), and any
+    in-flight live-turn overlay. `historyDelivery: "progressive"` is not used in condensed
+    mode (a compact visual page fits in one atomic snapshot).
+  - **In-flight streaming** continues emitting unchanged `kind: "delta"` `ChatBlockEntity`
+    frames (`textDelta` in incremental mode, tool-call updates, 256 KiB conflation buffer)
+    for the active live turn, with zero mid-turn timeline database writes.
+  - **Settlement reconciliation (`kind: "timeline_delta"`)**: when a message persists
+    (`agent:message`), a turn completes (`agent:stream:end`), or promoted pending
+    questions/proposals change, the daemon re-projects only the tail request scope and
+    pushes `kind: "timeline_delta"` with `timelineDelta: { replaceFromSeq, items, totalMessages, turnInFlight }`.
+    Clients replace resident items with `startSeq >= replaceFromSeq` atomically; older
+    scrolled-up items (`endSeq < replaceFromSeq`) remain untouched.
+  - **Resume & mode switching**: `sinceSeq` (non-negative integer, condensed mode) resumes
+    with `resumed: true` and a single `timeline_delta` when `sinceSeq` lies inside the
+    current tail scope with no truncation/replacement; otherwise the daemon emits a fresh
+    condensed seq-0 snapshot with `resumed: false`. Switching between condensed and raw
+    views re-calls `chat.subscribe` with the same `replaceGroup` and the new `timeline`.
+  - **Compatibility:** older daemons ignore `timeline` and omit `condensedTimeline: 1`;
+    clients must only send `timeline: "condensed"` when `server.capabilities.condensedTimeline === 1`.
   Clients that omit `historyDelivery` never receive `history` frames. This keeps
   desktop and iOS adoption independent; requesting a different `limit` alone does
   not opt a client into progressive history.
@@ -937,6 +962,22 @@ text has grown past the page budget is sent as the same preview — a prefix plu
 `textTruncated: true` / `textBytes` — on every later chunk and in a degraded terminal frame; the
 full text is read through `agent.getMessageBlock`, which resolves the in-flight turn. Incremental
 mode is unchanged (fragments are already small).
+
+#### timeline_delta frame (prepared condensed timeline settlement)
+
+```json
+{ "jsonrpc":"2.0","method":"subscription.push","params":{
+  "subscriptionId":"sub-condensed","kind":"timeline_delta","seq":7,
+  "timelineDelta":{
+    "replaceFromSeq":500,
+    "items":[ /* canonical CondensedTimelineItem[] covering [500, MAX(seq)] */ ],
+    "totalMessages":525,
+    "turnInFlight":false } } }
+```
+
+Bounded by `SLIM_PAGE_BUDGET_BYTES`; if a tail scope's settled items would exceed the
+budget, `omittedActivity` folding and single-message bounds apply identically to
+`agent.getCondensedTimeline` (§5.5).
 
 ### 7.2 Interrupted partial-turn persistence
 
