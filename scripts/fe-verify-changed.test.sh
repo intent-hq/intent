@@ -94,78 +94,88 @@ expect_ok() {
   [[ "$status" -eq 0 ]] || fail "$case_name: make exited $status: $stderr"
 }
 
-case_name="no knobs: verify:changed picks its own default change set"
+case_name="no knobs: verify:changed defaults to deferring the full CT suite locally"
 run_make
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="BASE becomes --base"
 run_make BASE=origin/main
 expect_ok
-expect_verify_argv --base origin/main
+expect_verify_argv --skip-ct-full --base origin/main
 
 case_name="BASE with a space and an apostrophe stays one word"
 run_make "BASE=it's a ref"
 expect_ok
-expect_verify_argv --base "it's a ref"
+expect_verify_argv --skip-ct-full --base "it's a ref"
 
 case_name="DRY_RUN=1 becomes --resolved-plan"
 run_make DRY_RUN=1
 expect_ok
-expect_verify_argv --resolved-plan
+expect_verify_argv --resolved-plan --skip-ct-full
 
 case_name="DRY_RUN=1 and BASE combine"
 run_make DRY_RUN=1 BASE=5a5149e0
 expect_ok
-expect_verify_argv --resolved-plan --base 5a5149e0
+expect_verify_argv --resolved-plan --skip-ct-full --base 5a5149e0
 
 case_name="DRY_RUN=0 runs the checks"
 run_make DRY_RUN=0
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="RESUME=1 becomes --resume"
 run_make RESUME=1
 expect_ok
-expect_verify_argv --resume
+expect_verify_argv --resume --skip-ct-full
 
 case_name="RESUME=0 starts a fresh attempt"
 run_make RESUME=0
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="DRY_RUN=1 RESUME=1 previews the continuation"
 run_make DRY_RUN=1 RESUME=1
 expect_ok
-expect_verify_argv --resolved-plan --resume
+expect_verify_argv --resolved-plan --resume --skip-ct-full
 
 case_name="RESUME=1 and BASE combine"
 run_make RESUME=1 BASE=origin/main
 expect_ok
-expect_verify_argv --resume --base origin/main
+expect_verify_argv --resume --skip-ct-full --base origin/main
 
 case_name="NO_FAIL_FAST=1 becomes --keep-going"
 run_make NO_FAIL_FAST=1
 expect_ok
-expect_verify_argv --keep-going
+expect_verify_argv --keep-going --skip-ct-full
 
-case_name="NO_FAIL_FAST=0 passes no flag (the run stops at its first failed check)"
+case_name="NO_FAIL_FAST=0 passes no --keep-going flag (the run stops at its first failed check)"
 run_make NO_FAIL_FAST=0
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="RESUME=1 NO_FAIL_FAST=1 and BASE combine"
 run_make RESUME=1 NO_FAIL_FAST=1 BASE=origin/main
 expect_ok
-expect_verify_argv --resume --keep-going --base origin/main
+expect_verify_argv --resume --keep-going --skip-ct-full --base origin/main
 
 case_name="SKIP_CT_FULL=1 becomes --skip-ct-full"
 run_make SKIP_CT_FULL=1
 expect_ok
 expect_verify_argv --skip-ct-full
 
-case_name="SKIP_CT_FULL=0 passes no flag (a CT-contract change still runs the full component suite)"
+case_name="SKIP_CT_FULL=0 passes no --skip-ct-full flag (a CT-contract change runs the full component suite)"
 run_make SKIP_CT_FULL=0
+expect_ok
+expect_verify_argv
+
+case_name="CT_FULL=1 opts into the full component suite even with the default SKIP_CT_FULL"
+run_make CT_FULL=1
+expect_ok
+expect_verify_argv
+
+case_name="CT_FULL=1 wins over SKIP_CT_FULL=1"
+run_make CT_FULL=1 SKIP_CT_FULL=1
 expect_ok
 expect_verify_argv
 
@@ -173,6 +183,11 @@ case_name="DRY_RUN=1 SKIP_CT_FULL=1 previews the plan without the full component
 run_make DRY_RUN=1 SKIP_CT_FULL=1
 expect_ok
 expect_verify_argv --resolved-plan --skip-ct-full
+
+case_name="DRY_RUN=1 CT_FULL=1 previews the plan with the full component suite"
+run_make DRY_RUN=1 CT_FULL=1
+expect_ok
+expect_verify_argv --resolved-plan
 
 case_name="RESUME=1 NO_FAIL_FAST=1 SKIP_CT_FULL=1 and BASE combine"
 run_make RESUME=1 NO_FAIL_FAST=1 SKIP_CT_FULL=1 BASE=origin/main
@@ -183,6 +198,11 @@ case_name="an exported BASE / DRY_RUN / RESUME / NO_FAIL_FAST / SKIP_CT_FULL rea
 BASE=main DRY_RUN=1 RESUME=1 NO_FAIL_FAST=1 SKIP_CT_FULL=1 run_make
 expect_ok
 expect_verify_argv --resolved-plan --resume --keep-going --skip-ct-full --base main
+
+case_name="an exported CT_FULL=1 reaches the recipe like a make variable"
+CT_FULL=1 run_make
+expect_ok
+expect_verify_argv
 
 case_name="a failing verify:changed fails make with its own code"
 COREPACK_STUB_EXIT=2 run_make
@@ -205,30 +225,30 @@ cp "$fe/pnpm-lock.yaml" "$outside/node_modules/.pnpm/lock.yaml"
 expect_fe=$outside
 run_make "FE_DIR=$outside" DRY_RUN=1
 expect_ok
-expect_verify_argv --resolved-plan
+expect_verify_argv --resolved-plan --skip-ct-full
 
 case_name="an exported fixture root wins over the default"
 expect_fixtures="$temp_dir/my fixtures"
 TRANSFER_SELECTION_FIXTURE_ROOT=$expect_fixtures run_make "FE_DIR=$outside"
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="a fixture root on the make command line wins over the default"
 expect_fixtures="$temp_dir/cli fixtures"
 run_make "FE_DIR=$outside" "TRANSFER_SELECTION_FIXTURE_ROOT=$expect_fixtures"
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="an exported empty fixture root is passed through for the frontend to reject"
 expect_fixtures=
 TRANSFER_SELECTION_FIXTURE_ROOT='' run_make "FE_DIR=$outside"
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="an empty fixture root on the make command line is passed through"
 run_make "FE_DIR=$outside" "TRANSFER_SELECTION_FIXTURE_ROOT="
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 expect_fe=$fe
 expect_fixtures=$canonical_fixtures
 
@@ -241,7 +261,7 @@ expect_fe=$spaced_fe
 case_name="an absolute FE_DIR with a space runs verify:changed there"
 run_make "FE_DIR=$spaced_fe"
 expect_ok
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 
 case_name="an absolute FE_DIR with a space and stale deps installs there first"
 printf 'lockfileVersion: 9\n# changed\n' >"$spaced_fe/pnpm-lock.yaml"
@@ -251,7 +271,7 @@ expected_install="corepack: $spaced_fe"$'\n'"fixtures: $canonical_fixtures"$'\n'
 [[ "$log" == "bootstrap: --check-frontend"$'\n'"$expected_install"$'\n'* ]] \
   || fail "$case_name: stub log was"$'\n'"$log"
 log=${log/$'\n'"$expected_install"/}
-expect_verify_argv
+expect_verify_argv --skip-ct-full
 expect_fe=$fe
 
 case_name="other FE recipes quote FE_DIR where a space would split it"
@@ -269,5 +289,7 @@ grep -q '^  fe-verify-changed .*NO_FAIL_FAST=1' "$temp_dir/help" \
   || fail "$case_name: make help does not mention NO_FAIL_FAST=1 for the target"
 grep -q '^  fe-verify-changed .*SKIP_CT_FULL=1' "$temp_dir/help" \
   || fail "$case_name: make help does not mention SKIP_CT_FULL=1 for the target"
+grep -q '^  fe-verify-changed .*CT_FULL=1' "$temp_dir/help" \
+  || fail "$case_name: make help does not mention CT_FULL=1 for the target"
 
 echo "fe-verify-changed tests passed"

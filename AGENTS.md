@@ -325,8 +325,8 @@ with no rollback.
   changes; `make coverage-changed` = the PR job), frontend `make fe-verify-changed` (cloudlands-fe
   `verify:changed`: uncommitted plus branch commits), or `make test-scripts-changed` for `scripts/`,
   the Makefile or ci.yml (PR CI skips its shell suites). All take `BASE=<ref>` and `DRY_RUN=1`
-  (prints the plan), and `test-changed` / `fe-verify-changed` take `RESUME=1`; `fe-verify-changed SKIP_CT_FULL=1` defers
-  the ~2h15m full component suite a CT-contract edit like `src/app.css` selects (cloudlands-fe#4787). Iterate on Rust
+  (prints the plan), and `test-changed` / `fe-verify-changed` take `RESUME=1`; `fe-verify-changed` defaults
+  `SKIP_CT_FULL=1` to defer the ~2h15m full CT fallback locally (`CT_FULL=1` or `SKIP_CT_FULL=0` opts in; cloudlands-fe#4787). Iterate on Rust
   tests with `make test-select E='<filterset>'`, not raw `cargo nextest`, which skips fixture setup
   (95 bogus failures, intentd#2559); to prove a flake, its fix, or that a CI failure is not yours,
   use `make test-stress E=... COUNT=200 LOAD=1` (retries off, optional CPU + fsync load; `STALL=1`
