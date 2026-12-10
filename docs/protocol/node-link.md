@@ -2107,6 +2107,13 @@ offers `{ min: 7, max: 27 }` on both sides. On a link below 27 the machine sends
 no `steering` record, so the backend never marks a remote agent `steerable` and
 sends no `steer`.
 
+**nodeProtocol 28** is protocol 27 plus [resending a lost steer](#steering-a-remote-agent-nodeprotocol-27),
+with no new frames or fields. A machine that negotiates 28 answers a `steer`
+whose `requestId` it has seen with that steer's first answer and never injects
+it again, so the backend may resend a steer whose answer was lost. A daemon that
+implements it offers `{ min: 7, max: 28 }` on both sides. On a link below 28 the
+backend sends each steer once.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -5548,8 +5555,20 @@ local agent ([PROTOCOL §5.5](./07-agent-streaming.md), `priority: "steer"`):
   with `steerReply` (`requestId`, `injected`, optional `error`). It replies
   `injected: false` when the agent is not running or still starting, the
   adapter takes no steer, no turn runs, or the adapter answered anything but
-  `injected`. On `injected: false`, an error, or no reply within 20 seconds, the
-  backend delivers the message as an ordinary queued send.
+  `injected`. On `injected: false` the backend delivers the message as an
+  ordinary queued send.
+- A link drop or no reply within 20 seconds leaves the outcome unknown: the
+  machine may already have injected the message. Below **nodeProtocol 28** the
+  backend delivers the message as a queued send.
+- On **nodeProtocol 28** or later, when the link closes before the answer, the
+  backend instead resends the same `steer` (same `requestId`) on the next link,
+  up to twice, all within 25 seconds of the first send. The machine keeps the
+  answers of its last 128 steers by `requestId`: a `requestId` it has seen is
+  answered with its first answer (waiting for it while that steer runs) and is
+  never sent to the adapter again. A link that stays open without answering gets
+  no resend, since it may still answer. When no answer arrives in time the
+  backend delivers the message as a queued send. When no link is up at the first
+  attempt, nothing was sent and the backend queues at once.
 
 ### Errors
 
