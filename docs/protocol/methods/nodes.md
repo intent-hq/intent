@@ -2710,7 +2710,8 @@ every cataloged method is either listed or refused:
 - `server.pairingInfo` and the `pairing.*` methods, local-only as today;
 - `settings.get` / `settings.update` for the `remoteAgents.*`
   (`remoteAgents.permission`, `remoteAgents.allowHomes`,
-  `remoteAgents.workDir`), `daemon.*` and `server.*` keys;
+  `remoteAgents.workDir`, `remoteAgents.purgeIdleAfterDays`), `daemon.*` and
+  `server.*` keys;
 - `providers.catalog`, `models.list` and the provider-profile reads;
 - `executor.mint`, `executor.list`, `executor.revoke`,
   `executor.invite.create`;

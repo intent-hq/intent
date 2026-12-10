@@ -2525,6 +2525,23 @@ at startup. It never touches the directories of another active credential,
 since one machine can serve several backends. No final push happens for an
 inactive credential.
 
+**Idle checkout cleanup.** Independent of backend-driven final stops and orphan
+sweeps, a machine periodically sweeps idle remote agent checkouts and workspace
+homes across all active credentials (both currently bound and offline/unopened)
+using its `remoteAgents.purgeIdleAfterDays` setting (default **7** days; `0`
+disables). Any checkout with a running or exiting agent, live sharer, running
+script, open terminal, in-flight home call, or running setup is skipped. When
+the peer's link is up, the machine pushes a safety backup first and skips the
+checkout if that push fails; idle checkouts for disconnected peers are purged
+directly. Purging removes the worktree and temp directory and prunes bare git
+caches while retaining the agent's recorded `provider-session.json` and writing
+an `idle-purged` marker under `<data_dir>/executor/<credentialId>/`. A final
+stop or bind-time orphan sweep still deletes the entire record including any
+marker. When an agent later resumes into a purged checkout (or a workspace home
+reopened after an idle purge), the machine recreates the checkout from its saved
+refs, re-runs setup, and prepends a notice to the agent's first turn explaining
+that its workspace was purged after being idle and recreated.
+
 **Below protocol 9.** On a link that negotiated 7 or 8 the backend still writes
 the row and resends the stop, but sends it as a plain `stop` (no `final`). The
 machine stops the agent and pushes as it does after any stop; the push is
