@@ -1423,6 +1423,10 @@ the socket that accepts that connection belongs to the service's process tree:
   verifies that the socket is dual-stack (`IPV6_V6ONLY` off). An IPv6-only
   socket, or one whose mode cannot be read, does not count.
 - The daemon's own listener ports are never included.
+- A service that bridges to the daemon serves no guest ports. When any process
+  in the tree has `INTENT_DEV_DAEMON_BRIDGE` set to a value other than empty or
+  `0` (the app and stack dev sandboxes set it), the field is omitted. When the
+  daemon cannot read a tree process's environment, it fails closed the same way.
 
 - The field is omitted for command scripts, when no port was found, and when
   the status is not `running`. Stop, exit and restart clear it.
