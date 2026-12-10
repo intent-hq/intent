@@ -1714,7 +1714,20 @@ until a run ends, or until this process wakes a job (`job_wake`).
 4. **Stopping:** the settings drain stops taking jobs, cancels running
    handlers at their next await and releases their leases within
    `stop_grace` (5 s); a cancelled run records nothing and is due again at
-   its retry time. The tenant's self-fence and a `NotOwner` refusal stop the
+   its retry time. A take the stop cuts short releases its lease too: the
+   runner picks the lease id before the acquire and remembers it until the
+   run owns the lease, and the stop frees a remembered lease by that id
+   (`Store::release_job_lease_by_id`), even one whose acquire committed
+   just before the stop ([intentd#4309](https://github.com/intent-hq/intentd/pull/4309)).
+   That release is best effort: one the fence refuses, or that does not
+   finish within `stop_grace`, leaves the lease to lapse by its TTL.
+   A run still going when the grace ends is aborted and keeps its lease
+   until the TTL, so no successor runs a job this process may still run.
+   `Services::run_job_now` does the same for a call dropped anywhere outside
+   its run, from the acquire's commit to the release; a call dropped while
+   its run is in flight leaves the lease to lapse by its TTL
+   ([intentd#4315](https://github.com/intent-hq/intentd/pull/4315)).
+   The tenant's self-fence and a `NotOwner` refusal stop the
    runner. While the tenant is not `open`, the runner takes no job and polls
    every `poll_max`.
 5. **Graceful stop:** the runner is held in a `JobRunnerSlot`
@@ -1800,7 +1813,7 @@ identity refresh.
 | `jobs.reconcile-keyed` | `ReconcileKeyedJobsJob`: reconciles the rows of `KEYED_KINDS` (`hook`, `pr.monitor`, `pr.refresh`, `completion.child`, `completion.group`, `agent.resume`) | both daemons, with orchestration (`Upkeep` class, `Any`) | at once | its period, 1 h |
 | `pr.refresh` (keyed: workspace id) | `PrRefreshJob`: refreshes the workspace's linked or discovered PR, then the PR of each git root, in one run; reads draw from the shared forge budget (`workspace` triggers + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Forge` class, `Any`) | at once when the workspace is created or becomes served; within 60 s when reconcile inserts it | the workspace's automatic check interval (idle tiers); during a rate-limit pause, `min(pause left, interval)` + up to 10 % jitter; period 15 min caps failure retry |
 | `pr.monitor` (keyed: `<provider>:<instance>/<project>#<n>`) | `PrMonitorPollJob`: polls one distinct monitored PR across all active sibling monitors, cancels owner-gone monitors without forge calls, draws from `forge_budget` (cost 3), performs stateless catch-up from stored `lastPolledAt`, and persists queued-wake replacement records on `pr_monitor` (`pr_monitor` triggers + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Forge` class, `RuntimeHost`) | at once on monitor insert | effective PR interval (fastest interested workspace idle tier, floor `pollSeconds`), or deferred on empty budget / list hold / pause |
-| `hook` (keyed: hook id) | `HookRunJob` (`intent-svc-runtime::hook_jobs`): runs one active background hook inline under a 90 s job lease, writes owner wakes to `hook.pending_wake` (`hook` write + `jobs.reconcile-keyed`) | both daemons, with orchestration (`Hook` class, `Any`) | at schedule time (after validation) | next cadence fire, capped at `expiresAt`; deleted on terminal transition |
+| `hook` (keyed: hook id) | `HookRunJob` (`intent-svc-runtime::hook_jobs`): runs one active background hook inline under a 90 s job lease, writes owner wakes to `hook.pending_wake` (`hook` write + `jobs.reconcile-keyed`); a run's outcome (run count, logs, carried state, error, dispatch count, next run or terminal state, wakes) is one guarded write (`Store::record_hook_run`, [intentd#4306](https://github.com/intent-hq/intentd/pull/4306)), so a stop mid-record never leaves the count and the state apart | both daemons, with orchestration (`Hook` class, `Any`) | at schedule time (after validation) | next cadence fire, capped at `expiresAt`; deleted on terminal transition |
 | `hook.wake-outbox` | `HookWakeOutboxJob`: redelivers persisted `hook.pending_wake` entries older than 60 s (`HOOK_WAKE_REDELIVERY_AGE`) using deterministic wake ids | both daemons, with orchestration (`Upkeep` class, `Any`) | at once | its period, 5 min (`HOOK_WAKE_OUTBOX_PERIOD`) |
 | `completion.child` (keyed: child agent id, one-shot) | `CompletionChildJob`: delivers ungrouped completion wakes and startup completion recovery under `completion-watch` leases and deterministic wake ids (`completion-wake:<watch>`, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once on child completion event or `seed_startup_jobs` | one-shot; `PendingScriptWake` defers `0.5 s .. 5 s`, contended claim retries in 1 s, failures use 1 s retry base |
 | `completion.group` (keyed: group id, one-shot) | `CompletionGroupJob`: delivers aggregated `after_all` delegation-group wakes under `delegation-group` leases and deterministic wake ids (`completion-group-wake:<group>`, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261)) | both daemons, with orchestration (`Agent` class, `RuntimeHost`, `retry_base` 1 s) | at once on group seal, grouped child completion, or `seed_startup_jobs` | one-shot; deleted in `settle_delegation_group_after_delivery` / `delete_delegation_group` |
@@ -2444,8 +2457,41 @@ per-principal credential, that the credential is still active (one indexed
 read, no write), and re-checks every connection every 2 s in its own task, so
 a connection that only listens also closes. When the credential is revoked,
 the principal is removed from the host, the host role changes or the admin
-token rotates (within its 60 s cache), or the read fails, the frame runs
-nothing and the connection closes.
+token rotates, or the read fails, the frame runs nothing and the connection
+closes. A replica caches the legacy owner token for 2 s, not the owner's
+60 s, and never caches its absence longer, so it follows a rotation on the
+owner within about 4 s ([intentd#4293](https://github.com/intent-hq/intentd/pull/4293)).
+A replica only loads that token: it never creates or rotates it, so legacy
+connections are refused until the owner has written it
+([intentd#4299](https://github.com/intent-hq/intentd/pull/4299)).
+
+**Process-local caches.** Every `Services` field is wrapped and classified
+(`request_role_inventory.rs`), and inside a replica's request-write scope
+any access to a `ProcessLocal` field (other than a declared quiet handoff)
+is an ERROR that the replica tests require to stay 0, so those caches (agent lists, git and PR caches, provider catalogs and
+quotas, settings, secrets, agent queues, auth flows and the accepted
+owner-local gates) are reached only by owner-required methods. The review
+of what that guard does not cover (the event bus, the store, the feature
+crates, the transport and the orchestrator) classifies each remaining cache
+as one of three kinds:
+
+| Kind | Caches | Why a replica stays current |
+|---|---|---|
+| Follows the store | Local locks in front of store ordering (browser pin, question and attention gates, workspace mutations, idempotency, note write lanes, writer slot); task event baselines; the per-frame credential check | The store's CAS, writer lock or lease orders every process; a CAS miss reloads from the row |
+| Per process by nature | Event writer and fan-out (live events are per process); the 2 s attribution-name label cache; the process's claim, token and fence; presence and per-connection stream state; host discovery, TLS and limiter caches; `system.capabilities`; the orchestrator's listener and lease view; feature-crate ports and `AgentManager` maps (owner only) | They describe this process, or no replica-served method reads them |
+| Stale on a replica (fixed) | Guest workspace visibility on event streams ([intentd#4292](https://github.com/intent-hq/intentd/pull/4292)); the legacy owner token ([intentd#4293](https://github.com/intent-hq/intentd/pull/4293), [intentd#4299](https://github.com/intent-hq/intentd/pull/4299)); `system.status` reading the agent manager ([intentd#4300](https://github.com/intent-hq/intentd/pull/4300)) | A replica re-reads a guest's workspace through the store for each event, as it does for members (the owner keeps its 30 s cache and the unshare event); it caches the token 2 s; its `system.status` skips the agent manager |
+
+A replica's `system.status` reports `busyAgents` for the agents it hosts,
+which is none, so it is 0 there; the field keeps its shape.
+
+Guest connection caps (`sharing.maxConnectionsPerGuest` /
+`maxGuestConnections`) hold across every process of an orchestrator tenant:
+seats live in the tenant's `guest_connection` rows (database-clock expiry,
+renewed per open connection), and a process that cannot keep a seat closes
+that connection before another process may take it
+([intentd#4304](https://github.com/intent-hq/intentd/pull/4304)). The
+orchestrator still applies the default caps (4 per guest, 40 in total), not
+the tenant's `sharing.*` settings.
 
 **When the lease frees up.** A replica claims the tenant once its lease
 watcher reads no live lease while the tenant is still open: its owner crashed,
@@ -2526,6 +2572,27 @@ the `store-postgres` CI job (about 25 s). `orch-a` claims the tenant and
 
 The test writes a JSON report (steps, timings, counts) to
 `$INTENTD_REPLICA_E2E_REPORT`.
+
+Two more tests in the same file prove the jobs and the fixed caches across
+two daemons ([intentd#4312](https://github.com/intent-hq/intentd/pull/4312);
+100 of 100 runs passed under `make test-stress LOAD=1`):
+
+1. `the_owner_runs_the_jobs_and_its_successor_runs_every_pending_one`, with
+   the real job kinds plus counter hooks. A, the owner, runs every job that
+   falls due. B, a replica, runs none: it logs no run, starts no job runner,
+   holds no lease and reaches no process-local gate, and serves a note
+   write that A reads back. A then stops with the hand-off and must leave no
+   live job lease. Every job row is made due on the database clock, and B
+   must start each one after that moment (a start whose lease token is
+   above the row's `last_token` at the move) and run each hook to
+   completion again. No run starts twice (every run's lease token is
+   unique, and for each job all of A's runs come before B's). Each hook's
+   carried state equals its run count, so no run was lost or applied twice.
+   B is stopped last and must leave no live job lease either.
+2. `the_replica_follows_the_owners_access_changes`. A guest removed from a
+   workspace on A stops getting that workspace's events on B at once. A
+   legacy token rotated on A is followed by B within seconds: the old
+   connection closes, the new token is accepted and the old one refused.
 
 **What is left before production replicas:**
 
