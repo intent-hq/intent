@@ -45,7 +45,7 @@ and locations (`providers.paths`, `context.auggiePath`, `workspace.defaultShell`
 `workspace.worktreesLocation`), `permissions.rules`, `agents.permissionPolicy`, the prompt rules injected into every
 agent (`userRules`, `workspaceRules`), the
 [remote agent settings](#remote-agent-settings)
-(`remoteAgents.permission`, `remoteAgents.allowHomes`, `remoteAgents.workDir`, `daemon.mode`), and opaque state
+(`remoteAgents.permission`, `remoteAgents.allowHomes`, `remoteAgents.workDir`, `remoteAgents.purgeIdleAfterDays`, `daemon.mode`), and opaque state
 (`quickActions.providerSettings`, `repos.known`, `workspace.changeHistory`,
 `workspaceInitializer.state`, `hardwareConsole.state`, `providerSwitch.state`,
 `setupScriptBanner.state`). Every other setting is `true`.
@@ -876,6 +876,17 @@ executor credential for it.
   and node mode; in node mode `system.status` samples this volume for
   `workspacesDisk*` (resolved once at boot, so a live `workDir` change applies
   to disk reporting on restart, matching `workspace.worktreesLocation`).
+- `remoteAgents.purgeIdleAfterDays` (whole number ≥ 0, default `7`). Machine
+  side: automatically purge idle remote agent checkouts and
+  [workspace homes](./nodes.md#workspace-homes) on this machine after this many
+  days without activity (`0` turns automatic cleanup off). Runs periodically in
+  both regular and node mode for opened and offline active credentials; active
+  agents, sharers, scripts, terminals, and home calls are never purged. When
+  the peer is linked, the machine attempts a safety push first and skips on
+  push failure; idle checkouts of disconnected peers are still purged. When an
+  agent resumes after an idle purge, the checkout is recreated from its saved
+  refs, setup runs again, and the agent's first turn includes a notice that its
+  workspace was purged and recreated. Read live on every sweep.
 - `daemon.mode` (enum `regular` | `node` | `orchestrator`, default `regular`).
   `node` starts the daemon with its own orchestration off and the node-mode
   method list. `orchestrator` starts it with orchestration on and local agent
