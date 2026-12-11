@@ -2753,8 +2753,14 @@ agent runs on an exposed machine or a cloud machine, chosen from the
 [ordered machine list](#ordered-machine-list). It is the inverse of
 [node mode](#node-mode). The setting follows the same rules as node mode: owner
 only, changeable only over the local UDS seat, applied at the next start;
-`--node` and `--orchestrator` together are a startup error. Switching back to
-`regular` restores today's behaviour with no data migration. A flag wins over
+`--node` and `--orchestrator` together are a startup error. Mode transitions
+follow the one-way upgrade ladder (`node` → `orchestrator` → `regular`):
+switching from `node` to `orchestrator` or `regular`, and from `orchestrator`
+to `regular`, is allowed with no data migration (transitions to `regular`
+restore local agent execution); downgrades (`regular → node`,
+`orchestrator → node`, and `regular → orchestrator`) are rejected with `-32602`
+to protect workspaces and in-flight local agents (run `intentd uninstall`,
+which keeps workspaces on disk, to start fresh in a lower mode). A flag wins over
 the setting for that process, as `--node` does today.
 
 An orchestrator advertises `remoteMachines: 1` and `machineOrder: 1`. Its
@@ -3201,19 +3207,22 @@ How will you use this computer?
 ```
 
 1. Enter selects option 1 (Run Intent here). Scripted installs use the flag
-   `--daemon-mode=full|node` or the environment variable
-   `INTENTD_DAEMON_MODE=full|node` (flag, then variable, then prompt). When
-   setup is not interactive and neither is set, it uses `full`. `full` is the
-   installer name for `daemon.mode: "regular"`. The flag is not `--mode`:
-   `intentd serve --mode` already selects connection locality.
-2. `full` keeps `daemon.mode: "regular"` and does not pair. `node` sets
-   `daemon.mode: "node"` over the local UDS seat, restarts the daemon, then
-   runs `intentd pair --node --tunnel`: the consent prompt, then the network
-   interface picker with the Tailcat tunnel row pre-checked. Setup ends by
-   printing the QR code and the `intent://node` link
-   ([node invites](#node-invites-and-claim)), with the one-line note that the
-   link works once, when it expires, and that `intentd pair --node` makes a new
-   one. A node install never prints the owner `intent://pair` link.
+   `--daemon-mode=full|node|orchestrator` or the environment variable
+   `INTENTD_DAEMON_MODE=full|node|orchestrator` (flag, then variable, then
+   prompt). When setup is not interactive and neither is set, it uses `full`.
+   `full` is the installer name for `daemon.mode: "regular"`. The flag is not
+   `--mode`: `intentd serve --mode` already selects connection locality.
+2. Fresh `node` and `orchestrator` installs pre-seed `config.toml` before the
+   first start so the daemon boots directly in that mode. A fresh `node`
+   install turns the Tailcat tunnel on and runs `intentd pair --node --tunnel`:
+   the consent prompt, then the network interface picker with the Tailcat
+   tunnel row pre-checked. Setup ends by printing the QR code and the
+   `intent://node` link ([node invites](#node-invites-and-claim)), with the
+   one-line note that the link works once, when it expires, and that
+   `intentd pair --node` makes a new one. A node install never prints the owner
+   `intent://pair` link. Re-installs enforce the one-way upgrade ladder
+   (`node → orchestrator → regular`) and reject downgrades with an explanation
+   pointing to `intentd uninstall` (which preserves workspaces on disk).
 3. An unattended node install runs `intentd pair --node --yes --tunnel` and
    prints a tunnel-only node link (empty `host=`, `tc=` present) and the same
    note.
