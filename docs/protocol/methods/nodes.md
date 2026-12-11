@@ -1028,8 +1028,8 @@ gives the child a new checkout there instead of the parent's. A new sandbox
 `placement`, `effectiveIsolation`). The result's `notice` (also on a batch
 `started` row) says that it has its own checkout, starting from the parent's commits (uncommitted
 changes are not copied, so a parent commits what the child needs first), and that its commits
-reach the parent through its `head` ref, which is merged as usual. The child's first prompt
-says the same about where it starts. A batch
+reach the parent through its `head` ref, which is merged as usual. The child's instructions
+say the same about where it starts. A batch
 `held:conflict` row's `reason` adds that delegating the task with
 `isolated: true` runs it in parallel in its own checkout.
 
