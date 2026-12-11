@@ -3575,8 +3575,9 @@ interface PushWipReplyFrame {
 1. When a remote parent creates a child on another machine, a new sandbox or
    the backend, the backend sends
    `pushWip` for the owner to the owner's machine before it writes the child's
-   refs, and waits for the `pushWipReply` with the same `requestId`, with no
-   time limit of its own (older backends: up to 75 s).
+   refs, and waits for the `pushWipReply` with the same `requestId` for up to
+   **10 minutes**, a safety cap for a machine that stays connected but never
+   answers (older backends: up to 75 s).
 2. The machine pushes the owner's checkout as after a turn
    ([leaves first](#pushes-leaves-first)), one push of that checkout at a time,
    within **60 s**. It replies `pushed`; `skipped` when the agent has no
@@ -3588,8 +3589,8 @@ interface PushWipReplyFrame {
    module `head`. The child gets **no** `wip`: the owner's uncommitted changes
    are not copied (older backends also copied the owner's `wip`). The child's
    machine checks out `base`.
-4. When the reply is `failed` or `skipped`, or the link is down, drops before
-   the reply, or is below 13, the backend uses the owner's `head` ref as it is
+4. When the reply is `failed` or `skipped`, no reply comes within 10 minutes,
+   or the link is down, drops before the reply, or is below 13, the backend uses the owner's `head` ref as it is
    (its last push). Without an owner `head` ref the child starts from the
    workspace's last commit, as before. This step never fails the create; the
    create result's `notice` says what the child starts from.
