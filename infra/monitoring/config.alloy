@@ -1,0 +1,75 @@
+// Trimmed Linux host metrics for Grafana Cloud Free (10,000 active series cap).
+// Installed as /etc/alloy/config.alloy by infra/monitoring/install.sh.
+// Credentials are loaded from /etc/alloy/grafana-cloud.env via systemd drop-in.
+
+prometheus.exporter.unix "host" {
+	set_collectors = [
+		"cpu",
+		"diskstats",
+		"filefd",
+		"filesystem",
+		"loadavg",
+		"meminfo",
+		"netdev",
+		"stat",
+		"time",
+		"uname",
+	]
+
+	filesystem {
+		fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|efivarfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tmpfs|tracefs)$"
+		mount_points_exclude = "^/(dev|proc|run|sys|snap|var/lib/docker)($|/)"
+		mount_timeout        = "5s"
+	}
+
+	netdev {
+		device_exclude = "^(lo|veth.*|docker.*|br-.*|gh-runners.*|virbr.*|cni.*|flannel.*|cali.*)$"
+	}
+
+	disk {
+		device_exclude = "^(ram|loop|fd|sr|zram|dm-).*$|^(nvme[0-9]+n[0-9]+p|(h|s|v|xv)d[a-z])[0-9]+$"
+	}
+}
+
+prometheus.scrape "host" {
+	targets         = prometheus.exporter.unix.host.targets
+	forward_to      = [prometheus.relabel.trim_host.receiver]
+	scrape_interval = "60s"
+	scrape_timeout  = "15s"
+	job_name        = "integrations/node_exporter"
+}
+
+prometheus.relabel "trim_host" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// Explicit allowlist keeps fleet cardinality bounded (~255-331 series/host)
+	// while covering standard Grafana Cloud Linux Server dashboards and alerts.
+	rule {
+		source_labels = ["__name__"]
+		regex         = "^(up|node_cpu_seconds_total|node_load(1|5|15)|node_memory_(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|SwapTotal|SwapFree)_bytes|node_filesystem_(size|free|avail)_bytes|node_filesystem_(files|files_free|readonly)|node_disk_(read_bytes|written_bytes|reads_completed|writes_completed|io_time_seconds)_total|node_network_(receive|transmit)_(bytes|drop|errs)_total|node_filefd_(allocated|maximum)|node_boot_time_seconds|node_time_seconds|node_uname_info)$"
+		action        = "keep"
+	}
+
+	rule {
+		target_label = "job"
+		replacement  = "integrations/node_exporter"
+		action       = "replace"
+	}
+
+	rule {
+		target_label = "instance"
+		replacement  = constants.hostname
+		action       = "replace"
+	}
+}
+
+prometheus.remote_write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_CLOUD_PROM_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_CLOUD_PROM_USER")
+			password = sys.env("GRAFANA_CLOUD_API_KEY")
+		}
+	}
+}
