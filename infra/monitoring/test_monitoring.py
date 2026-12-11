@@ -280,6 +280,20 @@ echo "apt-get $*" >> "{self.log}"
 echo "dpkg-query $*" >> "{self.log}"
 printf 'datadog-agent\\ndatadog-apm-inject\\n'
 ''')
+        write_exe(self.bin / 'curl', f'''#!/usr/bin/env bash
+echo "curl $*" >> "{self.log}"
+printf 'stub-gpg-key\\n'
+''')
+        write_exe(self.bin / 'gpg', f'''#!/usr/bin/env bash
+echo "gpg $*" >> "{self.log}"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    printf 'dearmored\\n' > "$2"
+    exit 0
+  fi
+  shift
+done
+''')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -357,6 +371,28 @@ printf 'datadog-agent\\ndatadog-apm-inject\\n'
         self.assertIn('systemctl disable --now datadog-agent.service', calls)
         self.assertIn('systemctl disable --now datadog-agent-trace.service', calls)
 
+    def test_apt_install_passes_noninteractive_dpkg_conffile_flags_and_purge_skips_autoremove(self):
+        env = {
+            **os.environ,
+            'PATH': f'{self.bin}:{os.environ["PATH"]}',
+            'INSTALL_PREFIX': str(self.prefix),
+            'OS_RELEASE': str(self.os_release),
+            'ALLOY_BIN': str(self.bin / 'alloy'),
+            'STUB_ALLOY_ACTIVE': '1',
+        }
+        res = subprocess.run(
+            ['bash', str(INSTALL), '--upgrade', '--remove-datadog'],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.calls()
+        alloy_install = [c for c in calls if c.startswith('apt-get install') and c.endswith(' alloy')]
+        self.assertEqual(len(alloy_install), 1, calls)
+        self.assertIn('-o Dpkg::Options::=--force-confdef', alloy_install[0])
+        self.assertIn('-o Dpkg::Options::=--force-confold', alloy_install[0])
+        self.assertTrue(any(c.startswith('apt-get purge ') and 'datadog-agent' in c for c in calls), calls)
+        self.assertFalse(any('autoremove' in c for c in calls), calls)
+
 
 class RolloutTests(unittest.TestCase):
     def setUp(self):
@@ -430,6 +466,9 @@ if fail:
         self.assertEqual(len(cred_calls), 2)
         for call in cred_calls:
             self.assertIn(self.secret, call['stdin'])
+            self.assertIn('mktemp /etc/alloy/grafana-cloud.env.tmp.XXXXXX', call['cmd'])
+            self.assertIn('chown 0:alloy "$tmp" && chmod 640 "$tmp"', call['cmd'])
+            self.assertIn('mv -f "$tmp" /etc/alloy/grafana-cloud.env', call['cmd'])
 
     def test_rejects_unknown_host_and_prints_resume_on_failure(self):
         res = self.run_rollout('no-such-host')

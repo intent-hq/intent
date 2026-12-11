@@ -115,7 +115,8 @@ for i in "${!hosts[@]}"; do
     || failed "$host" copy "$i"
   if [ -n "$credentials_file" ]; then
     log "$host: pushing credentials to $remote_env"
-    ssh "${ssh_opts[@]}" "root@$host" "install -d -m 755 ${remote_env%/*} && (umask 077 && cat > $remote_env) && chmod 600 $remote_env" \
+    ssh "${ssh_opts[@]}" "root@$host" \
+      "install -d -m 755 ${remote_env%/*} && tmp=\$(mktemp ${remote_env}.tmp.XXXXXX) && trap 'rm -f \"\$tmp\"' EXIT && (umask 077 && cat > \"\$tmp\") && if getent group alloy >/dev/null 2>&1; then chown 0:alloy \"\$tmp\" && chmod 640 \"\$tmp\"; else chmod 600 \"\$tmp\"; fi && mv -f \"\$tmp\" $remote_env && trap - EXIT" \
       <"$credentials_file" \
       || failed "$host" credentials "$i"
   fi

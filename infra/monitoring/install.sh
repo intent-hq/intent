@@ -84,19 +84,17 @@ install_alloy_package() {
   log "configuring Grafana APT repository"
   DEBIAN_FRONTEND=noninteractive apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apt-transport-https curl gpg
-  install -d -m 755 "$keyring_dir"
+  install -d -m 755 "$keyring_dir" "$(dirname "$apt_list")"
   curl -fsSL https://apt.grafana.com/gpg.key | gpg --dearmor --yes -o "$keyring_file"
   chmod 644 "$keyring_file"
   printf 'deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main\n' >"$apt_list"
   chmod 644 "$apt_list"
   DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  if [ "$upgrade" -eq 1 ]; then
-    log "installing/upgrading alloy package"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq alloy
-  else
-    log "installing alloy package"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq alloy
-  fi
+  log "installing alloy package"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold \
+    alloy
 }
 
 install_files() {
@@ -181,7 +179,6 @@ purge_datadog() {
       log "purging Datadog packages"
       # shellcheck disable=SC2086
       DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq $pkgs
-      DEBIAN_FRONTEND=noninteractive apt-get autoremove -y -qq
     else
       log "no datadog-* packages installed"
     fi
