@@ -45,6 +45,7 @@ export const REQUIRED_CASES = [
   'direct-reply-after-updates-suppresses-closing-lift',
   'oversized-authored-reply-omits-prefix',
   'oversized-timeline-delta-resets-tail-window',
+  'partial-initial-page-fitting-delta-reconciles-cursor',
 ];
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -311,7 +312,12 @@ export function validateCases(doc) {
     }
     if (testCase.input.budget !== undefined) {
       const bLabel = `${label}.input.budget`;
-      keys(testCase.input.budget, ['maxBytes', 'mode', 'simulatedMessageBytes'], ['replaceFromSeq'], bLabel);
+      keys(
+        testCase.input.budget,
+        ['maxBytes', 'mode', 'simulatedMessageBytes'],
+        ['replaceFromSeq', 'initialPageLimit', 'initialEndSeq'],
+        bLabel,
+      );
       requireValue(Number.isInteger(testCase.input.budget.maxBytes) && testCase.input.budget.maxBytes > 0,
         `${bLabel}.maxBytes must be a positive integer`);
       requireValue(testCase.input.budget.mode === 'page' || testCase.input.budget.mode === 'timeline_delta',
@@ -324,6 +330,15 @@ export function validateCases(doc) {
         requireValue(testCase.input.budget.replaceFromSeq === undefined,
           `${bLabel}.replaceFromSeq is only valid in timeline_delta mode`);
       }
+      if (testCase.input.budget.initialPageLimit !== undefined || testCase.input.budget.initialEndSeq !== undefined) {
+        requireValue(testCase.input.budget.mode === 'timeline_delta',
+          `${bLabel}.initialPageLimit/initialEndSeq require timeline_delta mode`);
+        requireValue(Number.isInteger(testCase.input.budget.initialPageLimit) && testCase.input.budget.initialPageLimit >= 1,
+          `${bLabel}.initialPageLimit must be >= 1`);
+        nonNegInt(testCase.input.budget.initialEndSeq, `${bLabel}.initialEndSeq`);
+        requireValue(testCase.input.budget.initialEndSeq < messages.length,
+          `${bLabel}.initialEndSeq must lie within input.messages`);
+      }
       object(testCase.input.budget.simulatedMessageBytes, `${bLabel}.simulatedMessageBytes`);
       for (const [mid, bytes] of Object.entries(testCase.input.budget.simulatedMessageBytes)) {
         requireValue(seqById.has(mid), `${bLabel}.simulatedMessageBytes references unknown message id ${mid}`);
@@ -331,19 +346,27 @@ export function validateCases(doc) {
       }
     }
 
-    keys(testCase.expect, ['items'], ['delivery'], `${label}.expect`);
+    keys(testCase.expect, ['items'], ['delivery', 'olderPageItems'], `${label}.expect`);
     if (testCase.expect.delivery !== undefined) {
       requireValue(testCase.input.budget?.mode === 'timeline_delta',
         `${label}.expect.delivery requires input.budget.mode === 'timeline_delta'`);
       const dLabel = `${label}.expect.delivery`;
-      keys(testCase.expect.delivery, ['frameKind'], ['resumed', 'replaceFromSeq', 'hasOlder'], dLabel);
+      keys(testCase.expect.delivery, ['frameKind', 'hasOlder'], ['resumed', 'replaceFromSeq', 'nextCursorBeforeSeq'], dLabel);
       requireValue(testCase.expect.delivery.frameKind === 'timeline_delta' || testCase.expect.delivery.frameKind === 'snapshot',
         `${dLabel}.frameKind must be timeline_delta or snapshot`);
+      requireValue(typeof testCase.expect.delivery.hasOlder === 'boolean', `${dLabel}.hasOlder must be boolean`);
       if (testCase.expect.delivery.frameKind === 'snapshot') {
         equal(testCase.expect.delivery.resumed, false, `${dLabel}.resumed must be false on reset snapshot`);
-        requireValue(typeof testCase.expect.delivery.hasOlder === 'boolean', `${dLabel}.hasOlder must be boolean`);
       } else {
         nonNegInt(testCase.expect.delivery.replaceFromSeq, `${dLabel}.replaceFromSeq`);
+      }
+      if (testCase.expect.delivery.nextCursorBeforeSeq !== undefined) {
+        requireValue(testCase.expect.delivery.hasOlder === true,
+          `${dLabel}.nextCursorBeforeSeq requires hasOlder: true`);
+        nonNegInt(testCase.expect.delivery.nextCursorBeforeSeq, `${dLabel}.nextCursorBeforeSeq`);
+        requireValue(testCase.expect.delivery.nextCursorBeforeSeq > 0
+          && testCase.expect.delivery.nextCursorBeforeSeq <= testCase.expect.items[0].startSeq,
+        `${dLabel}.nextCursorBeforeSeq must lie in (0, items[0].startSeq]`);
       }
     }
     requireValue(Array.isArray(testCase.expect.items) && testCase.expect.items.length > 0,
@@ -378,6 +401,27 @@ export function validateCases(doc) {
       }
     }
     flushActiveUpdates();
+
+    if (testCase.expect.olderPageItems !== undefined) {
+      requireValue(Array.isArray(testCase.expect.olderPageItems) && testCase.expect.olderPageItems.length > 0,
+        `${label}.expect.olderPageItems must be a non-empty array`);
+      requireValue(testCase.expect.delivery?.nextCursorBeforeSeq !== undefined,
+        `${label}.expect.olderPageItems requires expect.delivery.nextCursorBeforeSeq`);
+      const boundary = testCase.expect.delivery.nextCursorBeforeSeq;
+      let prevOlderEnd = -1;
+      for (const [oi, item] of testCase.expect.olderPageItems.entries()) {
+        validateItem(item, oi, seqById, messages.length - 1, `${label}.olderPage`);
+        requireValue(!itemIds.has(item.id), `${label}.expect.olderPageItems[${oi}]: duplicate item id ${item.id}`);
+        itemIds.add(item.id);
+        requireValue(item.endSeq < boundary,
+          `${label}.expect.olderPageItems[${oi}]: older page item endSeq (${item.endSeq}) must be < nextCursorBeforeSeq (${boundary})`);
+        if (!(item.kind === 'reply' && item.surfacedFrom !== undefined)) {
+          requireValue(item.startSeq > prevOlderEnd,
+            `${label}.expect.olderPageItems[${oi}]: older page items must be strictly ordered`);
+          prevOlderEnd = item.endSeq;
+        }
+      }
+    }
 
     if (testCase.divergences !== undefined) {
       object(testCase.divergences, `${label}.divergences`);

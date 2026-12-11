@@ -2067,6 +2067,224 @@
           }
         ]
       }
+    },
+    {
+      "id": "partial-initial-page-fitting-delta-reconciles-cursor",
+      "origin": "docs/protocol/07-agent-streaming.md > partial initial page -> fitting timeline_delta -> older page reconciles cursor without duplicating or regressing items",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "timeline_delta",
+          "initialPageLimit": 1,
+          "initialEndSeq": 5,
+          "replaceFromSeq": 2,
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 512,
+            "m2": 256,
+            "m3": 512,
+            "m4": 256,
+            "m5": 512,
+            "m6": 256,
+            "m7": 512
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T11:10:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run the initial audit."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:10:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Initial audit is complete."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T11:11:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watch CI on the release PR."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:11:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watching CI now."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T11:12:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-ci",
+              "hookName": "CI Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 1"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:12:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Still running CI checks."
+              }
+            ]
+          },
+          {
+            "id": "m6",
+            "seq": 6,
+            "role": "user",
+            "timestamp": "2026-12-10T11:13:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-ci",
+              "hookName": "CI Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 2"
+              }
+            ]
+          },
+          {
+            "id": "m7",
+            "seq": 7,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:13:03Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "All CI checks passed and the release PR is ready to merge."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "delivery": {
+          "frameKind": "timeline_delta",
+          "replaceFromSeq": 2,
+          "hasOlder": true,
+          "nextCursorBeforeSeq": 2
+        },
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m2",
+            "startSeq": 2,
+            "endSeq": 2,
+            "messageId": "m2",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m3",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "messageIds": [
+              "m3"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m4",
+            "startSeq": 4,
+            "endSeq": 7,
+            "totalSectionCount": 2,
+            "visibleUpdateCount": 2,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "CI Poll",
+                "count": 2
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m6"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m6",
+            "startSeq": 7,
+            "endSeq": 7,
+            "inputMessageId": "m6",
+            "messageIds": [
+              "m7"
+            ],
+            "surfacedFrom": "update-m6",
+            "surfacedReason": "closing"
+          }
+        ],
+        "olderPageItems": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -108,6 +108,17 @@ const mutations = {
   'snapshot delivery without resumed false': (doc) => {
     byId(doc, 'oversized-timeline-delta-resets-tail-window').expect.delivery.resumed = true;
   },
+  'olderPageItems overlapping reconciled cursor boundary': (doc) => {
+    const c = byId(doc, 'partial-initial-page-fitting-delta-reconciles-cursor');
+    c.expect.olderPageItems.push({
+      kind: 'request',
+      id: 'request-dup',
+      startSeq: 2,
+      endSeq: 2,
+      messageId: 'm2',
+      fromAgent: false,
+    });
+  },
 };
 
 for (const [name, mutate] of Object.entries(mutations)) {

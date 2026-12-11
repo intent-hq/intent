@@ -21,9 +21,10 @@ object (`session` context plus ordered `messages` with dense `seq`), and `expect
 |-------|---------|
 | `input.session` | Session context owned canonically by `intentd`: `agentId`, `parentAgentId`, `provider`, `promotedMessageIds`, and optional `streaming`. |
 | `input.messages` | Chronological `agent_message` rows (`id`, `seq`, `role`, `contentBlocks`, `timestamp`, optional `metadata`). |
-| `input.budget` | Optional byte-budget simulation for bounded-frame cases: `maxBytes`, `mode` (`"page"` or `"timeline_delta"`), optional `replaceFromSeq` (for `"timeline_delta"`), and `simulatedMessageBytes` (`{ [messageId]: byteLength }`). |
+| `input.budget` | Optional byte-budget and partial-window simulation: `maxBytes`, `mode` (`"page"` or `"timeline_delta"`), optional `replaceFromSeq`, optional `initialPageLimit` and `initialEndSeq` (for partial initial page -> delta -> older-page cursor reconciliation), and `simulatedMessageBytes` (`{ [messageId]: byteLength }`). |
 | `expect.items` | Expected visual timeline items (`kind`: `"request" \| "reply" \| "updates" \| "notice"`, `id`, `startSeq`, `endSeq`, plus kind-specific assertions including optional `omittedActivity`, `omittedMessages`, and `surfacedTruncated`). |
-| `expect.delivery` | Optional delivery assertion for `input.budget.mode === "timeline_delta"`: `{ frameKind: "timeline_delta" \| "snapshot", resumed?: false, replaceFromSeq?: number, hasOlder?: boolean }` verifying atomic tail replacement vs bounded reset/repage recovery. |
+| `expect.delivery` | Optional delivery assertion for `input.budget.mode === "timeline_delta"`: `{ frameKind: "timeline_delta" \| "snapshot", resumed?: false, replaceFromSeq?: number, hasOlder: boolean, nextCursorBeforeSeq?: number }` verifying atomic tail replacement, cursor reconciliation, or bounded reset/repage recovery. |
+| `expect.olderPageItems` | Optional expected items returned when fetching the next older page using the reconciled cursor (`nextCursorBeforeSeq`), verifying zero duplication or regression against `expect.items`. |
 
 Required coverage in `v1`:
 
@@ -42,6 +43,7 @@ Required coverage in `v1`:
 13. `direct-reply-after-updates-suppresses-closing-lift` — a later direct top-level `reply` in the same request scope closes the scope and suppresses lifting an earlier update reply.
 14. `oversized-authored-reply-omits-prefix` — multiple individually under-budget authored assistant rows whose combined reply exceeds `SLIM_PAGE_BUDGET_BYTES` fold their earliest rows into `omittedMessages` (retrievable via `agent.getCondensedGroup` `detail: "messages"`) while retaining the closing message inline.
 15. `oversized-timeline-delta-resets-tail-window` — an oversized multi-item tail replacement suffix compacts older surfaced replies via `omittedMessages`, evicts older whole atomic units from the newest anchor, and falls back to a bounded `kind: "snapshot"` (`resumed: false`, `hasOlder: true`) with a fresh cursor instead of an oversized or gapped `timeline_delta`.
+16. `partial-initial-page-fitting-delta-reconciles-cursor` — a count-limited initial page (`limit: 1`) starting inside the current request scope receives a fitting `timeline_delta` whose `replaceFromSeq` precedes the oldest resident item, adopts the delta's reconciled `hasOlder` / `nextToken` (`beforeSeq: replaceFromSeq`), and fetches the subsequent older page strictly before `replaceFromSeq` with zero duplicated or regressed items.
 
 ## Distribution
 
