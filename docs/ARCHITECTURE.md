@@ -2489,9 +2489,11 @@ Guest connection caps (`sharing.maxConnectionsPerGuest` /
 seats live in the tenant's `guest_connection` rows (database-clock expiry,
 renewed per open connection), and a process that cannot keep a seat closes
 that connection before another process may take it
-([intentd#4304](https://github.com/intent-hq/intentd/pull/4304)). The
-orchestrator still applies the default caps (4 per guest, 40 in total), not
-the tenant's `sharing.*` settings.
+([intentd#4304](https://github.com/intent-hq/intentd/pull/4304)). Each
+process admits under the tenant's current `sharing.*` caps: at once on the
+process that wrote them, within one settings poll (2 s) elsewhere; a lowered
+cap refuses new connections and keeps open ones
+([intentd#4329](https://github.com/intent-hq/intentd/pull/4329)).
 
 **When the lease frees up.** A replica claims the tenant once its lease
 watcher reads no live lease while the tenant is still open: its owner crashed,
