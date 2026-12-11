@@ -1045,7 +1045,8 @@ means a regular daemon gives "This computer" isolated checkouts through a
    row of `remoteMachines.list`, so its agents name their machine as any
    remote agent does, but it is part of "This computer" and never a row of
    the [ordered list](#ordered-machine-list): `remoteMachines.order`,
-   `setOrder` and the walk do not name it. (Older daemons listed it as an
+   `setOrder`, the walk, `remoteMachines.models` and the machine text in an
+   agent's prompt do not name it. (Older daemons listed it as an
    ordinary row; removing it only means the next isolated create pairs it
    again.) Each agent on it gets its own checkout, as on any machine.
 3. **Use.** Where an isolated create would run on "This computer" (a local
@@ -1257,7 +1258,8 @@ machine by its report (admitted as `{ target: "remote", nodeId, os?, arch? }`).
 A cloud entry is passed over when `os` or `arch` is given, because a sandbox
 reports its platform only after it starts. `target: "remote"` keeps exposed
 machines only, in the list order ("This computer" and cloud entries are
-skipped, as before). When no row passes, the refusal is the first one met, and
+skipped, as before); the backend's [local runner](#local-runners), which the
+list does not name, stays a candidate after them. When no row passes, the refusal is the first one met, and
 the parent's place counts as the first row tried. These rules apply on a
 regular backend too.
 
