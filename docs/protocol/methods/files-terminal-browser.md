@@ -1400,8 +1400,17 @@ workspace (not archived, retired or deleted) are re-read on every call; a miss i
   restricted.
 - `browser.closeTab` — only tabs hosted by the guest's own client. Clients hide another
   client's tab locally instead.
-- `browser.exec` stays refused. A guest client is never a reverse `browser.exec` target:
-  agents do not drive a browser through a guest.
+- `browser.exec` stays refused to guests.
+
+**Guest-hosted tabs are never routed.** A guest's hello is not bound as a browser client,
+so the daemon never sends a reverse `browser.exec` (agent automation, routed `navigate`
+or routed `closeTab`) to a guest connection. A guest navigates and closes its **own**
+tabs in its own webview and reports the result with `browser.upsertTab` /
+`browser.removeTab`, as any host does for local actions. `browser.navigateTab` and
+`browser.closeTab` without `force` on a guest-hosted tab, from any caller, answer the
+offline-host `-32603` above. `browser.closeTab { force: true }` still tombstones it, and
+the guest drops it on its next `browser.syncTabs`. A guest-hosted row is never claimed,
+so agents never drive it.
 
 `browser:tab-opened` / `tab-updated` / `tab-closed` reach a guest only for workspaces it
 is a current member of. Without exact `guestBrowserTabs: 1`, a guest client hides its
