@@ -21,7 +21,9 @@ object (`session` context plus ordered `messages` with dense `seq`), and `expect
 |-------|---------|
 | `input.session` | Session context owned canonically by `intentd`: `agentId`, `parentAgentId`, `provider`, `promotedMessageIds`, and optional `streaming`. |
 | `input.messages` | Chronological `agent_message` rows (`id`, `seq`, `role`, `contentBlocks`, `timestamp`, optional `metadata`). |
-| `expect.items` | Expected visual timeline items (`kind`: `"request" \| "reply" \| "updates" \| "notice"`, `id`, `startSeq`, `endSeq`, plus kind-specific assertions). |
+| `input.budget` | Optional byte-budget simulation for bounded-frame cases: `maxBytes`, `mode` (`"page"` or `"timeline_delta"`), optional `replaceFromSeq` (for `"timeline_delta"`), and `simulatedMessageBytes` (`{ [messageId]: byteLength }`). |
+| `expect.items` | Expected visual timeline items (`kind`: `"request" \| "reply" \| "updates" \| "notice"`, `id`, `startSeq`, `endSeq`, plus kind-specific assertions including optional `omittedActivity`, `omittedMessages`, and `surfacedTruncated`). |
+| `expect.delivery` | Optional delivery assertion for `input.budget.mode === "timeline_delta"`: `{ frameKind: "timeline_delta" \| "snapshot", resumed?: false, replaceFromSeq?: number, hasOlder?: boolean }` verifying atomic tail replacement vs bounded reset/repage recovery. |
 
 Required coverage in `v1`:
 
@@ -38,6 +40,8 @@ Required coverage in `v1`:
 11. `reasoning-as-text-claude-code-vs-other` — the identical `thinking`-only reply stays folded inside `updates` when `provider` is not `claude-code`.
 12. `explicit-human-metadata-overrides-automatic-block` — explicit human metadata (`fromPrincipalId` or `question_answers`) takes precedence over stale automatic block metadata.
 13. `direct-reply-after-updates-suppresses-closing-lift` — a later direct top-level `reply` in the same request scope closes the scope and suppresses lifting an earlier update reply.
+14. `oversized-authored-reply-omits-prefix` — multiple individually under-budget authored assistant rows whose combined reply exceeds `SLIM_PAGE_BUDGET_BYTES` fold their earliest rows into `omittedMessages` (retrievable via `agent.getCondensedGroup` `detail: "messages"`) while retaining the closing message inline.
+15. `oversized-timeline-delta-resets-tail-window` — an oversized multi-item tail replacement suffix compacts older surfaced replies via `omittedMessages`, evicts older whole atomic units from the newest anchor, and falls back to a bounded `kind: "snapshot"` (`resumed: false`, `hasOlder: true`) with a fresh cursor instead of an oversized or gapped `timeline_delta`.
 
 ## Distribution
 

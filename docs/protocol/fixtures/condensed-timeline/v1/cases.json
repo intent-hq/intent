@@ -1723,6 +1723,350 @@
           }
         ]
       }
+    },
+    {
+      "id": "oversized-authored-reply-omits-prefix",
+      "origin": "docs/protocol/methods/agents.md > aggregate reply budget bound when individually under-budget authored rows exceed SLIM_PAGE_BUDGET_BYTES",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "page",
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 300000,
+            "m2": 20000,
+            "m3": 300000,
+            "m4": 260000
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:50:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Produce the complete audit report."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Section 1: detailed findings (simulated 300 KB authored message)."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:08Z",
+            "contentBlocks": [
+              {
+                "type": "tool_use",
+                "id": "tu-audit-1",
+                "name": "run_command",
+                "input": {
+                  "cmd": "grep -rn TODO src/"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:12Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Section 2: cross-service matrix (simulated 300 KB authored message)."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:18Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Final recommendation: ship the migration after running the backfill check."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 4,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m4"
+            ],
+            "omittedMessages": {
+              "startSeq": 1,
+              "endSeq": 3,
+              "messageCount": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "oversized-timeline-delta-resets-tail-window",
+      "origin": "docs/protocol/07-agent-streaming.md > timeline_delta bounded snapshot reset when settled tail scope exceeds SLIM_PAGE_BUDGET_BYTES",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "timeline_delta",
+          "replaceFromSeq": 0,
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 260000,
+            "m2": 512,
+            "m3": 260000,
+            "m4": 512,
+            "m5": 260000,
+            "m6": 512,
+            "m7": 260000
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T11:00:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run the multi-stage visual verification suite."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:00:03Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Launching all three verification captures (simulated 260 KB direct reply)."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T11:01:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-1",
+              "hookName": "Stage 1",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 1 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:01:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T11:02:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-2",
+              "hookName": "Stage 2",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 2 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:02:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          },
+          {
+            "id": "m6",
+            "seq": 6,
+            "role": "user",
+            "timestamp": "2026-12-10T11:03:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-3",
+              "hookName": "Stage 3",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 3 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m7",
+            "seq": 7,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:03:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "delivery": {
+          "frameKind": "snapshot",
+          "resumed": false,
+          "hasOlder": true
+        },
+        "items": [
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 7,
+            "totalSectionCount": 3,
+            "visibleUpdateCount": 3,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Stage 3",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Stage 2",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Stage 1",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m2",
+              "update-m4",
+              "update-m6"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m2",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "messageIds": [],
+            "surfacedFrom": "update-m2",
+            "surfacedReason": "standout",
+            "omittedMessages": {
+              "startSeq": 3,
+              "endSeq": 3,
+              "messageCount": 1
+            }
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m4",
+            "startSeq": 5,
+            "endSeq": 5,
+            "inputMessageId": "m4",
+            "messageIds": [],
+            "surfacedFrom": "update-m4",
+            "surfacedReason": "standout",
+            "omittedMessages": {
+              "startSeq": 5,
+              "endSeq": 5,
+              "messageCount": 1
+            }
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m6",
+            "startSeq": 7,
+            "endSeq": 7,
+            "inputMessageId": "m6",
+            "messageIds": [
+              "m7"
+            ],
+            "surfacedFrom": "update-m6",
+            "surfacedReason": "standout"
+          }
+        ]
+      }
     }
   ]
 }

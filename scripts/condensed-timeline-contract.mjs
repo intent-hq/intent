@@ -43,6 +43,8 @@ export const REQUIRED_CASES = [
   'reasoning-as-text-claude-code-vs-other',
   'explicit-human-metadata-overrides-automatic-block',
   'direct-reply-after-updates-suppresses-closing-lift',
+  'oversized-authored-reply-omits-prefix',
+  'oversized-timeline-delta-resets-tail-window',
 ];
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -87,6 +89,19 @@ function uniqueStrings(list, label) {
   }
 }
 
+function validateOmittedRange(range, item, label) {
+  keys(range, ['startSeq', 'endSeq', 'messageCount'], [], label);
+  nonNegInt(range.startSeq, `${label}.startSeq`);
+  nonNegInt(range.endSeq, `${label}.endSeq`);
+  requireValue(Number.isInteger(range.messageCount) && range.messageCount >= 1,
+    `${label}.messageCount must be >= 1`);
+  requireValue(range.startSeq <= range.endSeq, `${label}: startSeq must be <= endSeq`);
+  requireValue(range.startSeq >= item.startSeq && range.endSeq <= item.endSeq,
+    `${label}: [${range.startSeq}, ${range.endSeq}] must lie within reply [${item.startSeq}, ${item.endSeq}]`);
+  requireValue(range.messageCount <= range.endSeq - range.startSeq + 1,
+    `${label}.messageCount (${range.messageCount}) exceeds seq span`);
+}
+
 function validateItem(item, index, seqById, maxSeq, caseLabel) {
   const label = `${caseLabel}.expect.items[${index}]`;
   object(item, label);
@@ -108,22 +123,53 @@ function validateItem(item, index, seqById, maxSeq, caseLabel) {
   }
 
   if (item.kind === 'reply') {
-    keys(item, ['kind', 'id', 'startSeq', 'endSeq', 'inputMessageId', 'messageIds'], ['surfacedFrom', 'surfacedReason'], label);
+    keys(
+      item,
+      ['kind', 'id', 'startSeq', 'endSeq', 'inputMessageId', 'messageIds'],
+      ['surfacedFrom', 'surfacedReason', 'omittedActivity', 'omittedMessages'],
+      label,
+    );
     requireValue(item.inputMessageId === null || seqById.has(item.inputMessageId),
       `${label}.inputMessageId must be null or a message id`);
-    requireValue(Array.isArray(item.messageIds) && item.messageIds.length > 0,
-      `${label}.messageIds must be a non-empty array`);
+    if (item.surfacedFrom !== undefined || item.surfacedReason !== undefined) {
+      nonEmptyString(item.surfacedFrom, `${label}.surfacedFrom`);
+      requireValue(SURFACED_REASONS.has(item.surfacedReason), `${label}.surfacedReason must be closing or standout`);
+    }
+    const isSurfaced = item.surfacedFrom !== undefined;
+    requireValue(Array.isArray(item.messageIds), `${label}.messageIds must be an array`);
+    if (item.messageIds.length === 0) {
+      requireValue(isSurfaced && item.omittedMessages !== undefined,
+        `${label}.messageIds may be empty only on a surfaced reply with omittedMessages`);
+    }
     uniqueStrings(item.messageIds, `${label}.messageIds`);
     const seqs = item.messageIds.map((id) => {
       requireValue(seqById.has(id), `${label}.messageIds contains unknown id ${id}`);
       return seqById.get(id);
     });
-    equal(item.startSeq, Math.min(...seqs), `${label}.startSeq`);
-    equal(item.endSeq, Math.max(...seqs), `${label}.endSeq`);
-    if (item.surfacedFrom !== undefined || item.surfacedReason !== undefined) {
-      nonEmptyString(item.surfacedFrom, `${label}.surfacedFrom`);
-      requireValue(SURFACED_REASONS.has(item.surfacedReason), `${label}.surfacedReason must be closing or standout`);
+    if (item.omittedActivity !== undefined) {
+      validateOmittedRange(item.omittedActivity, item, `${label}.omittedActivity`);
     }
+    if (item.omittedMessages !== undefined) {
+      validateOmittedRange(item.omittedMessages, item, `${label}.omittedMessages`);
+      equal(item.omittedMessages.startSeq, item.startSeq,
+        `${label}.omittedMessages.startSeq must match reply startSeq`);
+      if (seqs.length > 0) {
+        requireValue(item.omittedMessages.endSeq < Math.min(...seqs),
+          `${label}.omittedMessages must strictly precede retained messageIds`);
+      } else {
+        equal(item.omittedMessages.endSeq, item.endSeq,
+          `${label}.omittedMessages.endSeq must cover reply endSeq when messageIds is empty`);
+      }
+      if (item.omittedActivity !== undefined) {
+        requireValue(item.omittedMessages.endSeq < item.omittedActivity.startSeq,
+          `${label}.omittedMessages and omittedActivity must be disjoint`);
+      }
+    }
+    const allSeqs = [...seqs];
+    if (item.omittedActivity !== undefined) allSeqs.push(item.omittedActivity.startSeq, item.omittedActivity.endSeq);
+    if (item.omittedMessages !== undefined) allSeqs.push(item.omittedMessages.startSeq, item.omittedMessages.endSeq);
+    equal(item.startSeq, Math.min(...allSeqs), `${label}.startSeq`);
+    equal(item.endSeq, Math.max(...allSeqs), `${label}.endSeq`);
     return;
   }
 
@@ -131,9 +177,12 @@ function validateItem(item, index, seqById, maxSeq, caseLabel) {
     keys(
       item,
       ['kind', 'id', 'startSeq', 'endSeq', 'totalSectionCount', 'visibleUpdateCount', 'failureCount', 'recentSenders', 'surfacedSectionIds'],
-      ['pendingInputMessageId'],
+      ['pendingInputMessageId', 'surfacedTruncated'],
       label,
     );
+    if (item.surfacedTruncated !== undefined) {
+      requireValue(typeof item.surfacedTruncated === 'boolean', `${label}.surfacedTruncated must be boolean`);
+    }
     nonNegInt(item.totalSectionCount, `${label}.totalSectionCount`);
     nonNegInt(item.visibleUpdateCount, `${label}.visibleUpdateCount`);
     nonNegInt(item.failureCount, `${label}.failureCount`);
@@ -226,7 +275,7 @@ export function validateCases(doc) {
     seenCases.add(testCase.id);
     nonEmptyString(testCase.origin, `${label}.origin`);
 
-    keys(testCase.input, ['session', 'messages'], [], `${label}.input`);
+    keys(testCase.input, ['session', 'messages'], ['budget'], `${label}.input`);
     keys(testCase.input.session, ['agentId', 'parentAgentId', 'provider', 'promotedMessageIds'], ['streaming'], `${label}.input.session`);
     nonEmptyString(testCase.input.session.agentId, `${label}.input.session.agentId`);
     requireValue(
@@ -260,8 +309,43 @@ export function validateCases(doc) {
     for (const pid of testCase.input.session.promotedMessageIds) {
       requireValue(seqById.has(pid), `${label}.input.session.promotedMessageIds contains unknown id ${pid}`);
     }
+    if (testCase.input.budget !== undefined) {
+      const bLabel = `${label}.input.budget`;
+      keys(testCase.input.budget, ['maxBytes', 'mode', 'simulatedMessageBytes'], ['replaceFromSeq'], bLabel);
+      requireValue(Number.isInteger(testCase.input.budget.maxBytes) && testCase.input.budget.maxBytes > 0,
+        `${bLabel}.maxBytes must be a positive integer`);
+      requireValue(testCase.input.budget.mode === 'page' || testCase.input.budget.mode === 'timeline_delta',
+        `${bLabel}.mode must be page or timeline_delta`);
+      if (testCase.input.budget.mode === 'timeline_delta') {
+        nonNegInt(testCase.input.budget.replaceFromSeq, `${bLabel}.replaceFromSeq`);
+        requireValue(testCase.input.budget.replaceFromSeq < messages.length,
+          `${bLabel}.replaceFromSeq must lie within input.messages`);
+      } else {
+        requireValue(testCase.input.budget.replaceFromSeq === undefined,
+          `${bLabel}.replaceFromSeq is only valid in timeline_delta mode`);
+      }
+      object(testCase.input.budget.simulatedMessageBytes, `${bLabel}.simulatedMessageBytes`);
+      for (const [mid, bytes] of Object.entries(testCase.input.budget.simulatedMessageBytes)) {
+        requireValue(seqById.has(mid), `${bLabel}.simulatedMessageBytes references unknown message id ${mid}`);
+        requireValue(Number.isInteger(bytes) && bytes > 0, `${bLabel}.simulatedMessageBytes.${mid} must be a positive integer`);
+      }
+    }
 
-    keys(testCase.expect, ['items'], [], `${label}.expect`);
+    keys(testCase.expect, ['items'], ['delivery'], `${label}.expect`);
+    if (testCase.expect.delivery !== undefined) {
+      requireValue(testCase.input.budget?.mode === 'timeline_delta',
+        `${label}.expect.delivery requires input.budget.mode === 'timeline_delta'`);
+      const dLabel = `${label}.expect.delivery`;
+      keys(testCase.expect.delivery, ['frameKind'], ['resumed', 'replaceFromSeq', 'hasOlder'], dLabel);
+      requireValue(testCase.expect.delivery.frameKind === 'timeline_delta' || testCase.expect.delivery.frameKind === 'snapshot',
+        `${dLabel}.frameKind must be timeline_delta or snapshot`);
+      if (testCase.expect.delivery.frameKind === 'snapshot') {
+        equal(testCase.expect.delivery.resumed, false, `${dLabel}.resumed must be false on reset snapshot`);
+        requireValue(typeof testCase.expect.delivery.hasOlder === 'boolean', `${dLabel}.hasOlder must be boolean`);
+      } else {
+        nonNegInt(testCase.expect.delivery.replaceFromSeq, `${dLabel}.replaceFromSeq`);
+      }
+    }
     requireValue(Array.isArray(testCase.expect.items) && testCase.expect.items.length > 0,
       `${label}.expect.items must be non-empty`);
     const itemIds = new Set();

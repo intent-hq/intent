@@ -3659,16 +3659,33 @@ payload class, enforced to `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes).
   and inclusive `startSeq` / `endSeq`):
   - `request`: `{ kind: "request", id, startSeq, endSeq, message, fromAgent? }` — slim
     `AgentMessage` with served `author`; `fromAgent: true` when sent by `parent_agent_id`.
-  - `reply`: `{ kind: "reply", id, startSeq, endSeq, inputMessageId?, inputSeq?, messages, isStreaming?, surfacedFrom?, surfacedReason?, surfacedTrigger?, workSummary?, omittedActivity? }`.
+  - `reply`: `{ kind: "reply", id, startSeq, endSeq, inputMessageId?, inputSeq?, messages, isStreaming?, surfacedFrom?, surfacedReason?, surfacedTrigger?, workSummary?, omittedActivity?, omittedMessages? }`.
     `surfacedFrom` (`"update-<wakeId>"`), `surfacedReason` (`"closing" | "standout"`), and
     `surfacedTrigger` (`CondensedUpdateHeader`) are present when lifted from an `updates`
     stub. `workSummary` carries `{ durationMs?, toolCount, thinkingCount, messageCount }`
-    covering the whole reply (including any rows folded into `omittedActivity`).
-    If a single direct reply exceeds `SLIM_PAGE_BUDGET_BYTES`, the daemon retains the
-    answer and persistent-output/notice messages in `messages` and folds earlier tool-only
-    rows into `omittedActivity: { startSeq, endSeq, messageCount }` (hydratable via
-    `agent.getCondensedGroup` `detail: "messages"` when expanding `Worked for`).
-  - `updates`: `{ kind: "updates", id, startSeq, endSeq, totalSectionCount, visibleUpdateCount, failureCount, recentSenders, otherSenderCount, firstTimestamp, lastTimestamp, pendingInputMessageId?, surfacedSectionIds?, singleSection?, liveSection?, chunked? }`.
+    covering the whole reply (including any rows folded into `omittedActivity` or
+    `omittedMessages`).
+    **Aggregate reply byte bound (direct and surfaced replies):** Every reply item obeys
+    `SLIM_PAGE_BUDGET_BYTES` (480,000 bytes) in two stages so individually under-budget
+    messages cannot push a combined reply over budget:
+    1. *Tool-only folding (`omittedActivity`):* If the reply exceeds its remaining budget,
+       the daemon retains authored text, persistent-output/notice messages, and the final
+       message in `messages`, and folds earlier/intermediate tool-only (and non-authored
+       thinking-only) rows into `omittedActivity: { startSeq, endSeq, messageCount }`.
+    2. *Retained-message prefix omission (`omittedMessages`):* If retained authored or
+       persistent-output rows still exceed the reply's budget (for example, multiple
+       individually under-budget assistant text rows totaling > 480,000 bytes), the daemon
+       omits the earliest retained rows into `omittedMessages: { startSeq, endSeq, messageCount }`
+       covering `[reply.startSeq, firstRetainedSeq - 1]` — subsuming any earlier
+       `omittedActivity` rows in that prefix so `omittedMessages` and `omittedActivity` are
+       strictly disjoint (`omittedMessages.endSeq < omittedActivity.startSeq` when both
+       appear). A direct reply always retains at least its final message in `messages`,
+       capped via the existing `agent.getConversation` single-message slim truncation
+       (`textTruncated: true` / `bodyOmitted: true`, retrievable via `agent.getMessageBlock`).
+    Every row omitted in `omittedActivity` or `omittedMessages` (for both direct replies and
+    surfaced replies) is retrievable via `agent.getCondensedGroup` (`detail: "messages"`,
+    strictly bounded to `[startSeq, endSeq]` and paginated within `SLIM_PAGE_BUDGET_BYTES`).
+  - `updates`: `{ kind: "updates", id, startSeq, endSeq, totalSectionCount, visibleUpdateCount, failureCount, recentSenders, otherSenderCount, firstTimestamp, lastTimestamp, pendingInputMessageId?, surfacedSectionIds?, surfacedTruncated?, singleSection?, liveSection?, chunked? }`.
     `visibleUpdateCount` excludes pure bookkeeping wakes (`agent:idle` / `agent:completed`
     with no follow-up assistant/tool messages, no surfaced reply, and no failure).
     `recentSenders` is newest-first deduplicated `{ kind, label, agentId?, count }`
@@ -3679,8 +3696,20 @@ payload class, enforced to `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes).
     update section is actively streaming) carries `{ id, inputMessageId, startSeq, endSeq, sender, message }`
     where `message` is the slim serve-time in-flight assistant row (`inProgress: true`).
     `surfacedSectionIds` names sections whose replies render as sibling `reply` items
-    immediately below the stub. `chunked: true` appears only when a single request scope
-    exceeds the daemon's per-scope safety cap (20,000 rows).
+    immediately below the stub.
+    **Oversized `updates` + surfaced-replies unit:** If an indivisible `updates` stub plus
+    its surfaced sibling replies still exceeds `SLIM_PAGE_BUDGET_BYTES` after per-reply
+    Stages 1–2, the daemon defers inline `messages` on the oldest surfaced replies first
+    (`messages: []`, `omittedMessages: { startSeq, endSeq, messageCount }`, keeping
+    `surfacedTrigger` and `workSummary` so clients can hydrate them via
+    `agent.getCondensedGroup` `detail: "messages"`), while preserving the newest surfaced
+    reply's closing message inline (bounded to fit). If even compacted surfaced shells plus
+    stub metadata exceed `SLIM_PAGE_BUDGET_BYTES`, oldest surfaced shells fold back into the
+    `updates` stub, `surfacedSectionIds` is trimmed to the retained shells, and
+    `surfacedTruncated: true` is set (every surfaced section remains discoverable with
+    `replySurfaced: true` via `agent.getCondensedGroup` `detail: "headers"`).
+    `chunked: true` appears only when a single request scope exceeds the daemon's per-scope
+    safety cap (20,000 rows).
   - `notice`: `{ kind: "notice", id, startSeq, endSeq, noticeKind, message, failureRun? }`.
     `noticeKind` is one of `"turn-failure" | "blocker-report" | "discussion-request" | "interruption" | "model-changed" | "goal-command" | "context-compaction" | "other"`.
     For `noticeKind: "turn-failure"`, `message` is the earliest (anchor) failure row
@@ -3698,7 +3727,8 @@ payload class, enforced to `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes).
 #### `agent.getCondensedGroup`
 
 Workspace-scoped read (`bounded` payload class, `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes)
-for lazy two-level expansion of a collapsed `updates` stub or `omittedActivity` range.
+for lazy two-level expansion of a collapsed `updates` stub, `omittedActivity` range, or
+`omittedMessages` range (on both direct replies and surfaced replies).
 
 - **Params:** `agentId` (required), `startSeq` (required non-negative integer), `endSeq`
   (required integer `>= startSeq`), `detail?` (`"headers"` default, or `"messages"`),

@@ -99,6 +99,15 @@ const mutations = {
   'duplicate reply messageIds': (doc) => {
     byId(doc, 'unanswered-human-tool-only-stays-grouped').expect.items[2].messageIds.push('m3');
   },
+  'empty messageIds on direct reply with omittedMessages': (doc) => {
+    byId(doc, 'oversized-authored-reply-omits-prefix').expect.items[1].messageIds = [];
+  },
+  'overlapping omittedMessages and retained messageIds': (doc) => {
+    byId(doc, 'oversized-authored-reply-omits-prefix').expect.items[1].omittedMessages.endSeq = 4;
+  },
+  'snapshot delivery without resumed false': (doc) => {
+    byId(doc, 'oversized-timeline-delta-resets-tail-window').expect.delivery.resumed = true;
+  },
 };
 
 for (const [name, mutate] of Object.entries(mutations)) {

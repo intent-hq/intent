@@ -226,25 +226,42 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
   - **In-flight streaming** continues emitting unchanged `kind: "delta"` `ChatBlockEntity`
     frames (`textDelta` in incremental mode, tool-call updates, 256 KiB conflation buffer)
     for the active live turn, with zero mid-turn timeline database writes.
-  - **Settlement reconciliation (`kind: "timeline_delta"`)**: when a message persists
-    (`agent:message`), a turn completes (`agent:stream:end`), or promoted pending
-    questions/proposals change within the tail request scope, the daemon re-projects only
-    the tail request scope and pushes `kind: "timeline_delta"` with
-    `timelineDelta: { replaceFromSeq, items, totalMessages, turnInFlight }`. Clients replace
-    resident items with `startSeq >= replaceFromSeq` atomically; older scrolled-up items
-    (`endSeq < replaceFromSeq`) remain untouched. Non-tail transcript mutations
-    (`agent.editAndRegenerate`, `agent.replaceMessages`, `truncatedCount`/`replacedCount`)
-    or a tail scope that still exceeds `SLIM_PAGE_BUDGET_BYTES` after `omittedActivity`
-    folding emit a full replacement `kind: "snapshot"` (`resumed: false`) instead of a
-    `timeline_delta`.
+  - **Settlement reconciliation (`kind: "timeline_delta"`) & oversized-tail reset:** when a
+    message persists (`agent:message`), a turn completes (`agent:stream:end`), or promoted
+    pending questions/proposals change within the tail request scope, the daemon re-projects
+    only the tail request scope (`[replaceFromSeq, MAX(seq)]`) and applies the same
+    per-unit byte bounds as `agent.getCondensedTimeline` (`omittedActivity`,
+    `omittedMessages`, and surfaced-reply deferral, §5.5):
+    - **Fits in one frame (`<= SLIM_PAGE_BUDGET_BYTES`):** the daemon pushes
+      `kind: "timeline_delta"` with
+      `timelineDelta: { replaceFromSeq, items, totalMessages, turnInFlight }`. Clients
+      anchored at the live tail (`prevToken == null`) delete resident items with
+      `startSeq >= replaceFromSeq` and append `items` atomically; older scrolled-up items
+      (`endSeq < replaceFromSeq`) and the client's `hasOlder` / `nextToken` cursor remain
+      untouched. Clients viewing a seeked historical window (`prevToken != null`) do not
+      splice live-tail `timeline_delta` frames into that historical slice.
+    - **Exceeds one frame (`> SLIM_PAGE_BUDGET_BYTES`), hits the 20,000-row safety cap, or
+      follows a non-tail mutation (`agent.editAndRegenerate`, `agent.replaceMessages`,
+      `truncatedCount`/`replacedCount`):** the daemon MUST NOT emit an oversized or
+      partially-evicted `timeline_delta` (which would leave an unrecoverable gap). Instead
+      it emits a bounded replacement `kind: "snapshot"` carrying `timeline: "condensed"`,
+      `resumed: false`, `items` anchored on `Newest` within `SLIM_PAGE_BUDGET_BYTES`
+      (always retaining at least the newest atomic unit), fresh `hasOlder` and `nextToken`
+      anchored immediately before `items[0].startSeq`, `totalMessages`, and live activity
+      flags. Clients handle it with the same reset reducer as transcript invalidation and
+      lag recovery: discard all resident items and prior cursors (`nextToken` /
+      `prevToken`), hydrate from `snapshot.items`, and adopt `snapshot.hasOlder` /
+      `snapshot.nextToken` so scrolling up pages smoothly back through every evicted tail
+      item and earlier history.
   - **Resume & mode switching**: `sinceSeq` (non-negative integer, condensed mode only)
     resumes with a seq-0 `kind: "snapshot"` carrying `timeline: "condensed"`,
     `resumed: true`, `replaceFromSeq`, and only the updated tail-scope `items` (omitting
     `nextToken` / `hasOlder` so the client keeps its resident older pages) when `sinceSeq`
-    lies inside the current tail scope with no truncation/replacement; otherwise the daemon
-    emits a full condensed seq-0 `kind: "snapshot"` with `resumed: false`. Switching
-    between condensed and raw views re-calls `chat.subscribe` with the same `replaceGroup`
-    and the new `timeline`.
+    lies inside the current tail scope with no truncation/replacement **and** the resumed
+    suffix fits within `SLIM_PAGE_BUDGET_BYTES`; otherwise the daemon emits a full bounded
+    condensed seq-0 `kind: "snapshot"` with `resumed: false`, `hasOlder`, and `nextToken`.
+    Switching between condensed and raw views re-calls `chat.subscribe` with the same
+    `replaceGroup` and the new `timeline`.
   - **Compatibility:** older daemons ignore `timeline` and omit `condensedTimeline: 1`;
     clients must only send `timeline: "condensed"` when `server.capabilities.condensedTimeline === 1`.
 - **Slim projection (the wire default since v8.0; introduced opt-in within v7.1 —
@@ -986,9 +1003,16 @@ mode is unchanged (fragments are already small).
     "turnInFlight":false } } }
 ```
 
-Bounded by `SLIM_PAGE_BUDGET_BYTES`; if a tail scope's settled items would exceed the
-budget, `omittedActivity` folding and single-message bounds apply identically to
-`agent.getCondensedTimeline` (§5.5).
+Bounded by `SLIM_PAGE_BUDGET_BYTES` (480,000 bytes). Each item in `items` first applies
+the `agent.getCondensedTimeline` per-unit bounds (`omittedActivity`, `omittedMessages`, and
+surfaced-reply deferral, §5.5). If the entire settled suffix `[replaceFromSeq, MAX(seq)]`
+still exceeds `SLIM_PAGE_BUDGET_BYTES` (for example, a scope with many surfaced replies or
+multiple large direct replies), the daemon does **not** send a truncated `timeline_delta`
+and instead emits a bounded replacement `kind: "snapshot"` frame (`timeline: "condensed"`,
+`resumed: false`) anchored on `Newest` with freshly minted `hasOlder` and `nextToken`
+immediately before `items[0].startSeq`. Clients receiving `resumed: false` discard all
+resident items and prior pagination cursors (`nextToken` / `prevToken`) and rehydrate from
+the snapshot, preserving lossless upward pagination across every evicted item.
 
 ### 7.2 Interrupted partial-turn persistence
 
