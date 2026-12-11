@@ -114,8 +114,8 @@ EOF
 
 validate_config() {
   command -v "$alloy_bin" >/dev/null 2>&1 || die "$alloy_bin not found in PATH"
-  "$alloy_bin" validate "$config_file" || die "$config_file failed alloy validate"
-  log "validated $config_file"
+  "$alloy_bin" validate "$here/config.alloy" || die "$here/config.alloy failed alloy validate"
+  log "validated $here/config.alloy"
 }
 
 configure_service() {
@@ -191,8 +191,8 @@ main() {
   check_root
   check_os
   install_alloy_package
-  install_files
   validate_config
+  install_files
   configure_service
   purge_datadog
 }

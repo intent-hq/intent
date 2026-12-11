@@ -285,6 +285,7 @@ echo "curl $*" >> "{self.log}"
 printf 'stub-gpg-key\\n'
 ''')
         write_exe(self.bin / 'gpg', f'''#!/usr/bin/env bash
+cat >/dev/null
 echo "gpg $*" >> "{self.log}"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-o" ]; then
@@ -349,11 +350,22 @@ done
         self.assertIn('systemctl restart alloy.service', calls)
         self.assertIn('systemctl is-active --quiet alloy.service', calls)
 
-    def test_failed_alloy_validate_aborts_before_systemd(self):
+    def test_failed_alloy_validate_aborts_before_overwriting_working_files_or_systemd(self):
+        existing = {
+            self.prefix / 'etc/alloy/config.alloy': '// previous working config\n',
+            self.prefix / 'etc/default/alloy': 'CUSTOM_ARGS="--previous"\n',
+            self.prefix / 'usr/local/lib/intent-monitoring/check-env.sh': '#!/bin/sh\n# previous\n',
+            self.prefix / 'etc/systemd/system/alloy.service.d/intent-monitoring.conf': '[Service]\n# previous\n',
+        }
+        for path, content in existing.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
         res = self.run_install(STUB_ALLOY_VALIDATE_FAIL='1')
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('failed alloy validate', res.stderr)
         self.assertFalse(any(c.startswith('systemctl ') for c in self.calls()))
+        for path, content in existing.items():
+            self.assertEqual(path.read_text(), content, f'{path} should remain untouched on validation failure')
 
     def test_remove_datadog_refuses_when_alloy_inactive(self):
         res = self.run_install('--remove-datadog', STUB_ALLOY_ACTIVE='0')
@@ -479,6 +491,21 @@ if fail:
                                STUB_SSH_FAIL='intent-ci5:install.sh')
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('infra/monitoring/rollout.sh --remove-datadog intent-ci5 intent1', res.stderr)
+
+    def test_failing_fleet_discovery_aborts_without_falling_back_to_extra_hosts(self):
+        broken = self.dir / 'broken_fleet.py'
+        broken.write_text('import sys; sys.exit(1)\n')
+        res = self.run_rollout(MONITORING_FLEET_SCRIPT=str(broken))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('fleet discovery failed', res.stderr)
+        self.assertEqual(self.ssh_calls(), [])
+
+        empty = self.dir / 'empty_fleet.py'
+        empty.write_text('print("")\n')
+        res = self.run_rollout(MONITORING_FLEET_SCRIPT=str(empty))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('fleet discovery returned no hosts', res.stderr)
+        self.assertEqual(self.ssh_calls(), [])
 
     def test_rollout_runs_under_bash_3(self):
         if not BASH3:

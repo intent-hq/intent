@@ -73,18 +73,19 @@ fi
 
 # Runs on the operator's machine, so Bash 3.2 (stock macOS): no mapfile, and
 # empty arrays expand through ${a[@]+...} under set -u.
+fleet_out="$(python3 -S -B "$fleet_script" --hosts)" || die "fleet discovery failed ($fleet_script)"
 fleet=()
 while read -r host; do
   [ -n "$host" ] || continue
   fleet+=("$host")
-done < <(python3 -S -B "$fleet_script" --hosts)
+done <<<"$fleet_out"
+[ "${#fleet[@]}" -gt 0 ] || die "fleet discovery returned no hosts ($fleet_script)"
 for extra in $extra_hosts; do
   case " ${fleet[*]} " in
     *" $extra "*) ;;
     *) fleet+=("$extra") ;;
   esac
 done
-[ "${#fleet[@]}" -gt 0 ] || die "no hosts in the fleet"
 
 hosts=()
 [ "$#" -gt 0 ] && hosts=("$@")
