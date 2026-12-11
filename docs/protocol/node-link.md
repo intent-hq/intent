@@ -3575,23 +3575,21 @@ interface PushWipReplyFrame {
 1. When a remote parent creates a child on another machine, a new sandbox or
    the backend, the backend sends
    `pushWip` for the owner to the owner's machine before it writes the child's
-   refs, and waits up to **75 s** for the `pushWipReply` with the same
-   `requestId`.
+   refs, and waits for the `pushWipReply` with the same `requestId`, with no
+   time limit of its own (older backends: up to 75 s).
 2. The machine pushes the owner's checkout as after a turn
    ([leaves first](#pushes-leaves-first)), one push of that checkout at a time,
    within **60 s**. It replies `pushed`; `skipped` when the agent has no
    checkout there; `failed`, with `error`, when the push failed or timed out.
    Each `pushWip` gets exactly one reply.
-3. The backend then reads the owner's `head` and `wip` refs, in the
-   superproject and in each pinned submodule's repository. When the owner has
-   a `head` ref, the child's `base` is the owner's `head`, its `wip` is the
-   owner's `wip` when that differs, and each pin's commit is the owner's module
-   `head`, with the module `wip` likewise. The child's machine checks out `base`
-   and applies `wip` on top as uncommitted changes, as a
-   [relaunch without a checkout](#relaunch-without-a-checkout) does. A child on
-   the backend gets the same in its own checkout.
-4. When the reply is `failed` or `skipped`, the link is down or below 13, or
-   no reply comes within 75 s, the backend uses the owner's refs as they are
+3. The backend then reads the owner's `head` ref, in the superproject and in
+   each pinned submodule's repository. When the owner has a `head` ref, the
+   child's `base` is the owner's `head` and each pin's commit is the owner's
+   module `head`. The child gets **no** `wip`: the owner's uncommitted changes
+   are not copied (older backends also copied the owner's `wip`). The child's
+   machine checks out `base`.
+4. When the reply is `failed` or `skipped`, or the link is down, drops before
+   the reply, or is below 13, the backend uses the owner's `head` ref as it is
    (its last push). Without an owner `head` ref the child starts from the
    workspace's last commit, as before. This step never fails the create; the
    create result's `notice` says what the child starts from.

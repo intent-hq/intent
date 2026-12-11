@@ -881,7 +881,7 @@ it starts from depends on its machine's link
 | Child runs on | Parent's machine link at nodeProtocol 13 or later | Older link |
 | --- | --- | --- |
 | The parent's machine | Works in the parent's checkout: both see each other's uncommitted changes at once, as local sub-agents do. The child's work reaches the backend in the parent's `head` and `wip` refs. | The workspace's last commit |
-| Another machine | A copy of the parent's commits and uncommitted changes, pushed when the child is created; later work is not shared, and the child's `head` is merged as usual | The same copy, from the parent's last push (its turn end) |
+| Another machine | The parent's commits, pushed when the child's checkout is set up; uncommitted changes are not copied, later work is not shared, and the child's `head` is merged as usual | The parent's last pushed commits (its turn end) |
 
 The `notice` says which. A child on the parent's machine gets its own private
 temp folder. "The parent's checkout" is the checkout's owner when the parent
@@ -988,13 +988,12 @@ follows the same precedence, with one rule added: **no shared place**.
 
 1. **The parent's place first**, when an agent creates the sub-agent:
    1. a remote parent's machine, or a cloud parent's sandbox: the child runs
-      there in a **new checkout** that starts from a copy of the parent's work,
+      there in a **new checkout** that starts from the parent's commits,
       as a child on another machine does (no `sharedCheckoutOf`);
    2. a parent in a workspace home's checkout: the child gets a new checkout,
-      on the home's machine too. It starts from the home's `home/head` and
-      `home/wip`, which the home is asked to push when the child starts; when
-      that push fails, from the home's last push, and the child's start
-      notice says so;
+      on the home's machine too. It starts from the home's `home/head`, which
+      the home is asked to push when the child starts; when that push fails,
+      from the home's last push, and the child's start notice says so;
    3. a local parent's place, "This computer": only through a
       [local runner](#local-runners) when the backend advertises
       `localRunners: 1`; otherwise it is skipped.
@@ -1002,12 +1001,18 @@ follows the same precedence, with one rule added: **no shared place**.
    exposed machine in a new checkout (as today), a cloud entry as a new sandbox
    (as today).
 
-**Copy of a local parent's work.** Wherever an isolated child of a local
-parent runs (the local runner, an exposed machine or a sandbox), it starts
-from the workspace checkout's commit and uncommitted changes (tracked and
-untracked, ignored files left out), also in each checked-out submodule,
-copied when it is created. The workspace checkout and its index are not
-changed. A workspace with no commit yet cannot be copied: the create fails.
+**Commits only.** A sub-agent in its own checkout starts from its parent's
+**commits**, never from its uncommitted changes, wherever either runs. A
+remote or cloud parent's machine (or the home, for a parent in the home
+checkout) is asked to push first, and the child's checkout and its submodules
+are set up from what it pushed; the backend sets no time limit of its own on
+that push ([parent's work](../node-link.md#parents-work-on-another-machine)).
+When the push fails, the child starts from the parent's last pushed commits,
+or the workspace's last commit when it has none, and its notice says so.
+Wherever an isolated child of a local parent runs (the local runner, an
+exposed machine or a sandbox), it starts from the workspace checkout's
+commit, and each checked-out submodule's, read when it is created. A
+workspace with no commit yet cannot be copied: the create fails.
 3. When no row passes, the refusal of the first row tried that refused; when
    nothing refused, `-32602` `placement-unavailable` reason
    `no-isolated-place` with the message "No place can give this agent its own
@@ -1021,8 +1026,10 @@ gives the child a new checkout there instead of the parent's. A new sandbox
 
 **Result.** The child is a placed agent like any other (`runsOn`, `nodeId`,
 `placement`, `effectiveIsolation`). The result's `notice` (also on a batch
-`started` row) says that it has its own checkout, starting from a copy of the parent's work, and that its commits
-reach the parent through its `head` ref, which is merged as usual. A batch
+`started` row) says that it has its own checkout, starting from the parent's commits (uncommitted
+changes are not copied, so a parent commits what the child needs first), and that its commits
+reach the parent through its `head` ref, which is merged as usual. The child's first prompt
+says the same about where it starts. A batch
 `held:conflict` row's `reason` adds that delegating the task with
 `isolated: true` runs it in parallel in its own checkout.
 
