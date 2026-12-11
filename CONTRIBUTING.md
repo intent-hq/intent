@@ -192,7 +192,8 @@ from another workspace; the same check is `python3 scripts/host_load.py`.
 `make flake-triage RUN=<merge_group run URL> COUNT=200 LOAD=1` answers whose
 fault a merge-queue ejection is in one step. It reads the run's failed logs
 with `gh`, takes the tests whose final status failed (a test that passed on
-retry did not eject the PR) and the PR from the queue branch name, then runs
+retry did not eject the PR; a test that a `cargo test` step failed counts too,
+as in `make test-transfer-selection-contract`) and the PR from the queue branch name, then runs
 `make test-stress` on three intentd revisions, each in its own worktree: main,
 main merged with the PR, and the PR alone. With `RUN` it replays the queue
 entry itself: main is the commit the entry was built on (named in the
