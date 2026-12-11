@@ -279,6 +279,14 @@ create an agent (workspace Manager or owner), because its first step is an `agen
 a `collaborator` gets `-32003`. The baseline counts/list above predate this addition. See
 [§5.5 Resume cost](./agents.md#resume-cost-context-usage-compaction-and-hand-off).
 
+**Additive guest browser tabs (`guestBrowserTabs: 1`):** `browser.listTabs`,
+`browser.upsertTab`, `browser.removeTab`, `browser.syncTabs`, `browser.navigateTab` and
+`browser.closeTab` join the allowlist, and `browser:tab-opened` / `browser:tab-updated` /
+`browser:tab-closed` join the allowed event types, for member workspaces only. The service
+narrows each method to the guest's own tabs, except reads and the navigation rule of
+[§5.45 Workspace guests](./files-terminal-browser.md#workspace-guests-additive-guestbrowsertabs-1).
+`browser.exec` stays owner-only. The baseline counts/lists predate this addition.
+
 **Remote machine administration:** `executor.mint`, `executor.list`,
 `executor.revoke`, `executor.invite.create`, the seven `remoteMachines.*` methods and the three
 `remoteLinkTraffic.*` methods

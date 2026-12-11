@@ -1373,6 +1373,49 @@ switch leaves them on their physical host. A host that receives a `browser:tab-u
 another `hostClientId` for one of its tabs stops treating that tab as its own; the new
 host materialises it from the canonical row.
 
+#### Workspace guests *(additive, `guestBrowserTabs: 1`)*
+
+A daemon that reports exact integer `server.capabilities.guestBrowserTabs: 1`
+lets a workspace guest (Participant or Manager, [multiplayer](./multiplayer.md#workspace-guest-roles))
+use the registry of a workspace it is a **current member** of. Membership and a live
+workspace (not archived, retired or deleted) are re-read on every call; a miss is
+`-32003`. Per method:
+
+- `browser.listTabs { workspaceId }` — every open tab of the workspace, the owner's and
+  agents' included. `{ hosted: true }` lists only rows hosted by the guest's own client.
+- `browser.upsertTab` / `removeTab` / `syncTabs` — only tabs hosted by the guest's own
+  hello'd client, in member workspaces. A guest row is always `navigationOnly` and never
+  agent-claimed (`ownerAgentId` is dropped). A guest `syncTabs` reconciles only the
+  guest's own rows, never deletes another client's row, and answers entries of
+  non-member workspaces in `drop`.
+- `browser.navigateTab` — any open tab of a member workspace. On a tab hosted by another
+  client, `url` must be `http:` or `https:`, and its host must be either a public address
+  or a loopback host (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) whose port a
+  service of that workspace serves to guests (the [served ports](./scripts.md#served-ports-additive-guestservicepreview-1)
+  rule). Refused with `-32003`: other schemes (`file:`, `javascript:`, `intent:`, …),
+  unparseable URLs, loopback ports not served, literal private or link-local addresses
+  (IPv4 `0/8`, `10/8`, `100.64/10`, `169.254/16`, `172.16/12`, `192.168/16`; IPv6
+  `::`, `fc00::/7`, `fe80::/10`, and IPv4-mapped forms), and single-label hosts or hosts
+  ending in `.local`, `.lan`, `.internal` or `.home.arpa`. A guest's own tab is not
+  restricted.
+- `browser.closeTab` — only tabs hosted by the guest's own client. Clients hide another
+  client's tab locally instead.
+- `browser.exec` stays refused to guests.
+
+**Guest-hosted tabs are never routed.** A guest's hello is not bound as a browser client,
+so the daemon never sends a reverse `browser.exec` (agent automation, routed `navigate`
+or routed `closeTab`) to a guest connection. A guest navigates and closes its **own**
+tabs in its own webview and reports the result with `browser.upsertTab` /
+`browser.removeTab`, as any host does for local actions. `browser.navigateTab` and
+`browser.closeTab` without `force` on a guest-hosted tab, from any caller, answer the
+offline-host `-32603` above. `browser.closeTab { force: true }` still tombstones it, and
+the guest drops it on its next `browser.syncTabs`. A guest-hosted row is never claimed,
+so agents never drive it.
+
+`browser:tab-opened` / `tab-updated` / `tab-closed` reach a guest only for workspaces it
+is a current member of. Without exact `guestBrowserTabs: 1`, a guest client hides its
+browser UI: older daemons refuse every `browser.*` method to guests.
+
 **Events (§6.5).** `browser:tab-opened` / `browser:tab-closed` carry `data: { tab }`;
 `browser:tab-updated` carries `data: { tab, changes }` where `changes` is the
 **field-wise diff** — the host-reported fields that differed (`url`, `requestedUrl`,

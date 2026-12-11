@@ -49,6 +49,12 @@ and [`servedPorts`](./scripts.md#served-ports-additive-guestservicepreview-1).
 It is support discovery, not caller authority. Without exact `1`, a guest client
 does not send `workspaceId` on `/tunnel`.
 
+**Guest browser tabs.** Exact integer
+`server.capabilities.guestBrowserTabs: 1`, also returned by
+`system.capabilities`, gates guest use of the [browser tab registry](./files-terminal-browser.md#workspace-guests-additive-guestbrowsertabs-1).
+It is support discovery, not caller authority. Without exact `1`, a guest client
+hides its browser UI.
+
 **Submission correlation.**
 `server.capabilities.submissionCorrelation: 1` gates the complete
 [optimistic submission contract](./agents.md#submission-correlation-and-optimistic-display-additive-extension):
