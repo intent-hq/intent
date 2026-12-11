@@ -1006,9 +1006,9 @@ follows the same precedence, with one rule added: **no shared place**.
 **commits**, never from its uncommitted changes, wherever either runs. A
 remote or cloud parent's machine (or the home, for a parent in the home
 checkout) is asked to push first, and the child's checkout and its submodules
-are set up from what it pushed; the backend sets no time limit of its own on
-that push ([parent's work](../node-link.md#parents-work-on-another-machine)).
-When the push fails, the child starts from the parent's last pushed commits,
+are set up from what it pushed; the backend waits as long as that push takes,
+up to a 10-minute safety cap ([parent's work](../node-link.md#parents-work-on-another-machine)).
+When the push fails or reaches the cap, the child starts from the parent's last pushed commits,
 or the workspace's last commit when it has none, and its notice says so.
 Wherever an isolated child of a local parent runs (the local runner, an
 exposed machine or a sandbox), it starts from the workspace checkout's
