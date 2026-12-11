@@ -165,9 +165,14 @@ administrator-only router methods (`providers.authFlow.start`, `status`, `submit
 official Claude Code CLI inside a private daemon PTY. `providerAuthFlow: 1` gates support (omitted
 by orchestrator and node daemons).
 
-The documented surface reserves **573 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The prepared [condensed timeline pagination contract (§5.5)](./methods/agents.md#condensed-timeline-pagination-prepared)
+adds two workspace-scoped read router methods (`agent.getCondensedTimeline`, `agent.getCondensedGroup`)
+and the opt-in `chat.subscribe` `timeline: "condensed"` mode (`kind: "timeline_delta"` settlement
+patches), gated by `condensedTimeline: 1`.
 
-- **Router methods:** 517 methods dispatched via the main router (`router::dispatch`)
+The documented surface reserves **575 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+
+- **Router methods:** 519 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -188,12 +193,12 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (517 total)
+### Router methods by namespace (519 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
 | accept-changes | 7 | addRemote, execute, getStatus, mergePR, prepare, reconcile, release — the "accept the agent's work" pipeline (§5.18; `workspaceId` req) |
-| agent | 60 | appendMessage, cancelDelete, cancelSubscriptions, compact, completeOnce, create, delegate, delete, diagnostics, dismissQuestions, editAndRegenerate, editQueuedMessage, enhancePrompt, get, getCreationPreferences, getConversation, getMessageBlock, getModels, getQueue, getSession, getSessionStats, getSubscriptions, handOff, importSession, importableSessions.list, list, listActive, listInterrupted, listUserMessages, markSeen, memoryUsage, pendingPermissions, queueMessage, removeQueuedMessage, rename, replaceMessages, reportToParent, resolveInterrupted, resolveProposal, resolveRpcProposal, respondPermission, restore, retire, retry, retrySetup, rpcMethods, sendMessage, sendQueuedMessageNow, sendQueuedMessagesNow, sendToTask, setGoal, setModel, stop, subscribe, summary, unsubscribe, update, wakeOrCreate, workers.list, workers.stop |
+| agent | 62 | appendMessage, cancelDelete, cancelSubscriptions, compact, completeOnce, create, delegate, delete, diagnostics, dismissQuestions, editAndRegenerate, editQueuedMessage, enhancePrompt, get, getCondensedGroup, getCondensedTimeline, getCreationPreferences, getConversation, getMessageBlock, getModels, getQueue, getSession, getSessionStats, getSubscriptions, handOff, importSession, importableSessions.list, list, listActive, listInterrupted, listUserMessages, markSeen, memoryUsage, pendingPermissions, queueMessage, removeQueuedMessage, rename, replaceMessages, reportToParent, resolveInterrupted, resolveProposal, resolveRpcProposal, respondPermission, restore, retire, retry, retrySetup, rpcMethods, sendMessage, sendQueuedMessageNow, sendQueuedMessagesNow, sendToTask, setGoal, setModel, stop, subscribe, summary, unsubscribe, update, wakeOrCreate, workers.list, workers.stop |
 | app | 35 | approve, audit.list, complete, exec.run, fs.delete, fs.list, fs.mkdir, fs.read, fs.stat, fs.write, get, install, list, models.list, network.fetch, notify, pendingPermissions, readBundle, respondPermission, revoke, secrets.dismiss, secrets.forget, secrets.list, secrets.provide, secrets.request, session.close, session.grantPath, session.open, storage.delete, storage.get, storage.list, storage.set, uninstall, workspaces.get, workspaces.list — Intent apps (§5.60, prepared; `intentApps: 1`, M2 `intentAppsWorkspaceRead: 1`, M3 `intentAppsPrivileged: 1`): the daemon-global app library, approval per bundle hash, app sessions, and the app-principal methods (`storage.*`, `notify`, `models.list`, `complete`, `workspaces.list`, `workspaces.get`, and at level 3 `network.fetch`, `exec.run`, `fs.*`, `secrets.list`, `secrets.request`) allowed per permission level. `approve`, `session.open`, `session.grantPath`, `secrets.provide` and `respondPermission` are user-only; `session.attach` is fast-path, below |
 | client | 1 | list — live hello'd connections grouped by logical `clientId` (§5.17; v9.9, daemon-global result; optional routing-only `workspaceId`). The handshake itself (`client.hello`) is a fast-path method, below |
 | cloudMachines | 5 | configure, kill, list, pause, remove — E2B, Northflank, Agent37 and Vercel cloud machines (§5.50) from named entries, daemon-global; configure/remove owner-only, list owner and members, pause/kill owner or starter |

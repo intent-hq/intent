@@ -1,0 +1,2290 @@
+{
+  "fixtureFormatVersion": 1,
+  "description": "Shared condensed-timeline classification, grouping, failure-echo folding, and reply-surfacing cases. Format and consumers: docs/protocol/condensed-timeline.md in intent-hq/intent.",
+  "consumers": [
+    "intentd",
+    "cloudlands-fe",
+    "ios"
+  ],
+  "cases": [
+    {
+      "id": "unanswered-human-tool-only-stays-grouped",
+      "origin": "cloudlands-fe live-request-timeline.ts > projectLiveRequestTimeline > unansweredHuman breakout only on authored answer",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:00:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Check CI status"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "user",
+            "timestamp": "2026-12-10T10:00:10Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "CI Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Hook fired"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:00:12Z",
+            "contentBlocks": [
+              {
+                "type": "tool_use",
+                "id": "tu-1",
+                "name": "run_command",
+                "input": {
+                  "cmd": "gh pr checks"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:00:15Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "CI is green."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m1",
+            "startSeq": 1,
+            "endSeq": 2,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "pendingInputMessageId": "m0",
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "CI Poll",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m3",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent-agent-messages-are-requests",
+      "origin": "cloudlands-fe live-request-timeline.ts > classifyRequestBoundary > fromParent agent messages project as requests",
+      "input": {
+        "session": {
+          "agentId": "agent-child",
+          "parentAgentId": "agent-parent",
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:01:00Z",
+            "metadata": {
+              "type": "agent_message",
+              "fromAgentId": "agent-parent",
+              "fromAgentName": "Coordinator"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Investigate the failing test."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "user",
+            "timestamp": "2026-12-10T10:01:05Z",
+            "metadata": {
+              "type": "agent_message",
+              "fromAgentId": "agent-peer",
+              "fromAgentName": "Peer Reviewer"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "FYI I pushed a doc fix."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": true
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "pendingInputMessageId": "m0",
+            "recentSenders": [
+              {
+                "kind": "agent",
+                "label": "Peer Reviewer",
+                "agentId": "agent-peer",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "promoted-message-splits-runs",
+      "origin": "cloudlands-fe live-request-timeline.ts > projectLiveRequestTimeline > promotedMessageIds resets runs",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": [
+            "m2"
+          ]
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:02:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Hook 1",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "First wake"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:02:02Z",
+            "contentBlocks": [
+              {
+                "type": "tool_use",
+                "id": "tu-1",
+                "name": "read_file",
+                "input": {
+                  "path": "a.ts"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:02:04Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Please pick an option."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "user",
+            "timestamp": "2026-12-10T10:02:10Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h2",
+              "hookName": "Hook 2",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Second wake"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "updates",
+            "id": "updates-m0",
+            "startSeq": 0,
+            "endSeq": 1,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Hook 1",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m2",
+            "startSeq": 2,
+            "endSeq": 2,
+            "inputMessageId": null,
+            "messageIds": [
+              "m2"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m3",
+            "startSeq": 3,
+            "endSeq": 3,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Hook 2",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "closing-answer-skips-no-change-note",
+      "origin": "cloudlands-fe live-request-timeline.ts > surfaceUpdateReplies > noChange fallback to last substantive reply",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:03:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Monitor PR #5616"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:03:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watching PR #5616 now."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:04:00Z",
+            "metadata": {
+              "type": "pr_monitor_wake",
+              "repo": "intent-hq/cloudlands-fe",
+              "prNumber": 5616,
+              "reason": "checks-passed"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "All required checks passed."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:04:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "All CI checks passed on PR #5616 and it is approved and ready to merge."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T10:05:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Status Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Poll tick"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:05:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Still waiting on merge permission; no change."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 5,
+            "totalSectionCount": 2,
+            "visibleUpdateCount": 2,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Status Poll",
+                "count": 1
+              },
+              {
+                "kind": "pr",
+                "label": "intent-hq/cloudlands-fe #5616",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m2"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m2",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "surfacedFrom": "update-m2",
+            "surfacedReason": "closing",
+            "messageIds": [
+              "m3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "all-no-change-surfaces-nothing",
+      "origin": "cloudlands-fe live-request-timeline.ts > surfaceUpdateReplies > scope with only noChange replies lifts nothing",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:06:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watch the build"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:06:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watching the build now."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:07:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Build Watch",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 1"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:07:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Still running, waiting on CI."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T10:08:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Build Watch",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 2"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:08:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "No change yet; monitoring continues."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 5,
+            "totalSectionCount": 2,
+            "visibleUpdateCount": 2,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Build Watch",
+                "count": 2
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "standout-rich-and-question-surface-mid-request",
+      "origin": "cloudlands-fe live-request-timeline.ts > classifyUpdateReply + surfaceUpdateReplies > standout media/question and chips bypass noChange",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:10:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run visual verification"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:10:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Starting the verification run."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:11:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Screenshot",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:11:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T10:12:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h2",
+              "hookName": "Deploy Gate",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Ready for deploy"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:12:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Should I deploy this build to staging?"
+              }
+            ]
+          },
+          {
+            "id": "m6",
+            "seq": 6,
+            "role": "user",
+            "timestamp": "2026-12-10T10:13:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h3",
+              "hookName": "Final Check",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Check complete"
+              }
+            ]
+          },
+          {
+            "id": "m7",
+            "seq": 7,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:13:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Still waiting on your choice.\n\n<!-- suggested-prompts\nApprove staging deploy\n-->"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 7,
+            "totalSectionCount": 3,
+            "visibleUpdateCount": 3,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Final Check",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Deploy Gate",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Screenshot",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m2",
+              "update-m4",
+              "update-m6"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m2",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "surfacedFrom": "update-m2",
+            "surfacedReason": "standout",
+            "messageIds": [
+              "m3"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m4",
+            "startSeq": 5,
+            "endSeq": 5,
+            "inputMessageId": "m4",
+            "surfacedFrom": "update-m4",
+            "surfacedReason": "standout",
+            "messageIds": [
+              "m5"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m6",
+            "startSeq": 7,
+            "endSeq": 7,
+            "inputMessageId": "m6",
+            "surfacedFrom": "update-m6",
+            "surfacedReason": "closing",
+            "messageIds": [
+              "m7"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "bookkeeping-wakes-excluded-unless-failed-or-replied",
+      "origin": "cloudlands-fe RequestBackgroundGroup.svelte + event-wake-summary.ts > getAgentEventWakeSummary().bookkeeping filtering",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:15:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Delegate tasks"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:15:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Delegated to workers."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:16:00Z",
+            "metadata": {
+              "type": "event_notification",
+              "eventCount": 1,
+              "eventTypes": [
+                "agent:idle"
+              ],
+              "events": [
+                {
+                  "id": "ev-1",
+                  "type": "agent:idle",
+                  "data": {
+                    "agentId": "agent-a",
+                    "agentName": "Worker A"
+                  }
+                }
+              ]
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "[WORKSPACE EVENTS] Child agent Worker A (agent-a) completed."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "user",
+            "timestamp": "2026-12-10T10:16:10Z",
+            "metadata": {
+              "type": "event_notification",
+              "eventCount": 1,
+              "eventTypes": [
+                "agent:completed"
+              ],
+              "events": [
+                {
+                  "id": "ev-2",
+                  "type": "agent:completed",
+                  "data": {
+                    "agentId": "agent-b",
+                    "agentName": "Worker B",
+                    "error": "build failed"
+                  }
+                }
+              ]
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "[WORKSPACE EVENTS] Child agent Worker B (agent-b) failed."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T10:16:20Z",
+            "metadata": {
+              "type": "event_notification",
+              "eventCount": 1,
+              "eventTypes": [
+                "agent:completed"
+              ],
+              "events": [
+                {
+                  "id": "ev-3",
+                  "type": "agent:completed",
+                  "data": {
+                    "agentId": "agent-c",
+                    "agentName": "Worker C"
+                  }
+                }
+              ]
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "[WORKSPACE EVENTS] Child agent Worker C (agent-c) completed."
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:16:25Z",
+            "contentBlocks": [
+              {
+                "type": "tool_use",
+                "id": "tu-1",
+                "name": "read_file",
+                "input": {
+                  "path": "result.txt"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 5,
+            "totalSectionCount": 3,
+            "visibleUpdateCount": 2,
+            "failureCount": 1,
+            "recentSenders": [
+              {
+                "kind": "workspace",
+                "label": "Worker C",
+                "agentId": "agent-c",
+                "count": 1
+              },
+              {
+                "kind": "workspace",
+                "label": "Worker B",
+                "agentId": "agent-b",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "structured-failure-counts-and-senders",
+      "origin": "cloudlands-fe event-wake-summary.ts > hasAutomaticMessageFailure + formatUpdateSenders newest-first ordering",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:20:00Z",
+            "metadata": {
+              "type": "script_monitor_wake",
+              "source": "system",
+              "monitorId": "sm-1",
+              "workspaceId": "ws-1",
+              "scriptId": "script-tests",
+              "runId": "run-1",
+              "scriptName": "Unit Tests",
+              "reason": "finished",
+              "result": {
+                "outcome": "failed",
+                "exitCode": 1,
+                "stoppedAt": "2026-12-10T10:19:59Z"
+              }
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Script Unit Tests exited with code 1."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "user",
+            "timestamp": "2026-12-10T10:21:00Z",
+            "metadata": {
+              "type": "pr_monitor_wake",
+              "repo": "intent-hq/intent",
+              "prNumber": 42,
+              "reason": "failed"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "PR #42 checks failed."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:22:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "CI Watch",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "CI Watch dispatched."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "user",
+            "timestamp": "2026-12-10T10:23:00Z",
+            "metadata": {
+              "type": "script_monitor_wake",
+              "source": "system",
+              "monitorId": "sm-2",
+              "workspaceId": "ws-1",
+              "scriptId": "script-tests",
+              "runId": "run-2",
+              "scriptName": "Unit Tests",
+              "reason": "finished",
+              "result": {
+                "outcome": "succeeded",
+                "exitCode": 0,
+                "stoppedAt": "2026-12-10T10:22:59Z"
+              }
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Script Unit Tests exited with code 0."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "updates",
+            "id": "updates-m0",
+            "startSeq": 0,
+            "endSeq": 3,
+            "totalSectionCount": 4,
+            "visibleUpdateCount": 4,
+            "failureCount": 2,
+            "recentSenders": [
+              {
+                "kind": "script",
+                "label": "Unit Tests",
+                "count": 2
+              },
+              {
+                "kind": "hook",
+                "label": "CI Watch",
+                "count": 1
+              },
+              {
+                "kind": "pr",
+                "label": "intent-hq/intent #42",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "turn-failure-run-and-echo-folding",
+      "origin": "cloudlands-fe failure-summary.ts > deriveFailureSummary > contiguous turn-failure runs and adjacent text-only error echoes",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:30:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Deploy release"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:30:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Rate limit exceeded"
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "system",
+            "timestamp": "2026-12-10T10:30:06Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Provider error: Rate limit exceeded",
+                "meta": {
+                  "kind": "turn-failure"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:30:10Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Connection reset"
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "system",
+            "timestamp": "2026-12-10T10:30:11Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Transport error: Connection reset",
+                "meta": {
+                  "kind": "turn-failure"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "notice",
+            "id": "notice-m2",
+            "startSeq": 1,
+            "endSeq": 4,
+            "messageId": "m2",
+            "noticeKind": "turn-failure",
+            "failureRun": {
+              "recordedFailureCount": 2,
+              "foldedEchoCount": 2,
+              "latestReason": "Transport error: Connection reset",
+              "recordMessageIds": [
+                "m2",
+                "m4"
+              ],
+              "echoMessageIds": [
+                "m1",
+                "m3"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "reasoning-as-text-claude-code",
+      "origin": "cloudlands-fe prepare-message-blocks.ts > rendersReasoningAsText(claude-code) treats thinking as answer text",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "claude-code",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:35:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Summarize progress"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:35:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Starting summary."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:35:10Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Digest",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Digest ready"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:35:12Z",
+            "contentBlocks": [
+              {
+                "type": "thinking",
+                "text": "All three crates compiled with zero warnings and tests are green."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 3,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Digest",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m2"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m2",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "surfacedFrom": "update-m2",
+            "surfacedReason": "closing",
+            "messageIds": [
+              "m3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "reasoning-as-text-claude-code-vs-other",
+      "origin": "cloudlands-fe prepare-message-blocks.ts > non-claude-code keeps thinking-only reply folded inside updates",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:36:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Summarize progress"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:36:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Starting summary."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:36:10Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Digest",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Digest ready"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:36:12Z",
+            "contentBlocks": [
+              {
+                "type": "thinking",
+                "text": "All three crates compiled with zero warnings and tests are green."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 3,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Digest",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "explicit-human-metadata-overrides-automatic-block",
+      "origin": "cloudlands-fe event-wake-summary.ts > classifyAutomaticInput > explicit human metadata beats stale automatic block metadata",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:40:00Z",
+            "metadata": {
+              "fromPrincipalId": "principal-alice"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Human reply with restored block tag",
+                "messageMetadata": {
+                  "type": "hook_wake",
+                  "hookName": "Stale Hook"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "user",
+            "timestamp": "2026-12-10T10:40:10Z",
+            "metadata": {
+              "type": "question_answers"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Selected Option A",
+                "messageMetadata": {
+                  "type": "event_notification"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "request",
+            "id": "request-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "messageId": "m1",
+            "fromAgent": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct-reply-after-updates-suppresses-closing-lift",
+      "origin": "cloudlands-fe live-request-timeline.ts > surfaceUpdateReplies > later top-level reply in same scope closes scope without lifting earlier update",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:45:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run release verification"
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:45:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Starting checks."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T10:46:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h1",
+              "hookName": "Smoke Test",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Smoke test finished"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:46:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Smoke tests passed across all endpoints."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "system",
+            "timestamp": "2026-12-10T10:46:10Z",
+            "metadata": {
+              "type": "model_changed"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Switched model"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:46:15Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Release verification is complete."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 3,
+            "totalSectionCount": 1,
+            "visibleUpdateCount": 1,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Smoke Test",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": []
+          },
+          {
+            "kind": "notice",
+            "id": "notice-m4",
+            "startSeq": 4,
+            "endSeq": 4,
+            "messageId": "m4",
+            "noticeKind": "model-changed"
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m5",
+            "startSeq": 5,
+            "endSeq": 5,
+            "inputMessageId": null,
+            "messageIds": [
+              "m5"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "oversized-authored-reply-omits-prefix",
+      "origin": "docs/protocol/methods/agents.md > aggregate reply budget bound when individually under-budget authored rows exceed SLIM_PAGE_BUDGET_BYTES",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "page",
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 300000,
+            "m2": 20000,
+            "m3": 300000,
+            "m4": 260000
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T10:50:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Produce the complete audit report."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Section 1: detailed findings (simulated 300 KB authored message)."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:08Z",
+            "contentBlocks": [
+              {
+                "type": "tool_use",
+                "id": "tu-audit-1",
+                "name": "run_command",
+                "input": {
+                  "cmd": "grep -rn TODO src/"
+                }
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:12Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Section 2: cross-service matrix (simulated 300 KB authored message)."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "assistant",
+            "timestamp": "2026-12-10T10:50:18Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Final recommendation: ship the migration after running the backfill check."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 4,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m4"
+            ],
+            "omittedMessages": {
+              "startSeq": 1,
+              "endSeq": 3,
+              "messageCount": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "oversized-timeline-delta-resets-tail-window",
+      "origin": "docs/protocol/07-agent-streaming.md > timeline_delta bounded snapshot reset when settled tail scope exceeds SLIM_PAGE_BUDGET_BYTES",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "timeline_delta",
+          "replaceFromSeq": 0,
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 260000,
+            "m2": 512,
+            "m3": 260000,
+            "m4": 512,
+            "m5": 260000,
+            "m6": 512,
+            "m7": 260000
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T11:00:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run the multi-stage visual verification suite."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:00:03Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Launching all three verification captures (simulated 260 KB direct reply)."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T11:01:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-1",
+              "hookName": "Stage 1",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 1 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:01:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T11:02:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-2",
+              "hookName": "Stage 2",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 2 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:02:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          },
+          {
+            "id": "m6",
+            "seq": 6,
+            "role": "user",
+            "timestamp": "2026-12-10T11:03:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-stage-3",
+              "hookName": "Stage 3",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Stage 3 capture ready"
+              }
+            ]
+          },
+          {
+            "id": "m7",
+            "seq": 7,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:03:02Z",
+            "contentBlocks": [
+              {
+                "type": "image",
+                "mediaType": "image/png",
+                "data": "iVBORw0KGgo="
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "delivery": {
+          "frameKind": "snapshot",
+          "resumed": false,
+          "hasOlder": true
+        },
+        "items": [
+          {
+            "kind": "updates",
+            "id": "updates-m2",
+            "startSeq": 2,
+            "endSeq": 7,
+            "totalSectionCount": 3,
+            "visibleUpdateCount": 3,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "Stage 3",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Stage 2",
+                "count": 1
+              },
+              {
+                "kind": "hook",
+                "label": "Stage 1",
+                "count": 1
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m2",
+              "update-m4",
+              "update-m6"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m2",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "messageIds": [],
+            "surfacedFrom": "update-m2",
+            "surfacedReason": "standout",
+            "omittedMessages": {
+              "startSeq": 3,
+              "endSeq": 3,
+              "messageCount": 1
+            }
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m4",
+            "startSeq": 5,
+            "endSeq": 5,
+            "inputMessageId": "m4",
+            "messageIds": [],
+            "surfacedFrom": "update-m4",
+            "surfacedReason": "standout",
+            "omittedMessages": {
+              "startSeq": 5,
+              "endSeq": 5,
+              "messageCount": 1
+            }
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m6",
+            "startSeq": 7,
+            "endSeq": 7,
+            "inputMessageId": "m6",
+            "messageIds": [
+              "m7"
+            ],
+            "surfacedFrom": "update-m6",
+            "surfacedReason": "standout"
+          }
+        ]
+      }
+    },
+    {
+      "id": "partial-initial-page-fitting-delta-reconciles-cursor",
+      "origin": "docs/protocol/07-agent-streaming.md > partial initial page -> fitting timeline_delta -> older page reconciles cursor without duplicating or regressing items",
+      "input": {
+        "session": {
+          "agentId": "agent-1",
+          "parentAgentId": null,
+          "provider": "codex",
+          "promotedMessageIds": []
+        },
+        "budget": {
+          "maxBytes": 480000,
+          "mode": "timeline_delta",
+          "initialPageLimit": 1,
+          "initialEndSeq": 5,
+          "replaceFromSeq": 2,
+          "simulatedMessageBytes": {
+            "m0": 256,
+            "m1": 512,
+            "m2": 256,
+            "m3": 512,
+            "m4": 256,
+            "m5": 512,
+            "m6": 256,
+            "m7": 512
+          }
+        },
+        "messages": [
+          {
+            "id": "m0",
+            "seq": 0,
+            "role": "user",
+            "timestamp": "2026-12-10T11:10:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Run the initial audit."
+              }
+            ]
+          },
+          {
+            "id": "m1",
+            "seq": 1,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:10:05Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Initial audit is complete."
+              }
+            ]
+          },
+          {
+            "id": "m2",
+            "seq": 2,
+            "role": "user",
+            "timestamp": "2026-12-10T11:11:00Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watch CI on the release PR."
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "seq": 3,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:11:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Watching CI now."
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "seq": 4,
+            "role": "user",
+            "timestamp": "2026-12-10T11:12:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-ci",
+              "hookName": "CI Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 1"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "seq": 5,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:12:02Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Still running CI checks."
+              }
+            ]
+          },
+          {
+            "id": "m6",
+            "seq": 6,
+            "role": "user",
+            "timestamp": "2026-12-10T11:13:00Z",
+            "metadata": {
+              "type": "hook_wake",
+              "hookId": "h-ci",
+              "hookName": "CI Poll",
+              "reason": "dispatched"
+            },
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "Tick 2"
+              }
+            ]
+          },
+          {
+            "id": "m7",
+            "seq": 7,
+            "role": "assistant",
+            "timestamp": "2026-12-10T11:13:03Z",
+            "contentBlocks": [
+              {
+                "type": "text",
+                "text": "All CI checks passed and the release PR is ready to merge."
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "delivery": {
+          "frameKind": "timeline_delta",
+          "replaceFromSeq": 2,
+          "hasOlder": true,
+          "nextCursorBeforeSeq": 2
+        },
+        "items": [
+          {
+            "kind": "request",
+            "id": "request-m2",
+            "startSeq": 2,
+            "endSeq": 2,
+            "messageId": "m2",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m3",
+            "startSeq": 3,
+            "endSeq": 3,
+            "inputMessageId": "m2",
+            "messageIds": [
+              "m3"
+            ]
+          },
+          {
+            "kind": "updates",
+            "id": "updates-m4",
+            "startSeq": 4,
+            "endSeq": 7,
+            "totalSectionCount": 2,
+            "visibleUpdateCount": 2,
+            "failureCount": 0,
+            "recentSenders": [
+              {
+                "kind": "hook",
+                "label": "CI Poll",
+                "count": 2
+              }
+            ],
+            "surfacedSectionIds": [
+              "update-m6"
+            ]
+          },
+          {
+            "kind": "reply",
+            "id": "surfaced-update-m6",
+            "startSeq": 7,
+            "endSeq": 7,
+            "inputMessageId": "m6",
+            "messageIds": [
+              "m7"
+            ],
+            "surfacedFrom": "update-m6",
+            "surfacedReason": "closing"
+          }
+        ],
+        "olderPageItems": [
+          {
+            "kind": "request",
+            "id": "request-m0",
+            "startSeq": 0,
+            "endSeq": 0,
+            "messageId": "m0",
+            "fromAgent": false
+          },
+          {
+            "kind": "reply",
+            "id": "reply-m1",
+            "startSeq": 1,
+            "endSeq": 1,
+            "inputMessageId": "m0",
+            "messageIds": [
+              "m1"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

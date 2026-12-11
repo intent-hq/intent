@@ -52,6 +52,7 @@ wire fixtures. It is not a shipped-version claim.
 | §10 Thin-Client Guidance (10.1–10.4) | [10-thin-client.md](./10-thin-client.md) |
 | Owner-backend Keychain v1 payload, shared fixtures and distribution (separate from daemon RPC) | [backend-keychain.md](./backend-keychain.md) |
 | Suggested-prompts block cases shared by the desktop, daemon and iOS parsers (test contract, not wire) | [suggested-prompts.md](./suggested-prompts.md) |
+| Condensed timeline classification and surfacing cases shared by daemon and clients (test contract, prepared) | [condensed-timeline.md](./condensed-timeline.md) |
 
 The [phase 1 node contract](./methods/nodes.md) is a prepared, unimplemented
 extension with capability-gated additions and a separately staged CoW removal.
@@ -177,7 +178,7 @@ canonical change here first, then re-export each copy.
 
 | Provenance | Copy | Used by |
 |---|---|---|
-| `commit` | Exact bytes plus a lock naming the full monorepo commit and the copy's SHA-256 hashes. Component CI runs `verify` against the monorepo at that commit. | [suggested-prompts](./suggested-prompts.md#distribution), [backend-keychain](./backend-keychain.md#distribution-and-verification) |
+| `commit` | Exact bytes plus a lock naming the full monorepo commit and the copy's SHA-256 hashes. Component CI runs `verify` against the monorepo at that commit. | [suggested-prompts](./suggested-prompts.md#distribution), [backend-keychain](./backend-keychain.md#distribution-and-verification), [condensed-timeline](./condensed-timeline.md#distribution) |
 | `commit`, single file | One file of exact bytes, under any name, plus a lock with its `fileSha256`. The lock alone marks the copy as adopted. | intentd's scripts-compact, note-truncated-read, checkout-repo-config and event-stream-recovery copies; cloudlands-fe's turn-start copy; hello-capabilities copies in intentd and cloudlands-fe, adopted after the docs land (`scripts/<name>-contract.mjs`) |
 | `revision` | One JSON file carrying the canonical file's integer `revision`. A case change bumps it. | browser-routing (`scripts/browser-routing-contract.mjs`) |
 

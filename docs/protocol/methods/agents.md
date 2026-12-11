@@ -12,6 +12,8 @@ The largest namespace. Every `agent.*` method is served daemon-primary by `inten
 | agent.listActive *(v4.1)* | — (daemon-global; accepts an empty params object, no `workspaceId`) | { streams: [{ agentId, sessionId, workspaceId, startTime }] } — the daemon-global list of **mid-turn** agents, served from the runtime manager's in-memory busy set (never a persisted-workspace/session scan; monorepo#1395 — the cheap poll behind "which agents are streaming right now?"). `sessionId` mirrors `agentId` (one session per agent). `startTime` is **epoch milliseconds** (i64, not RFC-3339): derived from the session's `updated_at`, which the turn-claim (`try_begin`) touches when the Active transition persists — so it approximates the current turn's start without a dedicated column (claim-time semantics; the wire name is part of the 4.1 contract). Entries are sorted by `agentId`; a busy agent whose session row is gone (e.g. a concurrent `agent.delete` mid-turn) is skipped rather than failing the response. `{ "streams": [] }` when no manager is attached or nothing is mid-turn. |
 | agent.get | agentId (req), workspaceId? | { agent: AgentLite } — same projection as agent.list (including the intentd#786 live-turn preview overlay on `lastAgentResponse`/`digest`, the intentd#807 `lastMessageRole?` field with its live-turn flip, the intentd#1039 `lastMessageId?` field (deliberately no live-turn overlay), the STAB-125 `turnInFlight`/`lastStreamActivityAt` turn-liveness fields, and the derived monorepo#940 `sessionCorrupted?` flag) — including the `metadata.initialMessage` strip: the field is deliberately absent here too, not just on `agent.list` rows ([intent-hq/intentd#1542](https://github.com/intent-hq/intentd/pull/1542) extended the monorepo#2932 carve-out to the whole projection; the persisted value is served by `agent.getSession` only — see the agent.list row) — **plus the detail-only fields the intent#5383 strip removes from list rows** (`harnessFeatures`, `effortLevels?`, `contextReferences?`, `fileBlocks?`, `stats?`, `metadata.pendingProposals?`, `metadata.proposalResolutions?` — all served here exactly as before; see the detail-only strip block on the agent.list row), and **without** the intentd#1422 list-row preview cap or its intent#5383 row-budget extension (the deliberate list/detail asymmetry; see the list-row preview cap block on the agent.list row): `lastAgentResponse` / `lastUserMessage` / `digest` / `metadata.completionReport` / `metadata.attentionRequestReason` / `name` / `model` are served at full length here, and `lastToolUse` is served as the persisted preview unchanged — still bounded by its write-time 2 KiB slim-projection budget (with the `{ name, input?, inputTruncated?, inputBytes? }` flags contract), just never the tighter 400-byte list re-cap; -32602 with `error.data.code: "not-found"` if not found (falls back to disk) |
 | agent.getConversation | agentId (req), limit?: number, nextToken?: string, aroundMessageId?: string, aroundIndex?: number, projection?: "slim", workspaceId? | { agentId, messages, truncated, totalMessages, nextToken, turnInFlight, lastStreamActivityAt } — details below the table. |
+| agent.getCondensedTimeline *(prepared, condensed timeline)* | agentId (req), limit?: number, nextToken?: string, aroundMessageId?: string, aroundSeq?: number, includeInProgress?: boolean, workspaceId? | { agentId, classifierVersion, items, totalMessages, hasOlder, nextToken, prevToken?, turnInFlight, lastStreamActivityAt, seekTarget? } — visual condensed timeline page bounded by `SLIM_PAGE_BUDGET_BYTES`; gated by `condensedTimeline: 1`. See [Condensed timeline pagination (prepared)](#condensed-timeline-pagination-prepared). |
+| agent.getCondensedGroup *(prepared, condensed timeline)* | agentId (req), startSeq (req), endSeq (req), detail?: "headers" \| "messages", limit?: number, nextToken?: string, aroundMessageId?: string, includeBookkeeping?: boolean, workspaceId? | { agentId, startSeq, endSeq, sections, totalSections, nextToken, prevToken? } (`detail: "headers"`, default) or { agentId, startSeq, endSeq, messages, nextToken, truncated } (`detail: "messages"`) — lazy two-level expansion of a collapsed `updates` stub or `omittedActivity` range; gated by `condensedTimeline: 1`. See [Condensed timeline pagination (prepared)](#condensed-timeline-pagination-prepared). |
 | agent.getMessageBlock *(v7.2)* | agentId (req), messageId (req), blockId (req), workspaceId?, offset? *(capped block reads)*, maxBytes? *(capped block reads)* | { block, truncated, field, encoding, totalBytes, nextOffset } — `truncated` … `nextOffset` with the capped-block-read capability; details below the table (see "Capped and paged block reads"). |
 | agent.listUserMessages *(v7.4)* | agentId (req), previewChars?: number, limit?: number, nextToken?: string, workspaceId? | { agentId, items: [{ id, preview, createdAt, metadata?, metadataOmitted?, metadataBytes? }], total, nextToken } — paged by default (100 rows, max 500, 480,000-byte page budget); details below the table. |
 | agent.getCreationPreferences | workspaceId (req) | { specialistId?: string or null } — last explicitly remembered manual specialist in this workspace. Missing means no preference; null means General. Shared by clients and durable across daemon restart. No provider, model, or effort is remembered. Workspace membership required. |
@@ -3606,3 +3608,141 @@ A name derived from the specialist display name is generated (`nameExplicitlySet
 false`); an explicit user name retains the existing protection against guarded
 opening-turn renames. Generated names may receive the first-message task-naming
 instruction independently of workspace naming.
+
+### Condensed timeline pagination (prepared)
+
+Gated by exact integer `server.capabilities.condensedTimeline: 1` (also returned by
+`system.capabilities`; see [§5.17](./client-hello.md)). Paginates an agent's transcript
+by **visual condensed timeline items** (`request`, `reply`, `updates`, `notice`) instead
+of raw `agent_message` rows, eliminating window-edge decollapsing and avoiding hydration
+of folded automated wake bodies. `agent.getConversation` stays unchanged and byte-identical
+for full/raw transcript reads, MCP bindings, and legacy clients.
+
+**Canonical ownership & parity.** The daemon resolves every classification input from
+`agent_session` and `agent_message`: `parent_agent_id` (`fromAgent` parent requests),
+`provider` (`claude-code` `reasoningAsText`), active `pending_questions_message_id` and
+`pending_proposals` (`promotedMessageIds`), `turn-failure` echo folding and contiguous
+failure runs, `unansweredHuman` breakout, bookkeeping wake exclusion, structured wake
+failure counts, and closing/standout reply surfacing. Shared canonical test cases live in
+[`docs/protocol/condensed-timeline.md`](../condensed-timeline.md) and
+[`docs/protocol/fixtures/condensed-timeline/v1/cases.json`](../fixtures/condensed-timeline/v1/cases.json).
+Clients own presentation copy/i18n, sticky layout sections, intra-reply `ResponseActivity`
+leaf filtering, live `Worked for` clocks, disclosure state, and active recovery-card
+deduplication.
+
+#### `agent.getCondensedTimeline`
+
+Workspace-scoped read (same authorization scope as `agent.getConversation`; `bounded`
+payload class, enforced to `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes).
+
+- **Params:** `agentId` (required), `workspaceId?`, `limit?` (integer clamped to `[1, 100]`,
+  default `20`, counting visible timeline items; pure-bookkeeping `updates` stubs with
+  `visibleUpdateCount == 0` do not consume `limit`), `nextToken?` (opaque base64 cursor from
+  a prior `nextToken` or `prevToken`), `aroundMessageId?`, `aroundSeq?` (non-negative
+  integer, clamped to `[0, maxSeq]`), `includeInProgress?` (boolean, default `false`).
+  `nextToken`, `aroundMessageId`, and `aroundSeq` are mutually exclusive (`-32602`).
+  An unknown `aroundMessageId` returns `-32602`; an unknown `agentId` or `workspaceId`
+  mismatch fails closed with `-32602` (`data.code: "not-found"`).
+- **Result:** `{ agentId, classifierVersion, items, totalMessages, hasOlder, nextToken, prevToken?, turnInFlight, lastStreamActivityAt, seekTarget? }`.
+  `classifierVersion` is a positive integer (currently `1`). `items` are ordered
+  chronologically (`startSeq` ascending). An `updates` stub together with all of its
+  immediately following surfaced sibling `reply` items forms an **indivisible pagination
+  and byte-budget eviction unit**: pages never split a `reply`, a `failureRun`, or an
+  `updates` stub from its surfaced replies. Surfaced replies are the sole case where an
+  item's `[startSeq, endSeq]` nests inside the preceding item's `[startSeq, endSeq]`;
+  all other consecutive items have strictly disjoint, increasing `seq` spans. `prevToken`
+  is present only on seek and forward-continuation pages (same rule as `agent.getConversation`).
+- **Cursors:** Opaque base64 JSON anchored on canonical `agent_message.seq` boundaries
+  of atomic pagination units (append-stable under tail appends). Malformed or mismatched
+  cursors return `-32602`.
+- **`CondensedTimelineItem` variants** (every item carries `kind`, deterministic `id`,
+  and inclusive `startSeq` / `endSeq`):
+  - `request`: `{ kind: "request", id, startSeq, endSeq, message, fromAgent? }` — slim
+    `AgentMessage` with served `author`; `fromAgent: true` when sent by `parent_agent_id`.
+  - `reply`: `{ kind: "reply", id, startSeq, endSeq, inputMessageId?, inputSeq?, messages, isStreaming?, surfacedFrom?, surfacedReason?, surfacedTrigger?, workSummary?, omittedActivity?, omittedMessages? }`.
+    `surfacedFrom` (`"update-<wakeId>"`), `surfacedReason` (`"closing" | "standout"`), and
+    `surfacedTrigger` (`CondensedUpdateHeader`) are present when lifted from an `updates`
+    stub. `workSummary` carries `{ durationMs?, toolCount, thinkingCount, messageCount }`
+    covering the whole reply (including any rows folded into `omittedActivity` or
+    `omittedMessages`).
+    **Aggregate reply byte bound (direct and surfaced replies):** Every reply item obeys
+    `SLIM_PAGE_BUDGET_BYTES` (480,000 bytes) in two stages so individually under-budget
+    messages cannot push a combined reply over budget:
+    1. *Tool-only folding (`omittedActivity`):* If the reply exceeds its remaining budget,
+       the daemon retains authored text, persistent-output/notice messages, and the final
+       message in `messages`, and folds earlier/intermediate tool-only (and non-authored
+       thinking-only) rows into `omittedActivity: { startSeq, endSeq, messageCount }`.
+    2. *Retained-message prefix omission (`omittedMessages`):* If retained authored or
+       persistent-output rows still exceed the reply's budget (for example, multiple
+       individually under-budget assistant text rows totaling > 480,000 bytes), the daemon
+       omits the earliest retained rows into `omittedMessages: { startSeq, endSeq, messageCount }`
+       covering `[reply.startSeq, firstRetainedSeq - 1]` — subsuming any earlier
+       `omittedActivity` rows in that prefix so `omittedMessages` and `omittedActivity` are
+       strictly disjoint (`omittedMessages.endSeq < omittedActivity.startSeq` when both
+       appear). A direct reply always retains at least its final message in `messages`,
+       capped via the existing `agent.getConversation` single-message slim truncation
+       (`textTruncated: true` / `bodyOmitted: true`, retrievable via `agent.getMessageBlock`).
+    Every row omitted in `omittedActivity` or `omittedMessages` (for both direct replies and
+    surfaced replies) is retrievable via `agent.getCondensedGroup` (`detail: "messages"`,
+    strictly bounded to `[startSeq, endSeq]` and paginated within `SLIM_PAGE_BUDGET_BYTES`).
+  - `updates`: `{ kind: "updates", id, startSeq, endSeq, totalSectionCount, visibleUpdateCount, failureCount, recentSenders, otherSenderCount, firstTimestamp, lastTimestamp, pendingInputMessageId?, surfacedSectionIds?, surfacedTruncated?, singleSection?, liveSection?, chunked? }`.
+    `visibleUpdateCount` excludes pure bookkeeping wakes (`agent:idle` / `agent:completed`
+    with no follow-up assistant/tool messages, no surfaced reply, and no failure).
+    `recentSenders` is newest-first deduplicated `{ kind, label, agentId?, count }`
+    (at most 5 entries, overflow in `otherSenderCount`), where `kind` is one of
+    `"workspace" | "agent" | "chief" | "hook" | "pr" | "script" | "archive" | "system"`.
+    `singleSection` carries a `CondensedUpdateHeader` only when `visibleUpdateCount === 1`.
+    `liveSection` (present only on tail pages with `includeInProgress: true` when the final
+    update section is actively streaming) carries `{ id, inputMessageId, startSeq, endSeq, sender, message }`
+    where `message` is the slim serve-time in-flight assistant row (`inProgress: true`).
+    `surfacedSectionIds` names sections whose replies render as sibling `reply` items
+    immediately below the stub.
+    **Oversized `updates` + surfaced-replies unit:** If an indivisible `updates` stub plus
+    its surfaced sibling replies still exceeds `SLIM_PAGE_BUDGET_BYTES` after per-reply
+    Stages 1–2, the daemon defers inline `messages` on the oldest surfaced replies first
+    (`messages: []`, `omittedMessages: { startSeq, endSeq, messageCount }`, keeping
+    `surfacedTrigger` and `workSummary` so clients can hydrate them via
+    `agent.getCondensedGroup` `detail: "messages"`), while preserving the newest surfaced
+    reply's closing message inline (bounded to fit). If even compacted surfaced shells plus
+    stub metadata exceed `SLIM_PAGE_BUDGET_BYTES`, oldest surfaced shells fold back into the
+    `updates` stub, `surfacedSectionIds` is trimmed to the retained shells, and
+    `surfacedTruncated: true` is set (every surfaced section remains discoverable with
+    `replySurfaced: true` via `agent.getCondensedGroup` `detail: "headers"`).
+    `chunked: true` appears only when a single request scope exceeds the daemon's per-scope
+    safety cap (20,000 rows).
+  - `notice`: `{ kind: "notice", id, startSeq, endSeq, noticeKind, message, failureRun? }`.
+    `noticeKind` is one of `"turn-failure" | "blocker-report" | "discussion-request" | "interruption" | "model-changed" | "goal-command" | "context-compaction" | "other"`.
+    For `noticeKind: "turn-failure"`, `message` is the earliest (anchor) failure row
+    (`failureRun.records[0]`), `startSeq` includes its folded echo (`anchor.seq - 1`) when
+    present, and `failureRun` carries `{ recordedFailureCount, foldedEchoCount, latestReason, latestTimestamp, records, recordsTruncated }`
+    with `records` capped at the newest 20 inline entries (`{ messageId, seq, reason, timestamp, echoMessageId? }`).
+- **`seekTarget` (seek calls only):** `{ messageId, seq, itemId, itemKind, sectionId?, sectionStartSeq?, sectionEndSeq?, foldedEchoOfMessageId? }`,
+  enabling clients to locate, expand, and highlight a message inside a collapsed `updates`
+  stub or folded `turn-failure` echo.
+- **Byte budget:** Serialized `items` are bounded by `SLIM_PAGE_BUDGET_BYTES` (480,000
+  bytes) from the page anchor (`Newest` for backward, `Oldest` for forward, `Target` for
+  seek; at least the anchor unit always serves), re-minting `nextToken` / `prevToken` at
+  evicted unit boundaries.
+
+#### `agent.getCondensedGroup`
+
+Workspace-scoped read (`bounded` payload class, `SLIM_PAGE_BUDGET_BYTES = 480,000` bytes)
+for lazy two-level expansion of a collapsed `updates` stub, `omittedActivity` range, or
+`omittedMessages` range (on both direct replies and surfaced replies).
+
+- **Params:** `agentId` (required), `startSeq` (required non-negative integer), `endSeq`
+  (required integer `>= startSeq`), `detail?` (`"headers"` default, or `"messages"`),
+  `limit?` (clamped `[1, 200]`, default `50`), `nextToken?`, `aroundMessageId?` (`headers`
+  mode only; mutually exclusive with `nextToken`), `includeBookkeeping?` (boolean, default
+  `false`, `headers` mode only), `workspaceId?`.
+  Validation: `endSeq < startSeq`, an invalid `detail` value, combining `aroundMessageId`
+  with `nextToken` or with `detail: "messages"`, or an `aroundMessageId` that does not
+  exist within `[startSeq, endSeq]` all return `-32602`.
+- **`detail: "headers"` result:** `{ agentId, startSeq, endSeq, sections, totalSections, nextToken, prevToken? }`,
+  where each `CondensedUpdateHeader` carries `{ id: string, inputMessageId: string, startSeq: number, endSeq: number, kind: "workspace" | "agent" | "chief" | "hook" | "pr" | "script" | "archive" | "system", sender: { kind, label: string, agentId?: string }, preview: string | null, timestamp: string, hasFailure: boolean, hasReply: boolean, replySurfaced: boolean, isBookkeeping: boolean, messageCount: number }`.
+  Served from compact timeline metadata without reading `agent_message.content` or
+  `agent_message_payload`.
+- **`detail: "messages"` result:** `{ agentId, startSeq, endSeq, messages, nextToken, truncated }`,
+  returning slim-projected `AgentMessage[]` strictly within `[startSeq, endSeq]` through
+  the same author, thumbnail, slim-projection, and `SLIM_PAGE_BUDGET_BYTES` pipeline as
+  `agent.getConversation`.

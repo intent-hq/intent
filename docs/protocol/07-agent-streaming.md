@@ -127,7 +127,7 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
 
 - **Methods:** `chat.subscribe` / `chat.unsubscribe`, intercepted on the subscription fast-path
   before the JSON-RPC dispatcher (like `events.subscribe`). `params` is
-  `{ agentId, limit?, sinceMessageId?, historyDelivery?, deltaEncoding?, projection?, replaceGroup?, workspaceId? }` — a missing/empty `agentId` is a
+  `{ agentId, limit?, sinceMessageId?, sinceSeq?, historyDelivery?, deltaEncoding?, projection?, timeline?, replaceGroup?, workspaceId? }` — a missing/empty `agentId` is a
   `-32602` error.
   `chat.subscribe` returns `{ subscriptionId }`, then
   pushes a seq-0 `subscription.push` **snapshot**, then ordered **deltas** (seq 1, 2, …).
@@ -211,6 +211,79 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
   Clients that omit `historyDelivery` never receive `history` frames. This keeps
   desktop and iOS adoption independent; requesting a different `limit` alone does
   not opt a client into progressive history.
+- **Condensed timeline mode (prepared additive contract; gated by `condensedTimeline: 1`).**
+  `timeline` accepts `"raw"` (default when absent or `null`) or `"condensed"`. Any other
+  value or type returns `-32602`. Parameter validation in condensed mode: `limit` accepts
+  an integer in `1..=100` (default `20`; invalid type or out-of-range returns `-32602`,
+  never clamped); combining `sinceSeq` with `sinceMessageId`, passing `sinceSeq` in `"raw"`
+  mode, or passing `historyDelivery: "progressive"` in `"condensed"` mode returns `-32602`.
+  When `timeline: "condensed"` is active:
+  - **Initial seq-0 snapshot** carries `timeline: "condensed"`, `classifierVersion` (positive
+    integer, currently `1`), `items: CondensedTimelineItem[]` (newest `limit` visible
+    timeline items, bounded by `SLIM_PAGE_BUDGET_BYTES`), `hasOlder`, `nextToken`,
+    `totalMessages`, activity flags (`isResponding`, `turnInFlight`,
+    `lastStreamActivityAt`, …), and any in-flight live-turn overlay.
+  - **In-flight streaming** continues emitting unchanged `kind: "delta"` `ChatBlockEntity`
+    frames (`textDelta` in incremental mode, tool-call updates, 256 KiB conflation buffer)
+    for the active live turn, with zero mid-turn timeline database writes.
+  - **Settlement reconciliation (`kind: "timeline_delta"`) & oversized-tail reset:** when a
+    message persists (`agent:message`), a turn completes (`agent:stream:end`), or promoted
+    pending questions/proposals change within the tail request scope, the daemon re-projects
+    only the tail request scope (`[replaceFromSeq, MAX(seq)]`) and applies the same
+    per-unit byte bounds as `agent.getCondensedTimeline` (`omittedActivity`,
+    `omittedMessages`, and surfaced-reply deferral, §5.5):
+    - **Fits in one frame (`<= SLIM_PAGE_BUDGET_BYTES`):** the daemon pushes
+      `kind: "timeline_delta"` with
+      `timelineDelta: { replaceFromSeq, items, hasOlder, nextToken, totalMessages, turnInFlight }`,
+      where `hasOlder` and `nextToken` describe the exact pagination boundary immediately
+      before `replaceFromSeq` (`hasOlder: false, nextToken: null` when no visible item
+      precedes `replaceFromSeq`; otherwise a standard `agent.getCondensedTimeline` backward
+      cursor anchored before `replaceFromSeq`). Clients anchored at the live tail
+      (`prevToken == null`) apply the following atomic reducer:
+      1. Delete resident items with `startSeq >= replaceFromSeq` and append `items`.
+      2. **Cursor reconciliation:** if the client still holds older resident items strictly
+         before `replaceFromSeq` (`oldestResidentSeq < replaceFromSeq`), keep those older
+         items and the client's existing `hasOlder` / `nextToken` untouched. Otherwise
+         (`resident` was empty, or `replaceFromSeq <= oldestResidentSeq` — for example,
+         when a count-limited initial snapshot started inside the current request scope
+         and this delta expanded the resident window back to `replaceFromSeq`), adopt
+         `timelineDelta.hasOlder` and `timelineDelta.nextToken` so scrolling up never
+         re-fetches items now resident.
+      3. **In-flight older-page race guard:** when a prior `agent.getCondensedTimeline`
+         older-page response returns, discard it if its request `nextToken` no longer
+         matches the client's current `nextToken` (or drop any returned items with
+         `startSeq >= resident[0].startSeq`), so an older fetch cannot duplicate or
+         regress already-updated items.
+      Clients viewing a seeked historical window (`prevToken != null`) do not splice
+      live-tail `timeline_delta` frames into that historical slice.
+    - **Exceeds one frame (`> SLIM_PAGE_BUDGET_BYTES`), hits the 20,000-row safety cap, or
+      follows a non-tail mutation (`agent.editAndRegenerate`, `agent.replaceMessages`,
+      `truncatedCount`/`replacedCount`):** the daemon MUST NOT emit an oversized or
+      partially-evicted `timeline_delta` (which would leave an unrecoverable gap). Instead
+      it emits a bounded replacement `kind: "snapshot"` carrying `timeline: "condensed"`,
+      `resumed: false`, `items` anchored on `Newest` within `SLIM_PAGE_BUDGET_BYTES`
+      (always retaining at least the newest atomic unit), fresh `hasOlder` and `nextToken`
+      anchored immediately before `items[0].startSeq`, `totalMessages`, and live activity
+      flags. Clients handle it with the same reset reducer as transcript invalidation and
+      lag recovery: discard all resident items and prior cursors (`nextToken` /
+      `prevToken`), hydrate from `snapshot.items`, and adopt `snapshot.hasOlder` /
+      `snapshot.nextToken` so scrolling up pages smoothly back through every evicted tail
+      item and earlier history.
+  - **Resume & mode switching**: `sinceSeq` (non-negative integer, condensed mode only)
+    resumes with a seq-0 `kind: "snapshot"` carrying `timeline: "condensed"`,
+    `resumed: true`, `replaceFromSeq`, the updated tail-scope `items`, and the exact
+    older-boundary `hasOlder` / `nextToken` anchored immediately before `replaceFromSeq`
+    when `sinceSeq` lies inside the current tail scope with no truncation/replacement
+    **and** the resumed suffix fits within `SLIM_PAGE_BUDGET_BYTES`; clients apply the
+    same splice + cursor-reconciliation rule as `timeline_delta` above (keeping existing
+    older items and `hasOlder` / `nextToken` when `oldestResidentSeq < replaceFromSeq`,
+    or adopting the frame's `hasOlder` / `nextToken` when `replaceFromSeq <= oldestResidentSeq`).
+    Otherwise the daemon emits a full bounded condensed seq-0 `kind: "snapshot"` with
+    `resumed: false`, `hasOlder`, and `nextToken`.
+    Switching between condensed and raw views re-calls `chat.subscribe` with the same
+    `replaceGroup` and the new `timeline`.
+  - **Compatibility:** older daemons ignore `timeline` and omit `condensedTimeline: 1`;
+    clients must only send `timeline: "condensed"` when `server.capabilities.condensedTimeline === 1`.
 - **Slim projection (the wire default since v8.0; introduced opt-in within v7.1 —
   [intent-hq/intentd#1304](https://github.com/intent-hq/intentd/pull/1304)).** Every
   subscription serves the same bounded tool/image block projection as
@@ -937,6 +1010,38 @@ text has grown past the page budget is sent as the same preview — a prefix plu
 `textTruncated: true` / `textBytes` — on every later chunk and in a degraded terminal frame; the
 full text is read through `agent.getMessageBlock`, which resolves the in-flight turn. Incremental
 mode is unchanged (fragments are already small).
+
+#### timeline_delta frame (prepared condensed timeline settlement)
+
+```json
+{ "jsonrpc":"2.0","method":"subscription.push","params":{
+  "subscriptionId":"sub-condensed","kind":"timeline_delta","seq":7,
+  "timelineDelta":{
+    "replaceFromSeq":500,
+    "items":[ /* canonical CondensedTimelineItem[] covering [500, MAX(seq)] */ ],
+    "hasOlder":true,
+    "nextToken":"<opaque cursor before seq 500>",
+    "totalMessages":525,
+    "turnInFlight":false } } }
+```
+
+`hasOlder` and `nextToken` on `timelineDelta` describe the pagination boundary immediately
+before `replaceFromSeq`. When `oldestResidentSeq < replaceFromSeq`, clients retain their
+older resident items and existing `hasOlder` / `nextToken`; when
+`replaceFromSeq <= oldestResidentSeq` (the delta expanded the resident window back to
+`replaceFromSeq`), clients adopt `timelineDelta.hasOlder` and `timelineDelta.nextToken`
+and reject any stale in-flight older-page response whose request cursor no longer matches.
+
+Bounded by `SLIM_PAGE_BUDGET_BYTES` (480,000 bytes). Each item in `items` first applies
+the `agent.getCondensedTimeline` per-unit bounds (`omittedActivity`, `omittedMessages`, and
+surfaced-reply deferral, §5.5). If the entire settled suffix `[replaceFromSeq, MAX(seq)]`
+still exceeds `SLIM_PAGE_BUDGET_BYTES` (for example, a scope with many surfaced replies or
+multiple large direct replies), the daemon does **not** send a truncated `timeline_delta`
+and instead emits a bounded replacement `kind: "snapshot"` frame (`timeline: "condensed"`,
+`resumed: false`) anchored on `Newest` with freshly minted `hasOlder` and `nextToken`
+immediately before `items[0].startSeq`. Clients receiving `resumed: false` discard all
+resident items and prior pagination cursors (`nextToken` / `prevToken`) and rehydrate from
+the snapshot, preserving lossless upward pagination across every evicted item.
 
 ### 7.2 Interrupted partial-turn persistence
 

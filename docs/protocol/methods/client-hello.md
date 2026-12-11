@@ -121,6 +121,16 @@ and the PR-to-workspace link recording behind it. Clients offer the
 "Open in Original Workspace" link action only for exact integer `1`; older daemons
 omit it. Read it per connection.
 
+**Condensed timeline pagination (prepared).** Exact integer
+`server.capabilities.condensedTimeline: 1`, also returned by `system.capabilities`,
+gates the [condensed timeline pagination contract](./agents.md#condensed-timeline-pagination-prepared):
+`agent.getCondensedTimeline`, `agent.getCondensedGroup`, and
+`chat.subscribe { timeline: "condensed" }` with `kind: "timeline_delta"` settlement
+patches ([§7.1](../07-agent-streaming.md)). Clients use daemon-side condensed timeline
+pagination only when exact integer `1` is present on the admitted connection; missing,
+malformed, or unknown values fall back to `agent.getConversation` and raw `chat.subscribe`.
+It is support discovery, not caller authority: workspace read scope still applies.
+
 The daemon supports a **stable, client-supplied identity** that survives reconnects; the ephemeral
 per-connection id used internally for subscription bookkeeping is retained purely for transport
 bookkeeping and never crosses the wire.
