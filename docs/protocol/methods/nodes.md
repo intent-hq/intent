@@ -2736,11 +2736,11 @@ only, changeable only over the local UDS seat, applied at the next start;
 `--node` and `--orchestrator` together are a startup error. Mode transitions
 follow the one-way upgrade ladder (`node` → `orchestrator` → `regular`):
 switching from `node` to `orchestrator` or `regular`, and from `orchestrator`
-to `regular`, is allowed (restoring local agent execution with no data
-migration); downgrades (`regular → node`, `orchestrator → node`, and
-`regular → orchestrator`) are rejected with `-32602` to protect workspaces and
-in-flight local agents (run `intentd uninstall`, which keeps workspaces on
-disk, to start fresh in a lower mode). A flag wins over
+to `regular`, is allowed with no data migration (transitions to `regular`
+restore local agent execution); downgrades (`regular → node`,
+`orchestrator → node`, and `regular → orchestrator`) are rejected with `-32602`
+to protect workspaces and in-flight local agents (run `intentd uninstall`,
+which keeps workspaces on disk, to start fresh in a lower mode). A flag wins over
 the setting for that process, as `--node` does today.
 
 An orchestrator advertises `remoteMachines: 1` and `machineOrder: 1`. Its
