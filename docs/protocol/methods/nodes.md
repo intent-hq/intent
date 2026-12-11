@@ -423,6 +423,7 @@ interface RemoteMachine {
   observedAt?: string;              // when `capabilities` was reported
   addedAt: string;
   lastConnectedAt?: string;
+  localRunner?: true;               // only on the backend's own local runner (see "Local runners"); absent from older daemons
 }
 ```
 
@@ -1048,7 +1049,13 @@ means a regular daemon gives "This computer" isolated checkouts through a
    `setOrder`, the walk, `remoteMachines.models` and the machine text in an
    agent's prompt do not name it. (Older daemons listed it as an
    ordinary row; removing it only means the next isolated create pairs it
-   again.) Each agent on it gets its own checkout, as on any machine.
+   again.) Its `RemoteMachine` carries `localRunner: true` *(additive)*, in
+   `remoteMachines.list`, the `add` and `refresh` results and
+   `remoteMachine:changed`: a client does not offer a marked machine as a
+   place to start an agent on, since "This computer" stands for it, and
+   still uses the row for the agents that run there. An explicit placement
+   on its machine id is honored. Each agent on it gets its own checkout, as
+   on any machine.
 3. **Use.** Where an isolated create would run on "This computer" (a local
    parent's place, or the "This computer" row of the walk), the backend
    starts and pairs the runner if needed and admits the agent on it as
