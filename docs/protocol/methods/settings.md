@@ -892,7 +892,12 @@ executor credential for it.
   method list. `orchestrator` starts it with orchestration on and local agent
   execution off ([orchestrator mode](./nodes.md#orchestrator-mode)).
   Changeable only over the local UDS seat (WSS updates fail `-32003`); takes
-  effect at the next daemon start. `intentd serve --node` and
+  effect at the next daemon start. Runtime updates follow a one-way upgrade
+  ladder (`node` → `orchestrator` → `regular`): `node → orchestrator`,
+  `node → regular`, `orchestrator → regular`, and same-mode writes succeed;
+  `regular → node` (loses access to workspaces), `orchestrator → node` (loses
+  access to workspaces), and `regular → orchestrator` (may have in-flight local
+  agents) fail `-32602` with a detailed explanation. `intentd serve --node` and
   `intentd serve --orchestrator` select that mode for the process without
   changing the setting.
 

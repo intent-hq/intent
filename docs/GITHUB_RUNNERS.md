@@ -544,6 +544,9 @@ cgroup weights; on a runner-only host, leaving a core or two unpinned is optiona
    `intent-cache-bigmem`); with `--apply` it also sets the three variables in
    every repository of `RUNNER_GROUP_REPOS` (intent, intentd, cloudlands-fe)
    with `gh`. Run it from `main` once the host's config has landed.
+8. **Enable host monitoring** with Grafana Alloy (see [MONITORING.md](./MONITORING.md)):
+   `make monitoring-rollout HOSTS=<host> CREDENTIALS_FILE=<path>`. Do not install
+   Datadog's default agent on runner hosts.
 
 ## Retire a runner host
 

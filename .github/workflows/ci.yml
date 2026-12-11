@@ -445,6 +445,14 @@ jobs:
           # check-set-e-suppressed: a function called in if/||/&& runs with errexit off
           # (a failed copy passed the installer until intent-hq/intent#10552).
           shellcheck -o check-set-e-suppressed infra/runners/*.sh
+      # Host monitoring (infra/monitoring): Grafana Alloy config contract,
+      # credential validator, installer, and rollout against stubbed tools.
+      - name: monitoring test
+        run: |
+          set -euo pipefail
+          python3 -S -B infra/monitoring/test_monitoring.py -v
+          command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+          shellcheck -o check-set-e-suppressed infra/monitoring/*.sh
 
   # shellcheck over scripts/*.sh. Quoting and Bash-3 portability slips in the
   # repo scripts reached main because nothing linted them (intent-hq/intent#5638);
@@ -542,6 +550,7 @@ jobs:
           REQUIRE_BASH3=1 bash scripts/sweep-build-disk.test.sh
           REQUIRE_BASH3=1 python3 -S -B scripts/test_consumer_checks_shell_suites.py
           REQUIRE_BASH3=1 python3 -S -B infra/runners/test_runners.py -v Rollout.test_rollout_runs_under_bash_3
+          REQUIRE_BASH3=1 python3 -S -B infra/monitoring/test_monitoring.py -v RolloutTests.test_rollout_runs_under_bash_3
           "$BASH3_BIN" scripts/rustc-parallel.test.sh
           SUITES
 

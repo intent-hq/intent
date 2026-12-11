@@ -196,7 +196,7 @@ CDP_PORT ?= $(call dev_port_value,CDP_PORT)
 # An explicit INTENTD_SOCKET always takes precedence.
 BRIDGE_PLATFORM ?= $(shell uname -s)
 
-.PHONY: check-app-ui-targets check-provider-profile-bases check-app-guide-sources check-app-guide check-agent-feature-toggles check-keybindings-doc check-transfer-methods check-protocol-status-labels check-doc-links check-note-truncated-read-contract check-browser-routing-contract check-condensed-timeline-contract check-suggested-prompts-contract check-turn-start-contract check-fixture-copies check-agent-worker-contract test-transfer-selection-contract check-transfer-selection-contract check-backend-keychain-contract ports status consumer-checks docs-check check-protocol-catalog check-mcp-bindings mcp-bindings-doc check-makefile-targets check-protocol-field-parity check-rulesets event-catalog-check shipped-in pin-includes release-status runner-rollout rpc agent-eval agent-eval-metrics
+.PHONY: check-app-ui-targets check-provider-profile-bases check-app-guide-sources check-app-guide check-agent-feature-toggles check-keybindings-doc check-transfer-methods check-protocol-status-labels check-doc-links check-note-truncated-read-contract check-browser-routing-contract check-condensed-timeline-contract check-suggested-prompts-contract check-turn-start-contract check-fixture-copies check-agent-worker-contract test-transfer-selection-contract check-transfer-selection-contract check-backend-keychain-contract ports status consumer-checks docs-check check-protocol-catalog check-mcp-bindings mcp-bindings-doc check-makefile-targets check-protocol-field-parity check-rulesets event-catalog-check shipped-in pin-includes release-status runner-rollout monitoring-rollout rpc agent-eval agent-eval-metrics
 ports: ## Print this worktree's resolved development ports
 	@set -- .dev/sandbox/*.json; if [ -e "$$1" ]; then \
 		echo "[ports] Note: these ports are for the next start; read running ports from 'make sandbox-status' or .dev/sandbox/<mode>.json." >&2; \
@@ -439,6 +439,11 @@ release-status: ## Print the release train: latest tags, channel versions, fe da
 # by host (needs root SSH to them). See docs/GITHUB_RUNNERS.md → Install or update.
 runner-rollout: ## Copy infra/runners to each runner host, install, check the image and restart idle slots, stopping at the first failure (HOSTS="intent-ci1 intent-ci2" for some; default every host; REPLACE_CONFIG=1 applies the committed runners.env)
 	@infra/runners/rollout.sh $(if $(filter 1,$(REPLACE_CONFIG)),--replace-config) $(HOSTS)
+
+# Roll this checkout's infra/monitoring (Grafana Alloy -> Grafana Cloud Free)
+# out across the host fleet (needs root SSH). See docs/MONITORING.md.
+monitoring-rollout: ## Roll out Grafana Alloy monitoring to the fleet (HOSTS="..." for a subset; CREDENTIALS_FILE=... pushes /etc/alloy/grafana-cloud.env; UPGRADE=1 upgrades alloy; REMOVE_DATADOG=1 purges Datadog after Alloy is active)
+	@infra/monitoring/rollout.sh $(if $(CREDENTIALS_FILE),--credentials-file "$(CREDENTIALS_FILE)") $(if $(filter 1,$(UPGRADE)),--upgrade) $(if $(filter 1,$(REMOVE_DATADOG)),--remove-datadog) $(HOSTS)
 
 # Build-artifact GC (cargo-sweep). Rust target/ dirs grow without bound as
 # deps and toolchains churn; `sweep` prunes artifacts older than SWEEP_DAYS

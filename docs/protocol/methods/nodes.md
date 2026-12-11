@@ -423,6 +423,7 @@ interface RemoteMachine {
   observedAt?: string;              // when `capabilities` was reported
   addedAt: string;
   lastConnectedAt?: string;
+  localRunner?: true;               // only on the backend's own local runner (see "Local runners"); absent from older daemons
 }
 ```
 
@@ -881,7 +882,7 @@ it starts from depends on its machine's link
 | Child runs on | Parent's machine link at nodeProtocol 13 or later | Older link |
 | --- | --- | --- |
 | The parent's machine | Works in the parent's checkout: both see each other's uncommitted changes at once, as local sub-agents do. The child's work reaches the backend in the parent's `head` and `wip` refs. | The workspace's last commit |
-| Another machine | A copy of the parent's commits and uncommitted changes, pushed when the child is created; later work is not shared, and the child's `head` is merged as usual | The same copy, from the parent's last push (its turn end) |
+| Another machine | The parent's commits, pushed when the child's checkout is set up; uncommitted changes are not copied, later work is not shared, and the child's `head` is merged as usual | The parent's last pushed commits (its turn end) |
 
 The `notice` says which. A child on the parent's machine gets its own private
 temp folder. "The parent's checkout" is the checkout's owner when the parent
@@ -988,13 +989,12 @@ follows the same precedence, with one rule added: **no shared place**.
 
 1. **The parent's place first**, when an agent creates the sub-agent:
    1. a remote parent's machine, or a cloud parent's sandbox: the child runs
-      there in a **new checkout** that starts from a copy of the parent's work,
+      there in a **new checkout** that starts from the parent's commits,
       as a child on another machine does (no `sharedCheckoutOf`);
    2. a parent in a workspace home's checkout: the child gets a new checkout,
-      on the home's machine too. It starts from the home's `home/head` and
-      `home/wip`, which the home is asked to push when the child starts; when
-      that push fails, from the home's last push, and the child's start
-      notice says so;
+      on the home's machine too. It starts from the home's `home/head`, which
+      the home is asked to push when the child starts; when that push fails,
+      from the home's last push, and the child's start notice says so;
    3. a local parent's place, "This computer": only through a
       [local runner](#local-runners) when the backend advertises
       `localRunners: 1`; otherwise it is skipped.
@@ -1002,12 +1002,18 @@ follows the same precedence, with one rule added: **no shared place**.
    exposed machine in a new checkout (as today), a cloud entry as a new sandbox
    (as today).
 
-**Copy of a local parent's work.** Wherever an isolated child of a local
-parent runs (the local runner, an exposed machine or a sandbox), it starts
-from the workspace checkout's commit and uncommitted changes (tracked and
-untracked, ignored files left out), also in each checked-out submodule,
-copied when it is created. The workspace checkout and its index are not
-changed. A workspace with no commit yet cannot be copied: the create fails.
+**Commits only.** A sub-agent in its own checkout starts from its parent's
+**commits**, never from its uncommitted changes, wherever either runs. A
+remote or cloud parent's machine (or the home, for a parent in the home
+checkout) is asked to push first, and the child's checkout and its submodules
+are set up from what it pushed; the backend waits as long as that push takes,
+up to a 10-minute safety cap ([parent's work](../node-link.md#parents-work-on-another-machine)).
+When the push fails or reaches the cap, the child starts from the parent's last pushed commits,
+or the workspace's last commit when it has none, and its notice says so.
+Wherever an isolated child of a local parent runs (the local runner, an
+exposed machine or a sandbox), it starts from the workspace checkout's
+commit, and each checked-out submodule's, read when it is created. A
+workspace with no commit yet cannot be copied: the create fails.
 3. When no row passes, the refusal of the first row tried that refused; when
    nothing refused, `-32602` `placement-unavailable` reason
    `no-isolated-place` with the message "No place can give this agent its own
@@ -1021,8 +1027,10 @@ gives the child a new checkout there instead of the parent's. A new sandbox
 
 **Result.** The child is a placed agent like any other (`runsOn`, `nodeId`,
 `placement`, `effectiveIsolation`). The result's `notice` (also on a batch
-`started` row) says that it has its own checkout, starting from a copy of the parent's work, and that its commits
-reach the parent through its `head` ref, which is merged as usual. A batch
+`started` row) says that it has its own checkout, starting from the parent's commits (uncommitted
+changes are not copied, so a parent commits what the child needs first), and that its commits
+reach the parent through its `head` ref, which is merged as usual. The child's instructions
+say the same about where it starts. A batch
 `held:conflict` row's `reason` adds that delegating the task with
 `isolated: true` runs it in parallel in its own checkout.
 
@@ -1048,7 +1056,13 @@ means a regular daemon gives "This computer" isolated checkouts through a
    `setOrder`, the walk, `remoteMachines.models` and the machine text in an
    agent's prompt do not name it. (Older daemons listed it as an
    ordinary row; removing it only means the next isolated create pairs it
-   again.) Each agent on it gets its own checkout, as on any machine.
+   again.) Its `RemoteMachine` carries `localRunner: true` *(additive)*, in
+   `remoteMachines.list`, the `add` and `refresh` results and
+   `remoteMachine:changed`: a client does not offer a marked machine as a
+   place to start an agent on, since "This computer" stands for it, and
+   still uses the row for the agents that run there. An explicit placement
+   on its machine id is honored. Each agent on it gets its own checkout, as
+   on any machine.
 3. **Use.** Where an isolated create would run on "This computer" (a local
    parent's place, or the "This computer" row of the walk), the backend
    starts and pairs the runner if needed and admits the agent on it as
@@ -2739,8 +2753,14 @@ agent runs on an exposed machine or a cloud machine, chosen from the
 [ordered machine list](#ordered-machine-list). It is the inverse of
 [node mode](#node-mode). The setting follows the same rules as node mode: owner
 only, changeable only over the local UDS seat, applied at the next start;
-`--node` and `--orchestrator` together are a startup error. Switching back to
-`regular` restores today's behaviour with no data migration. A flag wins over
+`--node` and `--orchestrator` together are a startup error. Mode transitions
+follow the one-way upgrade ladder (`node` → `orchestrator` → `regular`):
+switching from `node` to `orchestrator` or `regular`, and from `orchestrator`
+to `regular`, is allowed with no data migration (transitions to `regular`
+restore local agent execution); downgrades (`regular → node`,
+`orchestrator → node`, and `regular → orchestrator`) are rejected with `-32602`
+to protect workspaces and in-flight local agents (run `intentd uninstall`,
+which keeps workspaces on disk, to start fresh in a lower mode). A flag wins over
 the setting for that process, as `--node` does today.
 
 An orchestrator advertises `remoteMachines: 1` and `machineOrder: 1`. Its
@@ -3187,19 +3207,22 @@ How will you use this computer?
 ```
 
 1. Enter selects option 1 (Run Intent here). Scripted installs use the flag
-   `--daemon-mode=full|node` or the environment variable
-   `INTENTD_DAEMON_MODE=full|node` (flag, then variable, then prompt). When
-   setup is not interactive and neither is set, it uses `full`. `full` is the
-   installer name for `daemon.mode: "regular"`. The flag is not `--mode`:
-   `intentd serve --mode` already selects connection locality.
-2. `full` keeps `daemon.mode: "regular"` and does not pair. `node` sets
-   `daemon.mode: "node"` over the local UDS seat, restarts the daemon, then
-   runs `intentd pair --node --tunnel`: the consent prompt, then the network
-   interface picker with the Tailcat tunnel row pre-checked. Setup ends by
-   printing the QR code and the `intent://node` link
-   ([node invites](#node-invites-and-claim)), with the one-line note that the
-   link works once, when it expires, and that `intentd pair --node` makes a new
-   one. A node install never prints the owner `intent://pair` link.
+   `--daemon-mode=full|node|orchestrator` or the environment variable
+   `INTENTD_DAEMON_MODE=full|node|orchestrator` (flag, then variable, then
+   prompt). When setup is not interactive and neither is set, it uses `full`.
+   `full` is the installer name for `daemon.mode: "regular"`. The flag is not
+   `--mode`: `intentd serve --mode` already selects connection locality.
+2. Fresh `node` and `orchestrator` installs pre-seed `config.toml` before the
+   first start so the daemon boots directly in that mode. A fresh `node`
+   install turns the Tailcat tunnel on and runs `intentd pair --node --tunnel`:
+   the consent prompt, then the network interface picker with the Tailcat
+   tunnel row pre-checked. Setup ends by printing the QR code and the
+   `intent://node` link ([node invites](#node-invites-and-claim)), with the
+   one-line note that the link works once, when it expires, and that
+   `intentd pair --node` makes a new one. A node install never prints the owner
+   `intent://pair` link. Re-installs enforce the one-way upgrade ladder
+   (`node → orchestrator → regular`) and reject downgrades with an explanation
+   pointing to `intentd uninstall` (which preserves workspaces on disk).
 3. An unattended node install runs `intentd pair --node --yes --tunnel` and
    prints a tunnel-only node link (empty `host=`, `tc=` present) and the same
    note.
@@ -3701,7 +3724,7 @@ in events, and never returned to renderer processes.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| remoteMachines.transferExport | targetBackendId?, targetBackendName?, includeInvites? (boolean, default `true`) | `{ sourceBackendId, sourceBackendName, runners, cloudEntries, order, strategy }`; when `includeInvites: false` returns a secret-free preview; when `true`, asks each exposed runner over `nodeProtocol 25` (`nodeInvite`) for a single-use 5-minute `intent://node` URI and includes cloud entry `apiKey`s from the secret store |
+| remoteMachines.transferExport | targetBackendId?, targetBackendName?, includeInvites? (boolean, default `true`) | `{ sourceBackendId, sourceBackendName, runners, cloudEntries, order, strategy }`; when `includeInvites: false` returns a secret-free preview; when `true`, asks each exposed runner over `nodeProtocol 25` (`nodeInvite`) for a single-use 5-minute `intent://node` URI and includes cloud entry `apiKey`s from the secret store; `runners` never lists the backend's own [local runner](#local-runners) (older daemons list it as a `failed` or `unreachable` entry: its invite has no route) |
 | remoteMachines.transferImport | runners?, cloudEntries?, order?, strategy?, savedHosts? | `{ runners, cloudEntries, orderApplied, strategyApplied, savedHosts? }`; claims each runner invite (skipping self and already-present non-revoked runners), imports each cloud entry (skipping matching `id` or `(provider, name)`), merges `order` and applies `strategy`, and optionally imports `savedHosts` (`SavedHostInput[]`, producing `SavedHostTransferItem[]`) |
 | savedHosts.list | — | `{ hosts: SavedHost[] }`; metadata only, never returns bearer tokens |
 | savedHosts.upsert | hosts (req, `SavedHostInput[]`, max 256), mode? (`"import"` \| `"sync"`, default `"sync"`), replaceAll? (boolean, default `false`) | `{ items: SavedHostTransferItem[], hosts: SavedHost[] }`; skips entries matching this daemon's own WSS fingerprint; deduplicates by `fp:<FINGERPRINT>`, `addr:<host>:<port>` or `tc:<tcAddress>`; in `"import"` mode keeps existing entries untouched; stores tokens in the secret store under `savedHosts.<id>.token` and emits owner-only `savedHosts:changed` |
