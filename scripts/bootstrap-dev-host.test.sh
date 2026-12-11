@@ -383,6 +383,24 @@ reject_line "bubblewrap:"
 rm -f "$bin_dir/bwrap" "$bin_dir/uname"
 ln -s "$(command -v uname)" "$bin_dir/uname"
 
+# nats-server is optional (intentd's NATS tests skip without it) and reported
+# through intentd's own pinned installer; no installer, no row.
+run_doctor
+reject_line "nats-server:"
+mkdir -p "$intentd_dir/scripts"
+: >"$intentd_dir/scripts/install-nats-server.py"
+write_launcher python3 'case "$*" in *--print-version*) echo 2.15.3 ;; *--check*) [ -f "'"$temp_dir"'/nats-installed" ] ;; *) exit 1 ;; esac'
+run_doctor
+expect_line "[optional] nats-server: v2.15.3 not installed, so intentd's NATS tests skip locally (CI requires them); run make bootstrap-dev-host"
+gaps_without_nats=$(sed -n 's/^Doctor found \([0-9][0-9]*\) required gap(s)\.$/\1/p' "$output")
+: >"$temp_dir/nats-installed"
+run_doctor
+expect_line "[optional] nats-server: v2.15.3 (intentd NATS tests)"
+gaps_with_nats=$(sed -n 's/^Doctor found \([0-9][0-9]*\) required gap(s)\.$/\1/p' "$output")
+[[ "$gaps_with_nats" == "$gaps_without_nats" ]] \
+  || fail "nats-server changed the required gap count: $gaps_without_nats without vs $gaps_with_nats with"
+rm -f "$bin_dir/python3" "$intentd_dir/scripts/install-nats-server.py" "$temp_dir/nats-installed"
+
 # cloudlands-fe pnpm run electron:headless needs xvfb-run on a Linux host with
 # no display: an optional row naming that command, never a required gap, and
 # absent off Linux.

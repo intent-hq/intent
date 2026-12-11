@@ -1001,6 +1001,7 @@ check_all() {
       optional "bubblewrap: $(command -v bwrap) cannot create a sandbox (unprivileged user namespaces blocked?), so make test keeps provider CLIs visible, unlike CI"
     fi
   fi
+  report_nats_server
   if xvfb_needed; then
     if xvfb_ready; then
       optional "xvfb-run: installed (cloudlands-fe pnpm run electron:headless uses it when the host has no display)"
@@ -1418,6 +1419,34 @@ install_xvfb() {
   xvfb_ready || echo "[warn] xvfb-run: still not on PATH after '$install_command'"
 }
 
+# intentd owns the nats-server pin and checksums (scripts/install-nats-server.py,
+# which its CI uses too); an intentd checkout without it reports nothing.
+nats_installer() {
+  local installer="$INTENTD_DIR/scripts/install-nats-server.py"
+  [[ -f "$installer" ]] && command -v python3 >/dev/null 2>&1 || return 1
+  printf '%s\n' "$installer"
+}
+
+# Optional: the NATS fixture tests skip without it locally; intentd CI requires it.
+report_nats_server() {
+  local installer version
+  installer=$(nats_installer) || return 0
+  version=$(python3 -I -B "$installer" --print-version 2>/dev/null) || version=pinned
+  if python3 -I -B "$installer" --check --dir "$CARGO_HOME/bin" >/dev/null 2>&1; then
+    optional "nats-server: v$version (intentd NATS tests)"
+  else
+    optional "nats-server: v$version not installed, so intentd's NATS tests skip locally (CI requires them); run make bootstrap-dev-host"
+  fi
+}
+
+# Best effort: a failed download only leaves the NATS tests skipping.
+install_nats_server() {
+  local installer
+  installer=$(nats_installer) || return 0
+  python3 -I -B "$installer" --dir "$CARGO_HOME/bin" \
+    || echo "[warn] nats-server: $installer failed; intentd's NATS tests skip until it is installed"
+}
+
 # The pinned release binary goes to $CARGO_HOME/bin, which this script already
 # puts on PATH; the archive is verified against the pinned checksum first.
 install_actionlint() {
@@ -1542,6 +1571,7 @@ install_jq
 install_shellcheck
 install_bash3_build_tools
 install_actionlint
+install_nats_server
 install_xvfb
 
 echo
