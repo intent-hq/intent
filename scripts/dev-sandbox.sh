@@ -682,6 +682,9 @@ elif [[ "$mode" == stack ]]; then
       exit 1
     fi
     intentd_bin="$intentd_target_dir/$profile_dir/intentd"
+    if [[ -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && ${SHARED_BUILD_DIR:-1} != 0 && -z ${CARGO_BUILD_BUILD_DIR:-} && -z ${INTENTD_TARGET_DIR:-} && -z ${CARGO_TARGET_DIR:-} && -n ${XDG_CACHE_HOME:-${HOME:-}} ]]; then
+      export CARGO_BUILD_BUILD_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/intent/cargo-build-dir"
+    fi
     echo "[dev-sandbox-stack] Building intentd ($intentd_profile profile, BUILD_JOBS=$build_jobs)..."
     cargo "${build_args[@]}" -p intentd --manifest-path "$intentd_dir/Cargo.toml" --jobs "$build_jobs" || exit $?
   fi

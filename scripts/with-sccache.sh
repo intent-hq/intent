@@ -5,6 +5,7 @@
 set -euo pipefail
 if [[ -z ${RUSTC_WRAPPER+x} && -z ${INTENT_SCCACHE_DISABLED:-} && -n ${SCCACHE_WEBDAV_ENDPOINT:-} ]] &&
   command -v sccache >/dev/null 2>&1; then
-  export RUSTC_WRAPPER=sccache SCCACHE_GHA_ENABLED=false CARGO_INCREMENTAL=0
+  export RUSTC_WRAPPER=sccache SCCACHE_GHA_ENABLED=false CARGO_INCREMENTAL=0 \
+    CMAKE_C_COMPILER_LAUNCHER=sccache CMAKE_CXX_COMPILER_LAUNCHER=sccache
 fi
 exec "$@"

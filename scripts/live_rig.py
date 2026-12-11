@@ -553,10 +553,21 @@ def build_intentd(args: argparse.Namespace) -> Path:
         capture_output=True, text=True,
     ).stdout.strip()
     OUT.say(f"building intentd from {source} ({branch or 'unknown branch'}, {args.build_profile} profile)")
+    build_env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
+    if (
+        not build_env.get("CI")
+        and not build_env.get("GITHUB_ACTIONS")
+        and build_env.get("SHARED_BUILD_DIR", "1") != "0"
+        and not build_env.get("CARGO_BUILD_BUILD_DIR")
+        and not os.environ.get("INTENTD_TARGET_DIR")
+        and not os.environ.get("CARGO_TARGET_DIR")
+    ):
+        cache_base = build_env.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+        build_env["CARGO_BUILD_BUILD_DIR"] = str(Path(cache_base) / "intent" / "cargo-build-dir")
     built = subprocess.run(
         ["cargo", "build", "-p", "intentd", "--manifest-path", str(source / "Cargo.toml"),
          "--jobs", str(args.build_jobs), *flags],
-        env={**os.environ, "CARGO_TARGET_DIR": str(target)},
+        env=build_env,
     )
     if built.returncode != 0:
         raise RigError(f"cargo build failed (exit {built.returncode})")

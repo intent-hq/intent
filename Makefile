@@ -59,6 +59,22 @@ endif
 # INTENTD_DIR as an absolute path; an absolute INTENTD_DIR stays as it is.
 INTENTD_ABS = $(if $(filter /%,$(firstword $(INTENTD_DIR))),$(INTENTD_DIR),$(CURDIR)/$(INTENTD_DIR))
 
+# Shared Cargo intermediate build-dir across local worktrees (Cargo build.build-dir):
+# lets every worktree reuse compiled external crates and C/C++ build scripts
+# while keeping each worktree's final binaries isolated under its own target/.
+# Disabled in CI, when the caller sets an explicit target/build dir, or via
+# SHARED_BUILD_DIR=0.
+SHARED_BUILD_DIR ?= 1
+ifeq ($(CI)$(GITHUB_ACTIONS),)
+ifneq ($(SHARED_BUILD_DIR),0)
+ifeq ($(CARGO_BUILD_BUILD_DIR)$(CARGO_TARGET_DIR)$(CARGO_BUILD_TARGET_DIR),)
+ifneq ($(or $(XDG_CACHE_HOME),$(HOME)),)
+export CARGO_BUILD_BUILD_DIR := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/intent/cargo-build-dir
+endif
+endif
+endif
+endif
+
 # PARALLEL=1: opt-in rustc parallel front end (-Zthreads=PARALLEL_THREADS,
 # default 8) for intentd's own crates in local debug builds, through the
 # scripts/rustc-parallel.sh RUSTC_WRAPPER (CONTRIBUTING.md -> "Parallel
