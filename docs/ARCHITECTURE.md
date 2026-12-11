@@ -2479,10 +2479,19 @@ as one of three kinds:
 |---|---|---|
 | Follows the store | Local locks in front of store ordering (browser pin, question and attention gates, workspace mutations, idempotency, note write lanes, writer slot); task event baselines; the per-frame credential check | The store's CAS, writer lock or lease orders every process; a CAS miss reloads from the row |
 | Per process by nature | Event writer and fan-out (live events are per process); the 2 s attribution-name label cache; the process's claim, token and fence; presence and per-connection stream state; host discovery, TLS and limiter caches; `system.capabilities`; the orchestrator's listener and lease view; feature-crate ports and `AgentManager` maps (owner only) | They describe this process, or no replica-served method reads them |
-| Stale on a replica (fixed) | Guest workspace visibility on event streams ([intentd#4292](https://github.com/intent-hq/intentd/pull/4292)); the legacy owner token ([intentd#4293](https://github.com/intent-hq/intentd/pull/4293), [intentd#4299](https://github.com/intent-hq/intentd/pull/4299)); `system.status` reading the agent manager ([intentd#4300](https://github.com/intent-hq/intentd/pull/4300)) | A replica re-reads a guest's workspace through the store for each event, as it does for members (the owner keeps its 30 s cache and the unshare event); it caches the token 2 s; its `system.status` skips the agent manager |
+| Stale on a replica (fixed) | Guest workspace visibility on event streams ([intentd#4292](https://github.com/intent-hq/intentd/pull/4292)); the legacy owner token ([intentd#4293](https://github.com/intent-hq/intentd/pull/4293), [intentd#4299](https://github.com/intent-hq/intentd/pull/4299)); `system.status` reading the agent manager ([intentd#4300](https://github.com/intent-hq/intentd/pull/4300)) | A replica re-reads a guest's workspace through the store for each event, as it does for members (the owner keeps its 30 s cache and the unshare event); it caches the token 2 s; its `system.status` skips the agent manager and reports the owner's published agent counts (below) |
 
-A replica's `system.status` reports `busyAgents` for the agents it hosts,
-which is none, so it is 0 there; the field keeps its shape.
+A replica's `system.status` reports the owner's `agents`, `maxAgents` and
+`busyAgents` ([intentd#4346](https://github.com/intent-hq/intentd/pull/4346)):
+the owner writes them to the tenant's `tenant_agent_counts` row through the
+owner-only writer when they change (checked every second) and every 15 s
+heartbeat, recording the tenant lease it wrote under and an expiry three
+heartbeats out (database clock). A replica's listener reads the row in its
+background sampler and uses the counts only while that lease is the live
+tenant lease and the row has not expired; otherwise (no owner, an owner that
+stopped publishing or lost its lease) it reports 0. The fields keep their
+shape. A fenced or taken-over owner's write is refused, so it never
+overwrites its successor's counts.
 
 Guest connection caps (`sharing.maxConnectionsPerGuest` /
 `maxGuestConnections`) hold across every process of an orchestrator tenant:
