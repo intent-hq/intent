@@ -633,9 +633,12 @@ capability becomes available. `updateSupported` retains its channel-update meani
   Malformed targets, null, non-string targets, and unknown parameters return `-32602`.
 - The target must be strictly newer than the running daemon; current/older targets,
   unsupported supervision, and overlapping requests return `-32603` immediately.
-  A target below the already-installed version is rejected asynchronously with
-  `targetUpdate.state: "failed"` after acceptance. Parameterless channel requests
-  are rejected while an exact update is active.
+  When `state.json` already records a newer version than the target (for example,
+  staged by an idle update check while the older daemon is still running), a
+  complete installation on disk is preserved without downgrading and activated by
+  the restart-only `SIGHUP`; an incomplete or missing newer installation is
+  rejected asynchronously with `targetUpdate.state: "failed"` after acceptance.
+  Parameterless channel requests are rejected while an exact update is active.
 - Acceptance returns `{ "ok": true, "targetVersion": "0.9.99" }`; it does not mean
   installation succeeded. Installation runs off the connection read loop, using
   platform-derived assets and checksum sidecars from fixed release hosts. Channel
@@ -645,15 +648,15 @@ capability becomes available. `updateSupported` retains its channel-update meani
   During the operation it is `{ "targetVersion": "0.9.99", "state": "installing" }`,
   then `state: "restarting"`. Failure is `{ "targetVersion": "0.9.99", "state": "failed", "message": "…" }`;
   a failed operation may be retried. There is no progress event.
-- After installation the daemon re-verifies the sitter and sends restart-only
+- After installation (or when a complete version at or above the target is already
+  staged on disk) the daemon re-verifies the sitter and sends restart-only
   `SIGHUP`, without a channel check. Clients poll status, tolerate the restart
   disconnect, reconnect using existing credentials/fingerprint, and confirm
-  `system.status.version` matches the requested target by SemVer precedence before
-  reporting success: a reported `v` prefix and build metadata may be ignored, but
-  the release numbers and prerelease identifier must match. The request and
-  acceptance `targetVersion` remain the exact bare release identifier.
-  An unrelated concurrent update may win; a reconnected version mismatch is a
-  failure, not successful completion of the exact request. Polling must be bounded.
+  `system.status.version` is at least the requested target by SemVer precedence
+  (`>= targetVersion`) before reporting success: a reported `v` prefix and build
+  metadata may be ignored, while a reconnected version still older than the target
+  is a failure. The request and acceptance `targetVersion` remain the exact bare
+  release identifier. Polling must be bounded.
 
 #### `pairing.getSelfInfo` (current authenticated person)
 
