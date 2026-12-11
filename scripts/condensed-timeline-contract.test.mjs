@@ -67,6 +67,38 @@ const mutations = {
     };
   },
   'unknown consumer list': (doc) => { doc.consumers = ['intentd']; },
+  'half-present surfacedFrom without surfacedReason': (doc) => {
+    delete byId(doc, 'closing-answer-skips-no-change-note').expect.items[3].surfacedReason;
+  },
+  'orphaned surfaced reply not following updates': (doc) => {
+    const items = byId(doc, 'closing-answer-skips-no-change-note').expect.items;
+    items.push(items.splice(3, 1)[0]);
+    items.splice(3, 0, {
+      kind: 'request',
+      id: 'request-extra',
+      startSeq: 5,
+      endSeq: 5,
+      messageId: 'm5',
+      fromAgent: false,
+    });
+  },
+  'overlapping non-surfaced items': (doc) => {
+    byId(doc, 'unanswered-human-tool-only-stays-grouped').expect.items[1].startSeq = 0;
+  },
+  'mismatched request startSeq': (doc) => {
+    byId(doc, 'unanswered-human-tool-only-stays-grouped').expect.items[0].endSeq = 1;
+  },
+  'blank parentAgentId': (doc) => { doc.cases[0].input.session.parentAgentId = '  '; },
+  'invalid streaming flag': (doc) => { doc.cases[0].input.session.streaming = 'yes'; },
+  'non-object contentBlock': (doc) => { doc.cases[0].input.messages[0].contentBlocks.push('bad'); },
+  'invalid divergences consumer': (doc) => { doc.cases[0].divergences = { web: 'reason' }; },
+  'duplicate recentSenders entry': (doc) => {
+    const u = byId(doc, 'structured-failure-counts-and-senders').expect.items[0];
+    u.recentSenders.push({ kind: 'hook', label: 'CI Watch', count: 1 });
+  },
+  'duplicate reply messageIds': (doc) => {
+    byId(doc, 'unanswered-human-tool-only-stays-grouped').expect.items[2].messageIds.push('m3');
+  },
 };
 
 for (const [name, mutate] of Object.entries(mutations)) {

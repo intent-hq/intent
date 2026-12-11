@@ -459,7 +459,7 @@
               },
               {
                 "kind": "pr",
-                "label": "PR #5616",
+                "label": "intent-hq/cloudlands-fe #5616",
                 "count": 1
               }
             ],
@@ -1044,10 +1044,16 @@
             "metadata": {
               "type": "script_monitor_wake",
               "source": "system",
+              "monitorId": "sm-1",
+              "workspaceId": "ws-1",
+              "scriptId": "script-tests",
+              "runId": "run-1",
               "scriptName": "Unit Tests",
-              "reason": "exited",
+              "reason": "finished",
               "result": {
-                "exitCode": 1
+                "outcome": "failed",
+                "exitCode": 1,
+                "stoppedAt": "2026-12-10T10:19:59Z"
               }
             },
             "contentBlocks": [
@@ -1101,10 +1107,16 @@
             "metadata": {
               "type": "script_monitor_wake",
               "source": "system",
+              "monitorId": "sm-2",
+              "workspaceId": "ws-1",
+              "scriptId": "script-tests",
+              "runId": "run-2",
               "scriptName": "Unit Tests",
-              "reason": "exited",
+              "reason": "finished",
               "result": {
-                "exitCode": 0
+                "outcome": "succeeded",
+                "exitCode": 0,
+                "stoppedAt": "2026-12-10T10:22:59Z"
               }
             },
             "contentBlocks": [
@@ -1139,7 +1151,7 @@
               },
               {
                 "kind": "pr",
-                "label": "PR #42",
+                "label": "intent-hq/intent #42",
                 "count": 1
               }
             ],

@@ -79,7 +79,15 @@ function nonNegInt(value, label) {
   requireValue(Number.isInteger(value) && value >= 0, `${label} must be a non-negative integer`);
 }
 
-function validateItem(item, index, messageIds, maxSeq, caseLabel) {
+function uniqueStrings(list, label) {
+  const seen = new Set();
+  for (const item of list) {
+    requireValue(!seen.has(item), `${label} contains duplicate id ${item}`);
+    seen.add(item);
+  }
+}
+
+function validateItem(item, index, seqById, maxSeq, caseLabel) {
   const label = `${caseLabel}.expect.items[${index}]`;
   object(item, label);
   requireValue(ITEM_KINDS.has(item.kind), `${label}.kind must be one of ${[...ITEM_KINDS].join(', ')}`);
@@ -91,18 +99,27 @@ function validateItem(item, index, messageIds, maxSeq, caseLabel) {
 
   if (item.kind === 'request') {
     keys(item, ['kind', 'id', 'startSeq', 'endSeq', 'messageId', 'fromAgent'], [], label);
-    requireValue(messageIds.has(item.messageId), `${label}.messageId ${item.messageId} not in input.messages`);
+    requireValue(seqById.has(item.messageId), `${label}.messageId ${item.messageId} not in input.messages`);
+    const seq = seqById.get(item.messageId);
+    equal(item.startSeq, seq, `${label}.startSeq`);
+    equal(item.endSeq, seq, `${label}.endSeq`);
     requireValue(typeof item.fromAgent === 'boolean', `${label}.fromAgent must be a boolean`);
     return;
   }
 
   if (item.kind === 'reply') {
     keys(item, ['kind', 'id', 'startSeq', 'endSeq', 'inputMessageId', 'messageIds'], ['surfacedFrom', 'surfacedReason'], label);
-    requireValue(item.inputMessageId === null || messageIds.has(item.inputMessageId),
+    requireValue(item.inputMessageId === null || seqById.has(item.inputMessageId),
       `${label}.inputMessageId must be null or a message id`);
     requireValue(Array.isArray(item.messageIds) && item.messageIds.length > 0,
       `${label}.messageIds must be a non-empty array`);
-    for (const id of item.messageIds) requireValue(messageIds.has(id), `${label}.messageIds contains unknown id ${id}`);
+    uniqueStrings(item.messageIds, `${label}.messageIds`);
+    const seqs = item.messageIds.map((id) => {
+      requireValue(seqById.has(id), `${label}.messageIds contains unknown id ${id}`);
+      return seqById.get(id);
+    });
+    equal(item.startSeq, Math.min(...seqs), `${label}.startSeq`);
+    equal(item.endSeq, Math.max(...seqs), `${label}.endSeq`);
     if (item.surfacedFrom !== undefined || item.surfacedReason !== undefined) {
       nonEmptyString(item.surfacedFrom, `${label}.surfacedFrom`);
       requireValue(SURFACED_REASONS.has(item.surfacedReason), `${label}.surfacedReason must be closing or standout`);
@@ -124,10 +141,15 @@ function validateItem(item, index, messageIds, maxSeq, caseLabel) {
     requireValue(item.visibleUpdateCount <= item.totalSectionCount, `${label}.visibleUpdateCount exceeds totalSectionCount`);
     requireValue(item.failureCount <= item.visibleUpdateCount, `${label}.failureCount exceeds visibleUpdateCount`);
     if (item.pendingInputMessageId !== undefined) {
-      requireValue(messageIds.has(item.pendingInputMessageId), `${label}.pendingInputMessageId not in input.messages`);
+      requireValue(seqById.has(item.pendingInputMessageId), `${label}.pendingInputMessageId not in input.messages`);
     }
     requireValue(Array.isArray(item.recentSenders) && item.recentSenders.length <= 5,
       `${label}.recentSenders must be an array of at most 5 entries`);
+    if (item.visibleUpdateCount === 0) {
+      equal(item.recentSenders, [], `${label}.recentSenders must be empty when visibleUpdateCount is 0`);
+    }
+    const seenSenders = new Set();
+    let senderCountSum = 0;
     for (const [si, sender] of item.recentSenders.entries()) {
       const sLabel = `${label}.recentSenders[${si}]`;
       keys(sender, ['kind', 'label', 'count'], ['agentId'], sLabel);
@@ -135,14 +157,21 @@ function validateItem(item, index, messageIds, maxSeq, caseLabel) {
       nonEmptyString(sender.label, `${sLabel}.label`);
       requireValue(Number.isInteger(sender.count) && sender.count >= 1, `${sLabel}.count must be >= 1`);
       if (sender.agentId !== undefined) nonEmptyString(sender.agentId, `${sLabel}.agentId`);
+      const sKey = `${sender.kind}\0${sender.label}`;
+      requireValue(!seenSenders.has(sKey), `${sLabel}: duplicate sender entry ${sender.kind}/${sender.label}`);
+      seenSenders.add(sKey);
+      senderCountSum += sender.count;
     }
+    requireValue(senderCountSum <= item.visibleUpdateCount,
+      `${label}.recentSenders count sum (${senderCountSum}) exceeds visibleUpdateCount (${item.visibleUpdateCount})`);
     requireValue(Array.isArray(item.surfacedSectionIds), `${label}.surfacedSectionIds must be an array`);
     for (const sid of item.surfacedSectionIds) nonEmptyString(sid, `${label}.surfacedSectionIds entry`);
+    uniqueStrings(item.surfacedSectionIds, `${label}.surfacedSectionIds`);
     return;
   }
 
   keys(item, ['kind', 'id', 'startSeq', 'endSeq', 'messageId', 'noticeKind'], ['failureRun'], label);
-  requireValue(messageIds.has(item.messageId), `${label}.messageId ${item.messageId} not in input.messages`);
+  requireValue(seqById.has(item.messageId), `${label}.messageId ${item.messageId} not in input.messages`);
   requireValue(NOTICE_KINDS.has(item.noticeKind), `${label}.noticeKind unknown: ${item.noticeKind}`);
   if (item.failureRun !== undefined) {
     requireValue(item.noticeKind === 'turn-failure', `${label}.failureRun requires noticeKind turn-failure`);
@@ -155,11 +184,29 @@ function validateItem(item, index, messageIds, maxSeq, caseLabel) {
     requireValue(Array.isArray(item.failureRun.recordMessageIds)
       && item.failureRun.recordMessageIds.length === item.failureRun.recordedFailureCount,
       `${fLabel}.recordMessageIds length must match recordedFailureCount`);
-    for (const id of item.failureRun.recordMessageIds) requireValue(messageIds.has(id), `${fLabel}.recordMessageIds unknown ${id}`);
+    uniqueStrings(item.failureRun.recordMessageIds, `${fLabel}.recordMessageIds`);
+    equal(item.failureRun.recordMessageIds[0], item.messageId, `${fLabel}.recordMessageIds[0] must equal notice messageId`);
     requireValue(Array.isArray(item.failureRun.echoMessageIds)
       && item.failureRun.echoMessageIds.length === item.failureRun.foldedEchoCount,
       `${fLabel}.echoMessageIds length must match foldedEchoCount`);
-    for (const id of item.failureRun.echoMessageIds) requireValue(messageIds.has(id), `${fLabel}.echoMessageIds unknown ${id}`);
+    uniqueStrings(item.failureRun.echoMessageIds, `${fLabel}.echoMessageIds`);
+    const recordSet = new Set(item.failureRun.recordMessageIds);
+    const allSeqs = [];
+    for (const id of item.failureRun.recordMessageIds) {
+      requireValue(seqById.has(id), `${fLabel}.recordMessageIds unknown ${id}`);
+      allSeqs.push(seqById.get(id));
+    }
+    for (const id of item.failureRun.echoMessageIds) {
+      requireValue(seqById.has(id), `${fLabel}.echoMessageIds unknown ${id}`);
+      requireValue(!recordSet.has(id), `${fLabel}.echoMessageIds overlaps recordMessageIds on ${id}`);
+      allSeqs.push(seqById.get(id));
+    }
+    equal(item.startSeq, Math.min(...allSeqs), `${label}.startSeq`);
+    equal(item.endSeq, Math.max(...allSeqs), `${label}.endSeq`);
+  } else {
+    const seq = seqById.get(item.messageId);
+    equal(item.startSeq, seq, `${label}.startSeq`);
+    equal(item.endSeq, seq, `${label}.endSeq`);
   }
 }
 
@@ -182,47 +229,71 @@ export function validateCases(doc) {
     keys(testCase.input, ['session', 'messages'], [], `${label}.input`);
     keys(testCase.input.session, ['agentId', 'parentAgentId', 'provider', 'promotedMessageIds'], ['streaming'], `${label}.input.session`);
     nonEmptyString(testCase.input.session.agentId, `${label}.input.session.agentId`);
-    requireValue(testCase.input.session.parentAgentId === null || typeof testCase.input.session.parentAgentId === 'string',
-      `${label}.input.session.parentAgentId must be string or null`);
+    requireValue(
+      testCase.input.session.parentAgentId === null
+        || (typeof testCase.input.session.parentAgentId === 'string' && testCase.input.session.parentAgentId.trim().length > 0),
+      `${label}.input.session.parentAgentId must be a non-empty string or null`,
+    );
     nonEmptyString(testCase.input.session.provider, `${label}.input.session.provider`);
     requireValue(Array.isArray(testCase.input.session.promotedMessageIds), `${label}.input.session.promotedMessageIds must be an array`);
+    uniqueStrings(testCase.input.session.promotedMessageIds, `${label}.input.session.promotedMessageIds`);
     if (testCase.input.session.streaming !== undefined) {
       requireValue(typeof testCase.input.session.streaming === 'boolean', `${label}.input.session.streaming must be boolean`);
     }
 
     const { messages } = testCase.input;
     requireValue(Array.isArray(messages) && messages.length > 0, `${label}.input.messages must be non-empty`);
-    const messageIds = new Set();
+    const seqById = new Map();
     for (const [mi, msg] of messages.entries()) {
       const mLabel = `${label}.input.messages[${mi}]`;
       keys(msg, ['id', 'seq', 'role', 'timestamp', 'contentBlocks'], ['metadata'], mLabel);
       nonEmptyString(msg.id, `${mLabel}.id`);
-      requireValue(!messageIds.has(msg.id), `${mLabel}: duplicate message id ${msg.id}`);
-      messageIds.add(msg.id);
+      requireValue(!seqById.has(msg.id), `${mLabel}: duplicate message id ${msg.id}`);
+      seqById.set(msg.id, msg.seq);
       equal(msg.seq, mi, `${mLabel}.seq (dense 0..N-1)`);
       requireValue(ROLES.has(msg.role), `${mLabel}.role unknown: ${msg.role}`);
       nonEmptyString(msg.timestamp, `${mLabel}.timestamp`);
       requireValue(Array.isArray(msg.contentBlocks), `${mLabel}.contentBlocks must be an array`);
+      for (const [bi, block] of msg.contentBlocks.entries()) object(block, `${mLabel}.contentBlocks[${bi}]`);
       if (msg.metadata !== undefined) object(msg.metadata, `${mLabel}.metadata`);
     }
     for (const pid of testCase.input.session.promotedMessageIds) {
-      requireValue(messageIds.has(pid), `${label}.input.session.promotedMessageIds contains unknown id ${pid}`);
+      requireValue(seqById.has(pid), `${label}.input.session.promotedMessageIds contains unknown id ${pid}`);
     }
 
     keys(testCase.expect, ['items'], [], `${label}.expect`);
     requireValue(Array.isArray(testCase.expect.items) && testCase.expect.items.length > 0,
       `${label}.expect.items must be non-empty`);
     const itemIds = new Set();
-    const declaredSurfaced = new Set();
-    const liftedSurfaced = new Set();
+    let prevNonSurfacedEnd = -1;
+    let activeUpdates = null;
+    const seenSurfacedForActive = [];
+    const flushActiveUpdates = () => {
+      if (!activeUpdates) return;
+      equal(seenSurfacedForActive, activeUpdates.surfacedSectionIds,
+        `${label}: surfaced replies after ${activeUpdates.id} must match its surfacedSectionIds in order`);
+      activeUpdates = null;
+      seenSurfacedForActive.length = 0;
+    };
     for (const [ii, item] of testCase.expect.items.entries()) {
-      validateItem(item, ii, messageIds, messages.length - 1, label);
+      validateItem(item, ii, seqById, messages.length - 1, label);
       requireValue(!itemIds.has(item.id), `${label}.expect.items[${ii}]: duplicate item id ${item.id}`);
       itemIds.add(item.id);
-      if (item.kind === 'updates') for (const sid of item.surfacedSectionIds) declaredSurfaced.add(sid);
-      if (item.kind === 'reply' && item.surfacedFrom) liftedSurfaced.add(item.surfacedFrom);
+      if (item.kind === 'reply' && item.surfacedFrom !== undefined) {
+        requireValue(activeUpdates !== null,
+          `${label}.expect.items[${ii}]: surfaced reply ${item.id} must immediately follow its updates stub`);
+        requireValue(item.startSeq >= activeUpdates.startSeq && item.endSeq <= activeUpdates.endSeq,
+          `${label}.expect.items[${ii}]: surfaced reply [${item.startSeq}, ${item.endSeq}] must nest within ${activeUpdates.id} [${activeUpdates.startSeq}, ${activeUpdates.endSeq}]`);
+        seenSurfacedForActive.push(item.surfacedFrom);
+      } else {
+        flushActiveUpdates();
+        requireValue(item.startSeq > prevNonSurfacedEnd,
+          `${label}.expect.items[${ii}]: non-surfaced items must be strictly ordered and non-overlapping (startSeq ${item.startSeq} <= previous endSeq ${prevNonSurfacedEnd})`);
+        prevNonSurfacedEnd = item.endSeq;
+        if (item.kind === 'updates') activeUpdates = item;
+      }
     }
-    equal([...liftedSurfaced].sort(), [...declaredSurfaced].sort(), `${label}: surfacedFrom items must match surfacedSectionIds`);
+    flushActiveUpdates();
 
     if (testCase.divergences !== undefined) {
       object(testCase.divergences, `${label}.divergences`);

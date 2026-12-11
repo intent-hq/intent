@@ -31,12 +31,13 @@ Required coverage in `v1`:
 4. `closing-answer-skips-no-change-note` — a trailing short `noChange` update reply falls back to the last substantive written update reply in the same request scope.
 5. `all-no-change-surfaces-nothing` — when every written update reply in scope is `noChange`, no reply lifts out of `updates`.
 6. `standout-rich-and-question-surface-mid-request` — rich media (image/file/markdown media/`intent://local/file/`) and user-addressed questions lift even mid-request; suggested-prompt chips prevent `noChange`.
-7. `bookkeeping-wakes-excluded-unless-failed-or-replied` — pure `agent:idle` / `agent:completed` wakes are excluded from `visibleUpdateCount` unless they failed or produced a reply.
+7. `bookkeeping-wakes-excluded-unless-failed-or-replied` — pure `agent:idle` / `agent:completed` wakes are excluded from `visibleUpdateCount` unless they failed or have follow-up assistant/tool messages.
 8. `structured-failure-counts-and-senders` — structured wake failures (`exitCode != 0`, failure `status`/`reason`/`outcome`, `error`, `:failed` event suffix) increment `failureCount`, and `recentSenders` are deduplicated newest-first.
 9. `turn-failure-run-and-echo-folding` — an adjacent text-only assistant error echo at `seq - 1` folds into its `turn-failure` notice, and contiguous `turn-failure` notices collapse into one `notice` item with `failureRun`.
-10. `reasoning-as-text-claude-code-vs-other` — `thinking` blocks count as answer prose when `provider` base ID is `claude-code`, and stay folded otherwise.
-11. `explicit-human-metadata-overrides-automatic-block` — explicit human metadata (`fromPrincipalId` or `question_answers`) takes precedence over stale automatic block metadata.
-12. `direct-reply-after-updates-suppresses-closing-lift` — a later direct top-level `reply` in the same request scope closes the scope and suppresses lifting an earlier update reply.
+10. `reasoning-as-text-claude-code` — `thinking` blocks count as answer prose when `provider` base ID is `claude-code`, surfacing the closing reply.
+11. `reasoning-as-text-claude-code-vs-other` — the identical `thinking`-only reply stays folded inside `updates` when `provider` is not `claude-code`.
+12. `explicit-human-metadata-overrides-automatic-block` — explicit human metadata (`fromPrincipalId` or `question_answers`) takes precedence over stale automatic block metadata.
+13. `direct-reply-after-updates-suppresses-closing-lift` — a later direct top-level `reply` in the same request scope closes the scope and suppresses lifting an earlier update reply.
 
 ## Distribution
 

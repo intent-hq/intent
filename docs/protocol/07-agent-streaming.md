@@ -208,34 +208,45 @@ observe the same bus, and `events.subscribe(["agent:stream:*"])` is unchanged.
 
   The echo negotiates delivery: older daemons ignore the request parameter and send
   an ordinary snapshot without the echo, which a new client treats as complete.
+  Clients that omit `historyDelivery` never receive `history` frames. This keeps
+  desktop and iOS adoption independent; requesting a different `limit` alone does
+  not opt a client into progressive history.
 - **Condensed timeline mode (prepared additive contract; gated by `condensedTimeline: 1`).**
   `timeline` accepts `"raw"` (default when absent or `null`) or `"condensed"`. Any other
-  value or type returns `-32602`. When `timeline: "condensed"` is active:
-  - **Initial seq-0 snapshot** carries `timeline: "condensed"`, `classifierVersion`,
-    `items: CondensedTimelineItem[]` (newest `limit` visible timeline items, default `20`,
-    max `100`, bounded by `SLIM_PAGE_BUDGET_BYTES`), `hasOlder`, `nextToken`, `totalMessages`,
-    activity flags (`isResponding`, `turnInFlight`, `lastStreamActivityAt`, …), and any
-    in-flight live-turn overlay. `historyDelivery: "progressive"` is not used in condensed
-    mode (a compact visual page fits in one atomic snapshot).
+  value or type returns `-32602`. Parameter validation in condensed mode: `limit` accepts
+  an integer in `1..=100` (default `20`; invalid type or out-of-range returns `-32602`,
+  never clamped); combining `sinceSeq` with `sinceMessageId`, passing `sinceSeq` in `"raw"`
+  mode, or passing `historyDelivery: "progressive"` in `"condensed"` mode returns `-32602`.
+  When `timeline: "condensed"` is active:
+  - **Initial seq-0 snapshot** carries `timeline: "condensed"`, `classifierVersion` (positive
+    integer, currently `1`), `items: CondensedTimelineItem[]` (newest `limit` visible
+    timeline items, bounded by `SLIM_PAGE_BUDGET_BYTES`), `hasOlder`, `nextToken`,
+    `totalMessages`, activity flags (`isResponding`, `turnInFlight`,
+    `lastStreamActivityAt`, …), and any in-flight live-turn overlay.
   - **In-flight streaming** continues emitting unchanged `kind: "delta"` `ChatBlockEntity`
     frames (`textDelta` in incremental mode, tool-call updates, 256 KiB conflation buffer)
     for the active live turn, with zero mid-turn timeline database writes.
   - **Settlement reconciliation (`kind: "timeline_delta"`)**: when a message persists
     (`agent:message`), a turn completes (`agent:stream:end`), or promoted pending
-    questions/proposals change, the daemon re-projects only the tail request scope and
-    pushes `kind: "timeline_delta"` with `timelineDelta: { replaceFromSeq, items, totalMessages, turnInFlight }`.
-    Clients replace resident items with `startSeq >= replaceFromSeq` atomically; older
-    scrolled-up items (`endSeq < replaceFromSeq`) remain untouched.
-  - **Resume & mode switching**: `sinceSeq` (non-negative integer, condensed mode) resumes
-    with `resumed: true` and a single `timeline_delta` when `sinceSeq` lies inside the
-    current tail scope with no truncation/replacement; otherwise the daemon emits a fresh
-    condensed seq-0 snapshot with `resumed: false`. Switching between condensed and raw
-    views re-calls `chat.subscribe` with the same `replaceGroup` and the new `timeline`.
+    questions/proposals change within the tail request scope, the daemon re-projects only
+    the tail request scope and pushes `kind: "timeline_delta"` with
+    `timelineDelta: { replaceFromSeq, items, totalMessages, turnInFlight }`. Clients replace
+    resident items with `startSeq >= replaceFromSeq` atomically; older scrolled-up items
+    (`endSeq < replaceFromSeq`) remain untouched. Non-tail transcript mutations
+    (`agent.editAndRegenerate`, `agent.replaceMessages`, `truncatedCount`/`replacedCount`)
+    or a tail scope that still exceeds `SLIM_PAGE_BUDGET_BYTES` after `omittedActivity`
+    folding emit a full replacement `kind: "snapshot"` (`resumed: false`) instead of a
+    `timeline_delta`.
+  - **Resume & mode switching**: `sinceSeq` (non-negative integer, condensed mode only)
+    resumes with a seq-0 `kind: "snapshot"` carrying `timeline: "condensed"`,
+    `resumed: true`, `replaceFromSeq`, and only the updated tail-scope `items` (omitting
+    `nextToken` / `hasOlder` so the client keeps its resident older pages) when `sinceSeq`
+    lies inside the current tail scope with no truncation/replacement; otherwise the daemon
+    emits a full condensed seq-0 `kind: "snapshot"` with `resumed: false`. Switching
+    between condensed and raw views re-calls `chat.subscribe` with the same `replaceGroup`
+    and the new `timeline`.
   - **Compatibility:** older daemons ignore `timeline` and omit `condensedTimeline: 1`;
     clients must only send `timeline: "condensed"` when `server.capabilities.condensedTimeline === 1`.
-  Clients that omit `historyDelivery` never receive `history` frames. This keeps
-  desktop and iOS adoption independent; requesting a different `limit` alone does
-  not opt a client into progressive history.
 - **Slim projection (the wire default since v8.0; introduced opt-in within v7.1 —
   [intent-hq/intentd#1304](https://github.com/intent-hq/intentd/pull/1304)).** Every
   subscription serves the same bounded tool/image block projection as
