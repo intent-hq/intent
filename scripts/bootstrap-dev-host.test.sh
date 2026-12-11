@@ -903,6 +903,32 @@ rm -f "$bin_dir/apt-get"
 rm -f "$bin_dir/uname"
 write_launcher uname 'echo Darwin'
 ! run_xvfb_gap || fail "macOS without xvfb-run was an installable gap"
+
+# A missing pinned nats-server makes an otherwise ready host worth bootstrapping
+# once intentd ships its installer, so "nothing to do" never hides it.
+run_nats_gap() {
+  PATH="$bin_dir" HOME="$temp_dir/home" INTENTD_DIR="$intentd_dir" FE_DIR="$fe_dir" \
+    CARGO_HOME="$temp_dir/home/.cargo" CARGO_INSTALL_ROOT='' MAKELEVEL='' \
+    bash -c 'funcs=$1; set --; source "$funcs"
+      for name in required_submodules_ready load_versions python_ready native_build_deps_ready rust_toolchain_ready active_toolchain_ready nextest_ready cargo_shear_ready node_ready pnpm_ready frontend_dependencies_ready gh_ready jq_ready shellcheck_ready bash3_build_tools_ready actionlint_ready; do
+        eval "$name() { return 0; }"
+      done
+      xvfb_installable_gap() { return 1; }
+      installable_gap_exists' bash "$bootstrap_funcs" >"$output" 2>&1
+}
+rm -f "$bin_dir/uname"
+write_launcher uname '[ "$1" = -m ] && { echo x86_64; exit 0; }; echo Linux'
+write_launcher python3 'case "$*" in *--check*) [ -f "'"$temp_dir"'/nats-installed" ] ;; *) exit 1 ;; esac'
+! run_nats_gap || fail "a host whose intentd has no nats-server installer was an installable gap"
+mkdir -p "$intentd_dir/scripts"
+: >"$intentd_dir/scripts/install-nats-server.py"
+run_nats_gap || fail "a missing pinned nats-server was not an installable gap"
+: >"$temp_dir/nats-installed"
+! run_nats_gap || fail "an installed pinned nats-server was an installable gap"
+rm -f "$temp_dir/nats-installed"
+write_launcher uname '[ "$1" = -m ] && { echo riscv64; exit 0; }; echo Linux'
+! run_nats_gap || fail "a host without a nats-server release archive was an installable gap"
+rm -f "$bin_dir/python3" "$intentd_dir/scripts/install-nats-server.py" "$bin_dir/uname"
 for tool in rustup cargo corepack; do
   rm -f "$bin_dir/$tool"
   if [[ -e "$temp_dir/saved-$tool" ]]; then mv "$temp_dir/saved-$tool" "$bin_dir/$tool"; fi

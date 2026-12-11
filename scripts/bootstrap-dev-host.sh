@@ -770,6 +770,7 @@ installable_gap_exists() {
     coverage_tooling_ready || return 0
   fi
   xvfb_installable_gap && return 0
+  nats_server_installable_gap && return 0
   return 1
 }
 
@@ -1425,6 +1426,15 @@ nats_installer() {
   local installer="$INTENTD_DIR/scripts/install-nats-server.py"
   [[ -f "$installer" ]] && command -v python3 >/dev/null 2>&1 || return 1
   printf '%s\n' "$installer"
+}
+
+# Optional, but worth a bootstrap run: missing, with an installer and a release
+# archive for this host (the same platforms as actionlint's).
+nats_server_installable_gap() {
+  local installer
+  installer=$(nats_installer) || return 1
+  actionlint_platform >/dev/null || return 1
+  ! python3 -I -B "$installer" --check --dir "$CARGO_HOME/bin" >/dev/null 2>&1
 }
 
 # Optional: the NATS fixture tests skip without it locally; intentd CI requires it.
