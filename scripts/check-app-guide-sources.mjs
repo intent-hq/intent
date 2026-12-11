@@ -342,7 +342,7 @@ export function checkFormat(file) {
 }
 
 const FORMAT_HINT = "hint: a Sources comment starts with 'Sources:' or 'Sources (paths relative to packages/<component>):'; put any other words after the colon, e.g. '<!-- Sources (paths relative to packages/cloudlands-fe): src/a.ts (Labs device rail). -->'.";
-const VERSION_HINT = "hint: describe how the app behaves now, without app version numbers, and follow the AGENTS.md Assistant app guide rule for when the guide PR merges. A remote daemon can be newer than the desktop, so write 'older versions may differ' where behavior changed recently.";
+const VERSION_HINT = "hint: describe how the app behaves now, without app version numbers. A remote daemon can be newer than the desktop, so write 'older versions may differ' where behavior changed recently.";
 const MISSING_HINT = 'hint: point the comment at the file that implements the behavior, or remove the guide text that describes code the component does not have (fix it in intentd, then let auto-bump-submodules advance the pin).';
 
 function main() {
