@@ -1040,11 +1040,14 @@ means a regular daemon gives "This computer" isolated checkouts through a
    there work; a provider profile's environment is sent with each launch, as
    on any machine.
 2. **Pairing.** On first use the backend starts it, mints an executor
-   credential over the runner's local socket, and adds it as an ordinary
-   exposed machine named "This computer (isolated)" with host `127.0.0.1`. It
-   is a normal row of `remoteMachines.list` and the ordered list; removing it
-   only means the next isolated create pairs it again. Each agent on it gets
-   its own checkout, as on any machine.
+   credential over the runner's local socket, and adds it as an exposed
+   machine named "This computer (isolated)" with host `127.0.0.1`. It is a
+   row of `remoteMachines.list`, so its agents name their machine as any
+   remote agent does, but it is part of "This computer" and never a row of
+   the [ordered list](#ordered-machine-list): `remoteMachines.order`,
+   `setOrder` and the walk do not name it. (Older daemons listed it as an
+   ordinary row; removing it only means the next isolated create pairs it
+   again.) Each agent on it gets its own checkout, as on any machine.
 3. **Use.** Where an isolated create would run on "This computer" (a local
    parent's place, or the "This computer" row of the walk), the backend
    starts and pairs the runner if needed and admits the agent on it as
@@ -1139,7 +1142,8 @@ never in [node mode](#node-mode). The flag grants no authority.
 
 **Rows.** The list has one row per:
 
-- exposed machine (`remoteMachines.list`, full daemons and nodes), by `nodeId`;
+- exposed machine (`remoteMachines.list`, full daemons and nodes), by `nodeId`,
+  except the backend's own [local runner](#local-runners);
 - [cloud machine entry](#named-e2b-entries), by `cloudMachineId`;
 - the backend itself, the **"This computer"** row (`kind: "local"`), on a
   daemon in regular mode only. An [orchestrator](#orchestrator-mode) has no
