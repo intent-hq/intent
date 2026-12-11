@@ -326,7 +326,7 @@ waiting for the lock starts a fresh tree. With a separately configured Cargo
 
 #### Shared Cargo build directory across worktrees
 
-Local non-CI builds (`make build`, `make check`, `make dev-daemon`, `make dev-sandbox-stack`, `make live-rig`) default `CARGO_BUILD_BUILD_DIR` to `${XDG_CACHE_HOME:-$HOME/.cache}/intent/cargo-build-dir` so new worktrees reuse compiled external crates and C/C++ build scripts while final binaries still land in each worktree's `target/`. Set `SHARED_BUILD_DIR=0` (or an explicit `CARGO_TARGET_DIR` / `CARGO_BUILD_BUILD_DIR`) to opt out.
+Local non-CI builds (`make build`, `make check`, `make dev-daemon`, `make dev-sandbox-stack`, `make live-rig`) default `CARGO_BUILD_BUILD_DIR` to `${XDG_CACHE_HOME:-$HOME/.cache}/intent/cargo-build-dir` so new worktrees reuse compiled external crates and C/C++ build scripts while final binaries still land in each worktree's `target/`. Isolated gate test targets (`make gate`, `make test*`) keep their single-root `target/intent-gates/` tree so `gate_storage` and `make sweep-gates` reclaim them cleanly. Set `SHARED_BUILD_DIR=0` (or an explicit `CARGO_TARGET_DIR` / `CARGO_BUILD_BUILD_DIR`) to opt out.
 
 #### Parallel compiler front end
 

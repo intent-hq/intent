@@ -62,14 +62,20 @@ INTENTD_ABS = $(if $(filter /%,$(firstword $(INTENTD_DIR))),$(INTENTD_DIR),$(CUR
 # Shared Cargo intermediate build-dir across local worktrees (Cargo build.build-dir):
 # lets every worktree reuse compiled external crates and C/C++ build scripts
 # while keeping each worktree's final binaries isolated under its own target/.
-# Disabled in CI, when the caller sets an explicit target/build dir, or via
-# SHARED_BUILD_DIR=0.
+# Scoped to build, lint, and dev-sandbox goals only — isolated gate test goals
+# (`gate`, `test`, `test-intentd`, `test-changed`, `test-select`, `test-stress`)
+# keep a single-root `target/intent-gates/<id>` tree so `gate_storage` size caps
+# and `make sweep-gates` reclaim them cleanly. Disabled in CI, when the caller
+# sets an explicit target/build dir, or via SHARED_BUILD_DIR=0.
 SHARED_BUILD_DIR ?= 1
+SHARED_BUILD_DIR_GOALS := all build build-intentd check check-changed clippy clippy-postgres lint-sources dev-daemon dev-sandbox-stack live-rig
 ifeq ($(CI)$(GITHUB_ACTIONS),)
 ifneq ($(SHARED_BUILD_DIR),0)
+ifeq ($(filter-out $(SHARED_BUILD_DIR_GOALS),$(or $(MAKECMDGOALS),all)),)
 ifeq ($(CARGO_BUILD_BUILD_DIR)$(CARGO_TARGET_DIR)$(CARGO_BUILD_TARGET_DIR),)
 ifneq ($(or $(XDG_CACHE_HOME),$(HOME)),)
 export CARGO_BUILD_BUILD_DIR := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/intent/cargo-build-dir
+endif
 endif
 endif
 endif
