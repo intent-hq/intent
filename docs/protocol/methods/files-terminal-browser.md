@@ -1390,10 +1390,14 @@ workspace (not archived, retired or deleted) are re-read on every call; a miss i
   non-member workspaces in `drop`.
 - `browser.navigateTab` — any open tab of a member workspace. On a tab hosted by another
   client, `url` must be `http:` or `https:`, and its host must be either a public address
-  or a loopback host (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) whose port a
+  or exactly `daemon.localhost`, `localhost`, `127.0.0.1` or `[::1]` on a port a
   service of that workspace serves to guests (the [served ports](./scripts.md#served-ports-additive-guestservicepreview-1)
-  rule). Refused with `-32003`: other schemes (`file:`, `javascript:`, `intent:`, …),
-  unparseable URLs, loopback ports not served, literal private or link-local addresses
+  rule). The daemon rewrites such a host to `daemon.localhost` before routing, so the
+  host client opens the daemon's port, not its own. Refused with `-32003`: other schemes
+  (`file:`, `javascript:`, `intent:`, …), unparseable URLs, loopback ports not served,
+  `client.localhost` and every other loopback spelling (other `*.localhost` names, other
+  `127.0.0.0/8` addresses, numeric or IPv4-mapped forms), which reach the host client's
+  own machine, literal private or link-local addresses
   (IPv4 `0/8`, `10/8`, `100.64/10`, `169.254/16`, `172.16/12`, `192.168/16`; IPv6
   `::`, `fc00::/7`, `fe80::/10`, and IPv4-mapped forms), and single-label hosts or hosts
   ending in `.local`, `.lan`, `.internal` or `.home.arpa`. A guest's own tab is not
