@@ -1596,9 +1596,16 @@ in the `Intent-Origin` header. Fields: `origin`, `oseq`, `tenant`, `kind`
    new owner) hand envelopes to each other in process.
 10. **Tenant check.** The receiver drops an envelope whose `tenant` field
     differs from its subscription, with an ERROR log.
-11. **Start.** Subscribe first (NATS buffers), then set the cursor to
-    `max_event_seq()`. Buffered durable envelopes at or below it are
-    duplicates.
+11. **Start.** Subscribe first (NATS buffers), wait until the server has
+    the subscription, then set the cursor to `max_event_seq()`. Buffered
+    durable envelopes at or below it are duplicates. The wait is a server
+    round trip on the same connection. A flush only writes the socket, the
+    client has no ping, and `no_echo` keeps the connection's own messages
+    away. So the bus requests a reply on a new subject that nobody serves
+    (`intentd.ev.v1.q_<id>`, reply on `intentd.ev.v1.r_<id>`), and the server
+    itself answers "no responders". The server handles one connection's
+    commands in order, so the answer comes after the subscribe. The bus
+    waits 2 s for it (see Failure modes).
 
 **Owner-side consumers** ([intentd#4357](https://github.com/intent-hq/intentd/pull/4357)).
 Most consumers want remote events: the agent-locks loop, the
@@ -1618,6 +1625,7 @@ the next start's catch-up job replays from it.
 | Publisher crashes after commit, before the NATS send | Receivers wait on `prev`; a last event has no later `prev` | Gap repair from the log; a tail check places a last event within two intervals |
 | NATS down while running | No envelopes in or out; the publisher sends nothing while disconnected (`oseq` still spent) | Log poll every 500 ms; on reconnect one `Lost` and two fast polls. Local events reach local clients as before |
 | NATS unreachable at start | Degraded start after a 2 s wait, WARN | As NATS down; the client keeps retrying |
+| The server does not confirm a new bus's subscription in 2 s (a slow server, or another client subscribed to all of `intentd.ev.v1.>` takes the request) | The bus starts after the wait, WARN. It can miss the envelopes sent before the server has the subscription | Durable: a tail check places them within two intervals. Transient: lost, with no `Lost` marker |
 | An envelope arrives after its log copy | Duplicate | `seq` at or below the cursor: dropped |
 | More than 4096 envelopes wait | Memory growth | Immediate repair from the log |
 | A gap over 10 000 events | Long repair | `Lost`, cursor jumps to the log's head; this process's waiting events are kept |
@@ -1656,6 +1664,13 @@ the next start's catch-up job replays from it.
    processes' events that have not arrived. They come later as live events.
 7. Transient events lost during an outage are not replayed. Clients get
    `events.lost` and recover from the durable log.
+8. Do not subscribe another client to all of `intentd.ev.v1.>` (for
+   example to debug): it takes the confirmation requests, and each tenant
+   bus then starts 2 s late with a WARN. Subscribe to one tenant's subject.
+9. The start confirmation covers the server this process is connected to.
+   In a NATS cluster the other servers learn the subscription a moment
+   later, so a new bus can still miss an envelope published through
+   another server in that moment (durable events: tail check).
 
 **Tests.** The sequencer is tested as a state machine with a paused clock
 and a log in memory (`sequencer_tests.rs`, `sequenced_tests.rs`). The NATS
