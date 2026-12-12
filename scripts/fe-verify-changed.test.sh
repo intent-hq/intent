@@ -164,20 +164,32 @@ run_make SKIP_CT_FULL=1
 expect_ok
 expect_verify_argv --skip-ct-full
 
-case_name="SKIP_CT_FULL=0 passes no --skip-ct-full flag (a CT-contract change runs the full component suite)"
+# verify:changed defers the full component suite itself unless --ct-full asks
+# for it, so an opt-in that passed no flag would be deferred too.
+case_name="SKIP_CT_FULL=0 becomes --ct-full (a CT-contract change runs the full component suite)"
 run_make SKIP_CT_FULL=0
 expect_ok
-expect_verify_argv
+expect_verify_argv --ct-full
+
+case_name="an empty SKIP_CT_FULL becomes --ct-full"
+run_make SKIP_CT_FULL=
+expect_ok
+expect_verify_argv --ct-full
 
 case_name="CT_FULL=1 opts into the full component suite even with the default SKIP_CT_FULL"
 run_make CT_FULL=1
 expect_ok
-expect_verify_argv
+expect_verify_argv --ct-full
 
 case_name="CT_FULL=1 wins over SKIP_CT_FULL=1"
 run_make CT_FULL=1 SKIP_CT_FULL=1
 expect_ok
-expect_verify_argv
+expect_verify_argv --ct-full
+
+case_name="CT_FULL=0 leaves the default deferral in place"
+run_make CT_FULL=0
+expect_ok
+expect_verify_argv --skip-ct-full
 
 case_name="DRY_RUN=1 SKIP_CT_FULL=1 previews the plan without the full component suite"
 run_make DRY_RUN=1 SKIP_CT_FULL=1
@@ -187,7 +199,7 @@ expect_verify_argv --resolved-plan --skip-ct-full
 case_name="DRY_RUN=1 CT_FULL=1 previews the plan with the full component suite"
 run_make DRY_RUN=1 CT_FULL=1
 expect_ok
-expect_verify_argv --resolved-plan
+expect_verify_argv --resolved-plan --ct-full
 
 case_name="RESUME=1 NO_FAIL_FAST=1 SKIP_CT_FULL=1 and BASE combine"
 run_make RESUME=1 NO_FAIL_FAST=1 SKIP_CT_FULL=1 BASE=origin/main
@@ -202,7 +214,7 @@ expect_verify_argv --resolved-plan --resume --keep-going --skip-ct-full --base m
 case_name="an exported CT_FULL=1 reaches the recipe like a make variable"
 CT_FULL=1 run_make
 expect_ok
-expect_verify_argv
+expect_verify_argv --ct-full
 
 case_name="a failing verify:changed fails make with its own code"
 COREPACK_STUB_EXIT=2 run_make
