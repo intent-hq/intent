@@ -2905,6 +2905,15 @@ connect-time `browser.syncTabs` instead of one call per workspace. An older daem
 -32602 because `workspaceId` is missing; hosts then list each workspace as before. The
 per-workspace form is unchanged.
 
+Also within 13.0 (additive optional fields, presence-detected; no method-catalog change, so no
+version bump): **persisted quota-failure classification on agent sessions** (§5.5
+`AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as
+`"quota-exceeded"` persist `stopReasonErrorCode` and (when resolvable) `stopReasonProviderId`
+alongside `stopReason` and `stopReasonTimestamp`, and clear them wherever `stopReason` clears
+(turn begin, `agent.retry`). Omitted when absent on row projections and unclassified error
+events; cleared to `null` alongside `stopReason: null` on status-clear events. Older daemons
+omit both fields and fall back to live-only `agent:failed` classification.
+
 ### Compatibility Policy
 
 - **Additive changes** (new methods, new optional fields, new event types) bump the **minor** version (e.g., 2.0 → 2.1).
@@ -2942,3 +2951,5 @@ here.
 |---|---|---|---|
 | `Workspace` | `attentionReminder` | [Workspace reminder projection (§5.1)](methods/workspace.md) | [cloudlands-fe#3308](https://github.com/intent-hq/cloudlands-fe/pull/3308) |
 | `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
+| `AgentLite` | `stopReasonErrorCode` | [Persisted failure classification (§5.5)](./methods/agents.md#55-agent) | Pending cloudlands-fe rehydration PR ([intent-hq/intent#4455](https://github.com/intent-hq/intent/issues/4455)) |
+| `AgentLite` | `stopReasonProviderId` | [Persisted failure classification (§5.5)](./methods/agents.md#55-agent) | Pending cloudlands-fe rehydration PR ([intent-hq/intent#4455](https://github.com/intent-hq/intent/issues/4455)) |
