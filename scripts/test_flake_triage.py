@@ -161,6 +161,10 @@ class CiLogTests(unittest.TestCase):
                                 "uds::x"),
             *cargo_test_failure("unittests src/main.rs (target/debug/deps/intentd-2b)", "-p intentd --bin intentd",
                                 "executor::tests::y"),
+            *cargo_test_failure("unittests examples/demo.rs (target/debug/examples/demo-3c)",
+                                "-p intent-acp --example demo", "tests::z"),
+            *cargo_test_failure("benches/speed.rs (target/debug/deps/speed-4d)", "-p intent-acp --bench speed",
+                                "bench_w"),
             "   Doc-tests intent_core",
             "running 1 test",
             "test crates/intent-core/src/lib.rs - caller (line 12) ... FAILED",
@@ -168,13 +172,47 @@ class CiLogTests(unittest.TestCase):
             "    crates/intent-core/src/lib.rs - caller (line 12)",
             "test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 0.31s",
             "error: doctest failed, to rerun pass `-p intent-core --doc`",
-            "error: 4 targets failed:",
+            "error: 6 targets failed:",
             "    `-p intent-store --lib`",
         ])
         self.assertEqual(triage.failing_tests(log), [
             ("intent-store", "pool::tests::a"), ("intent-store", "pool::tests::b"),
             ("intentd::suite_uds", "uds::x"), ("intentd::bin/intentd", "executor::tests::y"),
+            ("intent-acp::example/demo", "tests::z"), ("intent-acp::bench/speed", "bench_w"),
         ], "nextest runs no doctest, so a failed one is not a test to stress")
+
+    def test_a_rerun_hint_with_no_report_of_its_own_takes_no_older_names(self):
+        # A `harness = false` target, or a binary that stops before libtest starts, prints no report.
+        older = libtest_failure("executor::scripts::tests::list_race")
+        bare = ["     Running tests/raw.rs (target/debug/deps/raw-1a)", "raw: could not start",
+                "error: test failed, to rerun pass `-p intent-acp --test raw`"]
+        self.assertEqual(triage.failing_tests(ci_lines([*older, *bare])), [],
+                         "names left by an earlier report (a nextest try) are not this binary's")
+        failed_first = cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_store-0f)",
+                                          "-p intent-store --lib", "pool::tests::a")
+        self.assertEqual(triage.failing_tests(ci_lines([*failed_first, *bare])), [("intent-store", "pool::tests::a")])
+        self.assertEqual(triage.failing_tests(ci_lines([*failed_first, bare[-1]])), [("intent-store", "pool::tests::a")],
+                         "a hint uses up the report before it")
+
+    def test_a_rerun_hint_in_another_job_takes_no_names(self):
+        log = "\n".join([
+            ci_lines(libtest_failure("executor::scripts::tests::list_race"), job="coverage-all"),
+            ci_lines(["error: test failed, to rerun pass `-p intent-acp --test raw`"], job="consumer-checks"),
+        ])
+        self.assertEqual(triage.failing_tests(log), [])
+
+    def test_a_binary_killed_before_its_failures_list_still_names_the_failed_test(self):
+        log = ci_lines([
+            "     Running unittests src/lib.rs (target/debug/deps/intent_store-0f)",
+            "running 3 tests",
+            "test pool::tests::must_panic - should panic ... FAILED",
+            "test pool::tests::fine ... ok",
+            "error: test failed, to rerun pass `-p intent-store --lib`",
+            "",
+            "Caused by:",
+            "  process didn't exit successfully: `target/debug/deps/intent_store-0f` (signal: 6, SIGABRT: process abort signal)",
+        ])
+        self.assertEqual(triage.failing_tests(log), [("intent-store", "pool::tests::must_panic")])
 
     def test_libtest_output_of_a_nextest_try_is_not_a_cargo_failure(self):
         # nextest prints the test binary's own output for each failed try.

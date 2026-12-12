@@ -102,6 +102,8 @@ FAIL_STATUSES = {"FAIL", "FAIL + LEAK", "LEAK-FAIL", "LKFAIL", "TIMEOUT", "ABORT
 # report, then names the binary in a rerun hint. nextest prints the same report
 # for each failed try, but never the hint.
 LIBTEST_START_RE = re.compile(r"^running \d+ tests?$")
+# Cargo names each test binary before it runs it, with or without a libtest report to follow.
+CARGO_RUNNING_RE = re.compile(r"^\s+Running \S.* \(.+\)$")
 LIBTEST_FAILED_RE = re.compile(r"^test (?P<test>\S+)(?: - should panic)? \.\.\. FAILED$")
 LIBTEST_LISTED_RE = re.compile(r"^ {4}(?P<test>\S+)$")
 CARGO_RERUN_RE = re.compile(
@@ -165,7 +167,7 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
             continue
         failed, listing = reports.get(job, ([], False))
         rerun = CARGO_RERUN_RE.match(line)
-        if LIBTEST_START_RE.match(line):
+        if LIBTEST_START_RE.match(line) or CARGO_RUNNING_RE.match(line):
             reports[job] = ([], False)
         elif rerun:
             binary = rerun["package"] if rerun["kind"] == "lib" else (
