@@ -1555,10 +1555,13 @@ in the `Intent-Origin` header. Fields: `origin`, `oseq`, `tenant`, `kind`
    cursor to the log's head (this process's own waiting events are placed
    from memory after the marker).
 5. **Local publish.** `publish()` never waits. When no earlier local
-   envelope waits, it places the envelope immediately, as before. When a remote durable event is
-   missing, this process's durable event waits, and its later envelopes and
-   fences queue behind it. The wait is bounded by `GAP_GRACE` plus one log
-   read. "Placed" in the `EventFabric` contract means "in the fabric's total
+   envelope waits, it places the envelope immediately, as before. When a
+   remote durable event is missing, this process's durable event waits, and
+   its later envelopes and fences queue behind it. `GAP_GRACE` is the delay
+   before the repair starts. Usually the wait is `GAP_GRACE` plus the log
+   reads, but it has no upper bound: a failed log read is retried without a
+   limit, and the publish barrier (item 6) waits for a stalled local writer.
+   "Placed" in the `EventFabric` contract means "in the fabric's total
    order".
 6. **The publish barrier.** Before the driver applies a log page, it waits
    until the domain writes that held the tenant's writer slot have handed
@@ -1566,7 +1569,8 @@ in the `Intent-Origin` header. Fields: `origin`, `oseq`, `tenant`, `kind`
    read returned has published (`EventFabric::commit_ticket`). So a log
    copy is placed only for another process's event; this process's own
    events are always placed from memory, with local origin. A wait over
-   1 s logs one WARN, and the wait continues.
+   1 s logs one WARN, and the wait continues: the driver never skips the
+   barrier.
 7. **Tail checks and polls.** A durable event whose envelope never arrives
    and that no later envelope names would wait forever. So the driver reads
    the log's head on a timer: every 5 s while connected, every 500 ms while
@@ -1574,7 +1578,8 @@ in the `Intent-Origin` header. Fields: `origin`, `oseq`, `tenant`, `kind`
    then twice 500 ms apart. Each read places only events up to the head the previous read saw,
    so an envelope still on its way wins over the log copy. While
    connected, a lost last event arrives within about 10 s; while
-   disconnected, within about 1 s.
+   disconnected, within about 1 s. These times apply only when the log
+   reads succeed and this process's writers have settled.
 8. **Lost markers.** The sequencer places one local-only
    `BroadcastEvent::Lost` for an `oseq` gap, a transient envelope whose
    body does not decode, a
@@ -1622,7 +1627,7 @@ the next start's catch-up job replays from it.
 | Undecodable envelope (bad data, another version) | Bad head: dropped, WARN. Bad body: the event is not in the envelope | Bad head: its origin's next `oseq` shows the gap → `Lost`. Bad body: a durable event is read from the log; a transient one gives `Lost`. The versioned subject keeps `v1` and a later version apart |
 | Envelope for another tenant on a subject | Cross-tenant leak risk | `tenant` field check drops it, ERROR log |
 | A waiting reference's row is gone (retention) | The event cannot be placed | `Lost` |
-| A remote durable event is missing when this process publishes | This process's later envelopes and fences wait | Bounded by `GAP_GRACE` plus one log read |
+| A remote durable event is missing when this process publishes | This process's later envelopes and fences wait | Repair starts after `GAP_GRACE`. No upper bound: the wait lasts while log reads fail (retried with backoff) or a local writer stalls (publish barrier) |
 | Own writer still publishing during a repair read | A log copy could overtake the local event | Publish barrier: the driver waits for the writer slot and commit tickets |
 
 **Known limits.**
