@@ -322,7 +322,7 @@ with no rollback.
   `verify:changed`: uncommitted plus branch commits), or `make test-scripts-changed` for `scripts/`,
   the Makefile or ci.yml (PR CI skips its shell suites). All take `BASE=<ref>` and `DRY_RUN=1`
   (prints the plan), and `test-changed` / `fe-verify-changed` take `RESUME=1`; `fe-verify-changed` and the
-  direct `pnpm run verify:changed` both defer the ~2h15m full CT fallback by default (`CT_FULL=1` or `SKIP_CT_FULL=0`, direct `--ct-full`, opts in; cloudlands-fe#4787). Iterate on Rust
+  direct `pnpm run verify:changed` both defer the ~2h15m full CT fallback by default (`CT_FULL=1`, `SKIP_CT_FULL=0` or `--ct-full` on the direct command runs it; cloudlands-fe#4787). Iterate on Rust
   tests with `make test-select E='<filterset>'`, not raw `cargo nextest`, which skips fixture setup
   (95 bogus failures, intentd#2559); to prove a flake, its fix, or that a CI failure is not yours,
   use `make test-stress E=... COUNT=200 LOAD=1` (retries off, optional CPU + fsync load; `STALL=1`
