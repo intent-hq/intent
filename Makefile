@@ -1131,11 +1131,13 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 # RESUME=1 does for the Rust targets (with DRY_RUN=1 it previews the
 # continuation). NO_FAIL_FAST=1 maps to --keep-going: every selected check still
 # runs and records its result after one fails, then the run fails listing them
-# all. SKIP_CT_FULL defaults to 1 locally so a CT-contract edit (e.g.
-# src/app.css) or wide fan-out (>40 specs) defers the ~2h15m full component
-# suite by default while still running changed CT specs and recording the skip
-# in coverage.json; pass CT_FULL=1 or SKIP_CT_FULL=0 to run the full suite
-# inline (or `pnpm run test:ct:full` separately).
+# all. A CT-contract edit (e.g. src/app.css) or wide fan-out (>40 specs)
+# defers the ~2h15m full component suite by default while still running changed
+# CT specs and recording the skip in coverage.json; `pnpm run verify:changed`
+# has the same default. CT_FULL=1 or SKIP_CT_FULL=0 maps to --ct-full, which
+# runs the full suite inline (or run `pnpm run test:ct:full` separately). The
+# default still passes --skip-ct-full, which names it: a frontend checkout from
+# before that default would otherwise run the suite.
 # Nothing masks the exit status:
 # pnpm passes the script's code through to make ("Error 2" = empty change set). FE_VERIFY_BASE escapes
 # apostrophes for the single-quoted hand-off; scripts/fe-verify-changed.test.sh
@@ -1151,7 +1153,7 @@ fe-verify-changed: ensure-fe-submodule ensure-fe-toolchain ## Run only the front
 	if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then set -- "$$@" --resolved-plan; fi; \
 	if [ -n "$(RESUME)" ] && [ "$(RESUME)" != 0 ]; then set -- "$$@" --resume; fi; \
 	if [ -n "$(NO_FAIL_FAST)" ] && [ "$(NO_FAIL_FAST)" != 0 ]; then set -- "$$@" --keep-going; fi; \
-	if [ "$(CT_FULL)" != 1 ] && [ -n "$(SKIP_CT_FULL)" ] && [ "$(SKIP_CT_FULL)" != 0 ]; then set -- "$$@" --skip-ct-full; fi; \
+	if [ "$(CT_FULL)" != 1 ] && [ -n "$(SKIP_CT_FULL)" ] && [ "$(SKIP_CT_FULL)" != 0 ]; then set -- "$$@" --skip-ct-full; else set -- "$$@" --ct-full; fi; \
 	if [ -n '$(FE_VERIFY_BASE)' ]; then set -- "$$@" --base '$(FE_VERIFY_BASE)'; fi; \
 	cd "$(FE_DIR)" && exec corepack pnpm run verify:changed -- "$$@"
 
