@@ -817,7 +817,10 @@ never carries the executor token. With `machineOrder: 1` it also
 carries `{ order: MachineOrderRow[] }` after each change of the
 [ordered machine list](./methods/nodes.md#ordered-machine-list), and with
 `machineStrategy: 1` that variant adds `strategy` (`"order"` or `"leastBusy"`,
-the [machine strategy](./methods/nodes.md#machine-strategy)); this variant is
+the [machine strategy](./methods/nodes.md#machine-strategy)); with
+`machineRoles: 1` each row in `order` carries `role` (`"auto"`, `"overflow"`, or
+`"onRequest"`, [machine roles](./methods/nodes.md#machine-roles)) and
+`remoteMachines.setRole` emits the same variant. This variant is
 delivered to owner and member connections, never to guests.
 
 [Cloud machines](./methods/nodes.md#cloud-machines-e2b) define
