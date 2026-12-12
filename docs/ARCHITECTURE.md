@@ -1438,7 +1438,16 @@ Limits:
 
 1. The `Monitor` and `HistoryChanged` lanes are local-only. A non-local
    fabric still delivers them in-process. The home tap stays off the
-   fabric.
+   fabric. No client on another process misses them: both recipients
+   (`events.subscribe`'s monitor recipient, `chat.subscribe`'s history
+   recipient) come from the native repository wire, which a Postgres store
+   refuses (no repository lifecycle observer), so no process of a
+   multi-process tenant has one; a replica also refuses `chat.subscribe`
+   ([intentd#4389](https://github.com/intent-hq/intentd/pull/4389) pins
+   this). Two changes must first carry these lanes across processes, with
+   the receiving process re-checking authority itself: enabling the
+   repository lifecycle observer on Postgres, or serving `chat.subscribe`
+   on a replica.
 2. Fence receipts are an in-process barrier. A fence requested while this
    process's envelopes wait in a networked fabric completes after them.
 3. Without `INTENTD_NATS_URL`, an event published in one process reaches
@@ -1478,7 +1487,9 @@ its log driver), `bus/nats/` (connection, publisher, receiver, envelope).
 1. It does not make transient events durable. A transient event that NATS
    drops is lost. The receiver reports the loss (see Ordering, item 8).
 2. It does not send the local-only lanes (`Monitor`, `HistoryChanged`,
-   `Lost`) or the home-record tap to other processes.
+   `Lost`) or the home-record tap to other processes. No process of a
+   Postgres tenant has a `Monitor` or `HistoryChanged` recipient (see
+   Limits, item 1, under [Stateless orchestrator groundwork](#stateless-orchestrator-groundwork)).
 3. It does not route clients. There is no router yet.
 4. It changes no wire protocol and no `docs/protocol/` file. The NATS
    envelope is an internal format between orchestrator processes.
