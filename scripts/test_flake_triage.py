@@ -61,6 +61,54 @@ FAILED_LOG = "\n".join([
 ])
 
 
+CONTRACT = "transfer_selection_contract::public_import_matches_contract"
+
+
+def libtest_failure(*tests, style="captured"):
+    """What one test binary prints when `tests` fail, as nextest shows it for a failed try too.
+
+    Styles: "captured" (the default harness), "nocapture" (the panic comes
+    first, as in the run below) and "split" (--nocapture output that lands
+    inside the status line).
+    """
+    lines = [f"running {len(tests)} tests"]
+    for test in tests:
+        if style == "captured":
+            lines += [f"test {test} ... FAILED"]
+        elif style == "nocapture":
+            lines += [f"test {test} has been running for over 60 seconds", "",
+                      f"thread '{test}' (17801) panicked at crates/x/src/y.rs:680:6:", f"test {test} ... FAILED"]
+        else:
+            lines += [f"test {test} ... thread '{test}' (17801) panicked at crates/x/src/y.rs:680:6:", "FAILED"]
+    lines += ["", "failures:", ""]
+    if style == "captured":
+        lines += [line for test in tests for line in (f"---- {test} stdout ----", "    left_only", "")]
+        lines += [""]
+    lines += ["failures:"] + [f"    {test}" for test in tests]
+    return lines + ["", f"test result: FAILED. 0 passed; {len(tests)} failed; 0 ignored; finished in 150.19s", ""]
+
+
+def cargo_test_failure(running, hint, *tests, style="captured"):
+    return ([f"     Running {running}", ""] + libtest_failure(*tests, style=style)
+            + [f"error: test failed, to rerun pass `{hint}`"])
+
+
+def ci_lines(lines, job="monorepo-consumer-checks / consumer-checks"):
+    return "\n".join(ci_line(line, job=job) for line in lines)
+
+
+# Shaped like intentd merge_group run 48764664468 (job 149913396364): the
+# transfer contract script runs its test with `cargo test`, not nextest.
+CARGO_FAILED_LOG = ci_lines([
+    "    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 09s",
+    *cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_svc_transfer-5dc808e54afeba4e)",
+                        "-p intent-svc-transfer --lib", CONTRACT, style="nocapture"),
+    "transfer-selection: bash scripts/test-transfer-selection-contract.sh --output /tmp/fresh-1.json failed (101)",
+    "make: *** [Makefile:220: test-transfer-selection-contract] Error 1",
+    "##[error]Process completed with exit code 2.",
+]) + "\n"
+
+
 class RunUrlTests(unittest.TestCase):
     def test_run_job_and_attempt_urls(self):
         base = "https://github.com/intent-hq/intentd/actions/runs/45019263209"
@@ -96,6 +144,98 @@ class CiLogTests(unittest.TestCase):
 
     def test_no_failure_lines(self):
         self.assertEqual(triage.failing_tests(ci_line("error: could not compile `intentd`")), [])
+
+    def test_a_cargo_test_failure_names_its_binary_and_test(self):
+        self.assertEqual(triage.failing_tests(CARGO_FAILED_LOG), [("intent-svc-transfer", CONTRACT)])
+
+    def test_the_failures_list_names_a_test_whose_status_line_was_split(self):
+        log = ci_lines(cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_svc_transfer-5d)",
+                                          "-p intent-svc-transfer --lib", CONTRACT, style="split"))
+        self.assertEqual(triage.failing_tests(log), [("intent-svc-transfer", CONTRACT)])
+
+    def test_cargo_rerun_hints_name_every_kind_of_test_binary(self):
+        log = ci_lines([
+            *cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_store-0f)", "-p intent-store --lib",
+                                "pool::tests::a", "pool::tests::b"),
+            *cargo_test_failure("tests/suite_uds.rs (target/debug/deps/suite_uds-1a)", "-p intentd --test suite_uds",
+                                "uds::x"),
+            *cargo_test_failure("unittests src/main.rs (target/debug/deps/intentd-2b)", "-p intentd --bin intentd",
+                                "executor::tests::y"),
+            *cargo_test_failure("unittests examples/demo.rs (target/debug/examples/demo-3c)",
+                                "-p intent-acp --example demo", "tests::z"),
+            *cargo_test_failure("benches/speed.rs (target/debug/deps/speed-4d)", "-p intent-acp --bench speed",
+                                "bench_w"),
+            "   Doc-tests intent_core",
+            "running 1 test",
+            "test crates/intent-core/src/lib.rs - caller (line 12) ... FAILED",
+            "failures:",
+            "    crates/intent-core/src/lib.rs - caller (line 12)",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 0.31s",
+            "error: doctest failed, to rerun pass `-p intent-core --doc`",
+            "error: 6 targets failed:",
+            "    `-p intent-store --lib`",
+        ])
+        self.assertEqual(triage.failing_tests(log), [
+            ("intent-store", "pool::tests::a"), ("intent-store", "pool::tests::b"),
+            ("intentd::suite_uds", "uds::x"), ("intentd::bin/intentd", "executor::tests::y"),
+            ("intent-acp::example/demo", "tests::z"), ("intent-acp::bench/speed", "bench_w"),
+        ], "nextest runs no doctest, so a failed one is not a test to stress")
+
+    def test_a_rerun_hint_with_no_report_of_its_own_takes_no_older_names(self):
+        # A `harness = false` target, or a binary that stops before libtest starts, prints no report.
+        older = libtest_failure("executor::scripts::tests::list_race")
+        bare = ["     Running tests/raw.rs (target/debug/deps/raw-1a)", "raw: could not start",
+                "error: test failed, to rerun pass `-p intent-acp --test raw`"]
+        self.assertEqual(triage.failing_tests(ci_lines([*older, *bare])), [],
+                         "names left by an earlier report (a nextest try) are not this binary's")
+        failed_first = cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_store-0f)",
+                                          "-p intent-store --lib", "pool::tests::a")
+        self.assertEqual(triage.failing_tests(ci_lines([*failed_first, *bare])), [("intent-store", "pool::tests::a")])
+        self.assertEqual(triage.failing_tests(ci_lines([*failed_first, bare[-1]])), [("intent-store", "pool::tests::a")],
+                         "a hint uses up the report before it")
+
+    def test_a_rerun_hint_in_another_job_takes_no_names(self):
+        log = "\n".join([
+            ci_lines(libtest_failure("executor::scripts::tests::list_race"), job="coverage-all"),
+            ci_lines(["error: test failed, to rerun pass `-p intent-acp --test raw`"], job="consumer-checks"),
+        ])
+        self.assertEqual(triage.failing_tests(log), [])
+
+    def test_a_binary_killed_before_its_failures_list_still_names_the_failed_test(self):
+        log = ci_lines([
+            "     Running unittests src/lib.rs (target/debug/deps/intent_store-0f)",
+            "running 3 tests",
+            "test pool::tests::must_panic - should panic ... FAILED",
+            "test pool::tests::fine ... ok",
+            "error: test failed, to rerun pass `-p intent-store --lib`",
+            "",
+            "Caused by:",
+            "  process didn't exit successfully: `target/debug/deps/intent_store-0f` (signal: 6, SIGABRT: process abort signal)",
+        ])
+        self.assertEqual(triage.failing_tests(log), [("intent-store", "pool::tests::must_panic")])
+
+    def test_libtest_output_of_a_nextest_try_is_not_a_cargo_failure(self):
+        # nextest prints the test binary's own output for each failed try.
+        retried = [
+            ci_line(colored("  TRY 1 FAIL", "intentd::bin/intentd", "executor::scripts::tests", "list_race")),
+            ci_lines(libtest_failure("executor::scripts::tests::list_race"), job="coverage-all"),
+            ci_line(colored("  TRY 2 PASS", "intentd::bin/intentd", "executor::scripts::tests", "list_race",
+                            color="32;1")),
+        ]
+        self.assertEqual(triage.failing_tests("\n".join(retried)), [])
+        later = ci_lines(cargo_test_failure("unittests src/lib.rs (target/debug/deps/intent_svc_transfer-5d)",
+                                            "-p intent-svc-transfer --lib", CONTRACT), job="coverage-all")
+        self.assertEqual(triage.failing_tests("\n".join([*retried, later])), [("intent-svc-transfer", CONTRACT)],
+                         "a later cargo test failure in the same job owns only its own tests")
+
+    def test_a_nextest_pass_does_not_hide_a_cargo_test_failure(self):
+        log = "\n".join([
+            CARGO_FAILED_LOG.rstrip("\n"),
+            ci_line(colored("        PASS", "intent-svc-transfer", "transfer_selection_contract",
+                            "public_import_matches_contract", color="32;1"),
+                    job="monorepo-consumer-checks / consumer-checks"),
+        ])
+        self.assertEqual(triage.failing_tests(log), [("intent-svc-transfer", CONTRACT)])
 
     def test_filterset_pins_binary_and_exact_test_name(self):
         self.assertEqual(
@@ -559,6 +699,36 @@ wait
         })
         self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: caused by this PR")
         self.assertIn("could not fetch the queue commit", result.stdout, "an unknown headSha falls back to a remerge")
+
+    def test_run_url_of_a_cargo_test_failure_supplies_the_filter(self):
+        name = f"intent-svc-transfer {CONTRACT}"
+        main = self.commit({"flaky": f"{name} 12\n"}, "base")
+        pr = self.commit({"feature": "x"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4345/head")
+        log = self.tmp / "failed.log"
+        log.write_text(CARGO_FAILED_LOG)
+        result, calls = self.triage(
+            "--run", "https://github.com/intent-hq/intentd/actions/runs/48764664468",
+            env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-4345-{main}", "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"[flake-triage] failing tests: {name}", result.stdout)
+        stressed = self.stress_calls(calls)
+        self.assertTrue(stressed)
+        for call in stressed:
+            self.assertIn(f"E=(binary_id(=intent-svc-transfer) & test(={CONTRACT}))", call["argv"])
+        report, _ = self.report(result)
+        self.assertEqual({t["test"]: t["verdict"] for t in report["tests"]}, {name: "fails on main"})
+
+    def test_a_run_with_no_failed_test_asks_for_a_filter(self):
+        main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
+        log = self.tmp / "failed.log"
+        log.write_text(ci_line("error: could not compile `intentd`") + "\n")
+        result, calls = self.triage(
+            "--run", "https://github.com/intent-hq/intentd/actions/runs/48764664468",
+            env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-4345-{main}", "STUB_FAILED_LOG": str(log)})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("found no failed nextest or cargo test test", result.stderr)
+        self.assertEqual(self.stress_calls(calls), [])
 
     def test_run_url_stresses_the_tree_the_queue_tested(self):
         base = self.commit({"flaky": f"{TEST} 0\n"}, "main when the PR was queued")

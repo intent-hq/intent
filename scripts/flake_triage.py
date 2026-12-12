@@ -16,7 +16,9 @@ adds notes (a failure that needs newer main, or one main already fixed).
 
 E is a nextest filterset. RUN=<GitHub Actions run URL> reads the run's failed
 logs with gh, builds E from the tests whose final status failed (a test that
-passed on retry did not eject anything), and takes the PR from the merge-queue
+passed on retry did not eject anything) and from the tests a `cargo test` step
+failed (the transfer contract script runs its test that way; the stress runs
+still use nextest), and takes the PR from the merge-queue
 branch name (gh-readonly-queue/main/pr-<N>-<sha>). Unless BASE is set, it then
 replays that queue entry: main is the <sha> it was built on and merged is the
 run's own head commit, so PRs queued ahead and later pushes to main or the PR
@@ -96,6 +98,16 @@ STATUS_RE = re.compile(
     r"^\s*(?:TRY \d+ )?(?P<status>[A-Z][A-Z0-9 +-]*?)\s+\[[^\]]*\]\s+(?:\[[^\]]*\]\s+)?(?:\([^)]*\)\s+)?"
     r"(?P<binary>\S+)\s+(?P<test>\S+)\s*$")
 FAIL_STATUSES = {"FAIL", "FAIL + LEAK", "LEAK-FAIL", "LKFAIL", "TIMEOUT", "ABORT", "XFAIL"}
+# `cargo test` (the transfer contract script) prints the test binary's own
+# report, then names the binary in a rerun hint. nextest prints the same report
+# for each failed try, but never the hint.
+LIBTEST_START_RE = re.compile(r"^running \d+ tests?$")
+# Cargo names each test binary before it runs it, with or without a libtest report to follow.
+CARGO_RUNNING_RE = re.compile(r"^\s+Running \S.* \(.+\)$")
+LIBTEST_FAILED_RE = re.compile(r"^test (?P<test>\S+)(?: - should panic)? \.\.\. FAILED$")
+LIBTEST_LISTED_RE = re.compile(r"^ {4}(?P<test>\S+)$")
+CARGO_RERUN_RE = re.compile(
+    r"^error: test failed, to rerun pass `-p (?P<package>\S+) --(?P<kind>lib|bin|test|example|bench)(?: (?P<target>\S+))?`$")
 RECORD_RE = re.compile(r"^\[test-stress\] record: (?P<path>.+?)\s*$")
 
 
@@ -136,24 +148,43 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
     """(binary id, test) of every test whose last status in some job's log is a failure, in first-seen order.
 
     --log-failed joins the logs of every failed job, so a pass in one job must not hide a failure in another.
+    A `cargo test` failure counts once Cargo's rerun hint names its binary; nextest has no retry for it to pass.
     """
-    last: dict[tuple[str, str, str], bool] = {}
+    last: dict[tuple[str, str, str, str], bool] = {}
+    # Per job: the tests the test binary now reporting has failed, and whether its failures list is open.
+    reports: dict[str, tuple[list[str], bool]] = {}
     for raw in log.splitlines():
         prefix = LOG_PREFIX_RE.match(raw)
         job = prefix["job"] if prefix else ""
         line = LOG_COLOR_RE.sub("", raw[prefix.end():] if prefix else raw).replace("\r", "")
         match = STATUS_RE.match(line)
-        if not match:
+        if match:
+            status = match["status"]
+            if status in PASS_STATUSES:
+                last[(job, "nextest", match["binary"], match["test"])] = False
+            elif status in FAIL_STATUSES or status.startswith("SIG"):
+                last[(job, "nextest", match["binary"], match["test"])] = True
             continue
-        status = match["status"]
-        if status in PASS_STATUSES:
-            failed = False
-        elif status in FAIL_STATUSES or status.startswith("SIG"):
-            failed = True
+        failed, listing = reports.get(job, ([], False))
+        rerun = CARGO_RERUN_RE.match(line)
+        if LIBTEST_START_RE.match(line) or CARGO_RUNNING_RE.match(line):
+            reports[job] = ([], False)
+        elif rerun:
+            binary = rerun["package"] if rerun["kind"] == "lib" else (
+                f"{rerun['package']}::{rerun['target']}" if rerun["kind"] == "test"
+                else f"{rerun['package']}::{rerun['kind']}/{rerun['target']}")
+            for test in failed:
+                last[(job, "cargo", binary, test)] = True
+            reports[job] = ([], False)
+        elif line == "failures:":
+            reports[job] = (failed, True)
         else:
-            continue
-        last[(job, match["binary"], match["test"])] = failed
-    return list(dict.fromkeys(key[1:] for key, failed in last.items() if failed))
+            named = LIBTEST_FAILED_RE.match(line) or (listing and LIBTEST_LISTED_RE.match(line))
+            if named and named["test"] not in failed:
+                failed.append(named["test"])
+            # The failures list ends at the first line that is neither blank nor a name.
+            reports[job] = (failed, listing and (bool(named) or not line.strip()))
+    return list(dict.fromkeys(key[2:] for key, failed in last.items() if failed))
 
 
 # A test needs its crate's postgres feature to build when its file, its
@@ -669,7 +700,7 @@ def triage(args) -> int:
                 raise TriageError("the run names no branch; pass PR=<number> or BRANCH=<ref>")
         if not args.filterset:
             if not tests:
-                raise TriageError("found no failed nextest test in the run's failed logs "
+                raise TriageError("found no failed nextest or cargo test test in the run's failed logs "
                                   "(a build or setup failure?); pass E='<nextest filterset>'")
             say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in tests))
             args.filterset = filterset_for(tests)
