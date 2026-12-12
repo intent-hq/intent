@@ -122,12 +122,24 @@ param above, a stale or unknown id degrades to no injection — never an error.
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in-process: no API key, and
 the audio never leaves the daemon host. Hello advertises
 `server.capabilities.localWhisper: 1` only on a regular daemon built with the engine
-(macOS and Linux builds; Windows builds do not include it);
-node and orchestrator daemons never advertise it and refuse `voice.whisperModels.*`
-and `provider: "whisper"` with `-32003` (`data.code: "node-mode"` /
-`"orchestrator-mode"`). Clients show the provider only when the capability is
-present; older daemons answer `voice.whisperModels.*` with `-32601` and reject
-`provider: "whisper"` with `-32602`.
+(macOS and Linux builds; Windows builds do not include it), or on an orchestrator
+built with it whose owner turned on `voice.whisper.allowOnOrchestrator` (below).
+A node daemon, and an orchestrator without that setting, never advertise it and
+refuse `voice.whisperModels.*` and `provider: "whisper"` with `-32003`
+(`data.code: "node-mode"` / `"orchestrator-mode"`). Clients show the provider only
+when the capability is present; older daemons answer `voice.whisperModels.*` with
+`-32601` and reject `provider: "whisper"` with `-32602`.
+
+- **Orchestrators.** An orchestrator can be a shared host, so it runs no voice
+  model by default. `voice.whisper.allowOnOrchestrator` (§5.12; boolean, default
+  `false`) lets the owner of the host turn local Whisper on: the orchestrator then
+  advertises `localWhisper: 1`, serves `voice.whisperModels.*` and
+  `provider: "whisper"`, and stores the models on its own host. The setting changes
+  only over the local UDS seat (`intentd settings voice.whisper.allowOnOrchestrator
+  true` on the host, or `config.toml`); a `settings.update` or `settings.reset` over
+  WSS fails `-32003` (`data.code: "forbidden"`). It is read live: requests follow it
+  at once, and a connected client sees the capability change at its next
+  `client.hello`. Regular and node daemons ignore it.
 
 - **Audio.** WAV only (RIFF/WAVE: integer PCM 8/16/24/32-bit, IEEE float 32/64-bit,
   or `WAVE_FORMAT_EXTENSIBLE` wrapping either; any channel count and a sample rate
