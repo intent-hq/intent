@@ -95,9 +95,14 @@ LOG_PREFIX_RE = re.compile(r"^(?P<job>[^\t\n]*)\t[^\t\n]*\t\d{4}-\d\d-\d\dT[\d:.
 LOG_COLOR_RE = re.compile(r"(?:\x1b|\^\[)\[[0-9;?]*[A-Za-z]")
 # A nextest status line: "  TRY 2 FAIL [   2.063s] (12042/18563) intentd::bin/intentd mod::test".
 STATUS_RE = re.compile(
-    r"^\s*(?:TRY \d+ )?(?P<status>[A-Z][A-Z0-9 +-]*?)\s+\[[^\]]*\]\s+(?:\[[^\]]*\]\s+)?(?:\([^)]*\)\s+)?"
+    r"^\s*(?P<retry>TRY \d+ )?(?P<status>[A-Z][A-Z0-9 +-]*?)\s+\[[^\]]*\]\s+(?:\[[^\]]*\]\s+)?(?:\([^)]*\)\s+)?"
     r"(?P<binary>\S+)\s+(?P<test>\S+)\s*$")
-FAIL_STATUSES = {"FAIL", "FAIL + LEAK", "LEAK-FAIL", "LKFAIL", "TIMEOUT", "ABORT", "XFAIL"}
+# nextest 0.9.151 prints a long word for a test's only try (status_str) and a
+# short one after "TRY n " (short_status_str): TIMEOUT and TMT, FAIL + LEAK and FL+LK.
+FAIL_STATUSES = {"FAIL", "FAIL + LEAK", "FL+LK", "LEAK-FAIL", "LKFAIL", "TIMEOUT", "TMT", "ABORT", "XFAIL"}
+# A signal is "SIG<name>", or the bare name after "TRY n "; one nextest has no
+# name for is "ABORT SIG <number>", or "SIG <number>" after "TRY n ".
+RETRY_SIGNALS = {"HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "FPE", "KILL", "SEGV", "PIPE", "ALRM", "TERM"}
 # `cargo test` (the transfer contract script) prints the test binary's own
 # report, then names the binary in a rerun hint. nextest prints the same report
 # for each failed try, but never the hint.
@@ -162,7 +167,8 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
             status = match["status"]
             if status in PASS_STATUSES:
                 last[(job, "nextest", match["binary"], match["test"])] = False
-            elif status in FAIL_STATUSES or status.startswith("SIG"):
+            elif (status in FAIL_STATUSES or status.startswith(("SIG", "ABORT SIG "))
+                  or (match["retry"] and status in RETRY_SIGNALS)):
                 last[(job, "nextest", match["binary"], match["test"])] = True
             continue
         failed, listing = reports.get(job, ([], False))
