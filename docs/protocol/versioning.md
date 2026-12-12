@@ -11,6 +11,15 @@ capability; documentation alone does not identify a carrying desktop release.
 **Documented version:** `18.1` — composer autocomplete, on top of 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
 Every extension retains its independent support gate.
 
+Also within 18.1 (additive optional fields, presence-detected; no method-catalog change, so no
+version bump): **persisted quota-failure classification on agent sessions** (§5.5
+`AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as
+`"quota-exceeded"` persist `stopReasonErrorCode` and (when resolvable) `stopReasonProviderId`
+alongside `stopReason` and `stopReasonTimestamp`, and clear them wherever `stopReason` clears
+(turn begin, `agent.retry`). Omitted when absent on row projections and unclassified error
+events; cleared to `null` alongside `stopReason: null` on status-clear events. Older daemons
+omit both fields and fall back to live-only `agent:failed` classification.
+
 **Within 18.1 — condensed timeline pagination (additive, prepared).**
 Adds `agent.getCondensedTimeline` and `agent.getCondensedGroup`
 ([§5.5](./methods/agents.md#condensed-timeline-pagination-prepared)), the opt-in
@@ -2904,15 +2913,6 @@ the workspaces the caller is a member of, so a host reads its rows with one call
 connect-time `browser.syncTabs` instead of one call per workspace. An older daemon answers
 -32602 because `workspaceId` is missing; hosts then list each workspace as before. The
 per-workspace form is unchanged.
-
-Also within 13.0 (additive optional fields, presence-detected; no method-catalog change, so no
-version bump): **persisted quota-failure classification on agent sessions** (§5.5
-`AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as
-`"quota-exceeded"` persist `stopReasonErrorCode` and (when resolvable) `stopReasonProviderId`
-alongside `stopReason` and `stopReasonTimestamp`, and clear them wherever `stopReason` clears
-(turn begin, `agent.retry`). Omitted when absent on row projections and unclassified error
-events; cleared to `null` alongside `stopReason: null` on status-clear events. Older daemons
-omit both fields and fall back to live-only `agent:failed` classification.
 
 ### Compatibility Policy
 
