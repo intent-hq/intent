@@ -2782,6 +2782,7 @@ machines here. They are raised before any write.
 | `workspace.create` with `plainFolder: true`, `isNewRepo: true`, `clonePath`, `worktreePath`, legacy `path`, or a new local `repositoryPath` | Refused ([local folders on an orchestrator](./workspace.md#local-folders-on-an-orchestrator)); GitHub and GitLab sources work |
 | `agent.completeOnce`, `agent.enhancePrompt` | Run on a machine ([quick actions on a machine](./agent-aux.md#quick-actions-on-an-orchestrator)) |
 | `models.list` | No local catalog: returns no models; pickers use the machines' reports |
+| `voice.whisperModels.*`, `voice.transcribe` with `provider: "whisper"` | Refused unless the owner turned on `voice.whisper.allowOnOrchestrator` over the local socket ([local Whisper](./voice.md)) |
 | `providers.catalog`, `host.providerAuthStatus` | Enabled/disabled and profiles only; no install, sign-in or quota probe ([provider profiles](./provider-profiles.md#profiles-on-an-orchestrator)) |
 
 **One gate.** Every site that starts a provider process (agent spawn, scratch

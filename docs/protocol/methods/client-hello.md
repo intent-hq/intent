@@ -80,12 +80,14 @@ Clients offer guided in-app Claude Code sign-in only when exact integer `1` is p
 malformed, or unknown values fall back to the terminal drawer and manual token paste.
 
 **Local Whisper.** Exact integer `server.capabilities.localWhisper: 1`, sent only by a
-regular daemon built with the in-process Whisper engine (macOS, Linux and x86_64
-Windows MSVC builds; earlier Windows builds lack it), advertises the
+daemon built with the in-process Whisper engine (macOS, Linux and x86_64
+Windows MSVC builds; earlier Windows builds lack it) that is regular, or an
+orchestrator with `voice.whisper.allowOnOrchestrator` on, advertises the
 [local Whisper contract](./voice.md) (§5.41 "Local Whisper"):
 the `whisper` value of `voice.provider` and the `voice.transcribe` `provider` param,
 the `voice.whisper.model` setting and `voice.whisperModels.*`. Clients offer Local
-Whisper only when it is present; node and orchestrator daemons never send it.
+Whisper only when it is present; a node daemon never sends it, and an orchestrator
+sends it only after that opt-in (read at each hello).
 Missing, malformed or unknown values hide the option.
 
 **Conversation goal.** Exact integer `server.capabilities.conversationGoal: 1`, also
