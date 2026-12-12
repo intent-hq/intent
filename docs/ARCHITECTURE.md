@@ -2325,9 +2325,15 @@ Limits:
 2. Postgres table `tenant_config` holds the body and a revision.
    `TenantConfigStore::compare_and_set(expected, body)` returns `Written(rev)`
    or a conflict. A lost race is `Error::Conflict` (-32005).
-3. `settings_store_follower` polls every 2 s (`DEFAULT_POLL_INTERVAL`) and
-   applies newer revisions through `Services::apply_stored_settings_reload`.
-   This sends the same hooks and `settings:changed` as a file edit.
+3. `settings_store_follower` applies newer revisions through
+   `Services::apply_stored_settings_reload`. This sends the same hooks and
+   `settings:changed` as a file edit. It reads the revision as soon as a
+   `settings:changed` (or a lag marker) reaches its bus: with the
+   [NATS event fabric](#nats-event-fabric) on, another process's change lands
+   at once, and with NATS down the fabric's log poll still brings the event.
+   A poll every 2 s (`DEFAULT_POLL_INTERVAL`; `INTENTD_SETTINGS_POLL_MS`
+   overrides it) is the fallback without the fabric or for a lost event
+   ([intentd#4387](https://github.com/intent-hq/intentd/pull/4387)).
 4. `FileSecretStore::with_backend` puts the GitLab pair in `TenantSecrets`
    rows, not in `secrets.json`.
 5. `serve_tenant` (`intentd-orchestrator/src/serve.rs`) uses `TenantSettings`
@@ -2338,8 +2344,8 @@ Limits:
 1. **A `settings.update` that loses the race returns `Conflict`.** The
    registry tries to adopt the winning revision before it returns, so an
    immediate retry usually lands. The catch-up is best effort: if its read
-   fails or another write lands, the follower poll (2 s) adopts the revision
-   instead. There is no automatic retry.
+   fails or another write lands, the follower adopts the revision on the
+   next `settings:changed` or poll instead. There is no automatic retry.
 2. `ConfigWatcher` refuses a store-backed registry.
 
 Boot migrations still run for a store-backed registry: `recover_tenant`
@@ -2736,7 +2742,8 @@ renewed per open connection), and a process that cannot keep a seat closes
 that connection before another process may take it
 ([intentd#4304](https://github.com/intent-hq/intentd/pull/4304)). Each
 process admits under the tenant's current `sharing.*` caps: at once on the
-process that wrote them, within one settings poll (2 s) elsewhere; a lowered
+process that wrote them, elsewhere on the writer's `settings:changed` (at
+once with the NATS fabric) or within one settings poll (2 s); a lowered
 cap refuses new connections and keeps open ones
 ([intentd#4329](https://github.com/intent-hq/intentd/pull/4329)).
 
