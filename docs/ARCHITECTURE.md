@@ -1382,6 +1382,7 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Seam | intentd PR | Main files |
 |---|---|---|
 | Event fabric | [intentd#3783](https://github.com/intent-hq/intentd/pull/3783), [#4196](https://github.com/intent-hq/intentd/pull/4196), [#4224](https://github.com/intent-hq/intentd/pull/4224), [#4263](https://github.com/intent-hq/intentd/pull/4263) | `intent-services/src/events/bus/fabric.rs`, `events/bus.rs` (`event_lag.rs` retired in [#4276](https://github.com/intent-hq/intentd/pull/4276)) |
+| NATS event fabric (off by default) | [intentd#4358](https://github.com/intent-hq/intentd/pull/4358), [#4361](https://github.com/intent-hq/intentd/pull/4361), [#4357](https://github.com/intent-hq/intentd/pull/4357), [#4368](https://github.com/intent-hq/intentd/pull/4368), [#4379](https://github.com/intent-hq/intentd/pull/4379) | `intent-services/src/events/bus/sequencer.rs`, `bus/sequenced.rs`, `bus/nats/`, `intent-store` `postgres/events.rs` (`insert_events_linked`), `intentd-orchestrator/src/lib.rs` (`NATS_URL_ENV`) |
 | Event seq cursor | [intentd#3778](https://github.com/intent-hq/intentd/pull/3778) | `intent-store/src/event_repo.rs`, `postgres/events.rs` |
 | Process-local state snapshot | none (docs only) | [orchestrator-state-snapshot.md](./orchestrator-state-snapshot.md) |
 | Leases (replace work claims, [intentd#3779](https://github.com/intent-hq/intentd/pull/3779)) | [intentd#3793](https://github.com/intent-hq/intentd/pull/3793) | `intent-store/src/lease_repo.rs`, `lease_keeper.rs`, `postgres/leases.rs`, `intent-services/src/lease_keeper.rs` |
@@ -1405,15 +1406,17 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 1. `EventFabric` (`events/bus/fabric.rs`) is the transport under `EventBus`.
    It has `publish(envelope)`, `receiver()` (raw stream, cursor,
    `FenceHandle`, controls) and `receiver_count()`.
-2. `LocalFabric` is the only implementation. It is the former `RawBus`: one
-   `tokio::broadcast` ring and a raw cursor.
+2. `LocalFabric` is the former `RawBus`: one `tokio::broadcast` ring and a
+   raw cursor. Every build uses it. The orchestrator's
+   [NATS event fabric](#nats-event-fabric) is a `SequencedFabric` over a
+   `LocalFabric`.
 3. `EventBus` holds `Arc<dyn EventFabric>`. `EventBus::new` builds a
    `LocalFabric`; `EventBus::with_fabric` takes another one.
 4. `delivery_task`, filters, batching, fences and `Delivery::Lagged` do not
    change.
 5. **Durable event sequence on broadcast & direct triggers.**
-   `BroadcastEvent::Public` carries `Option<EventSeq>` (`Some(seq)` for durable
-   events written through `insert_events_seq` / `CommittedEvents`, `None` for
+   `BroadcastEvent::Public` carries an optional event link (`Some` for durable
+   events written through `insert_events_linked` / `CommittedEvents`, `None` for
    transient events; wire `Event` is unchanged,
    [intentd#4263](https://github.com/intent-hq/intentd/pull/4263)), letting live
    event-subscription delivery advance its persisted `delivered_seq` cursor
@@ -1432,12 +1435,220 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 Limits:
 
 1. The `Monitor` and `HistoryChanged` lanes are local-only. A non-local
-   fabric must still deliver them in-process. The home tap stays off the
+   fabric still delivers them in-process. The home tap stays off the
    fabric.
-2. Fence receipts are an in-process barrier. A networked fabric needs its
-   own ordering contract for `events.lost` recovery.
-3. There is no networked fabric. An event published in one process reaches
-   only that process's subscribers.
+2. Fence receipts are an in-process barrier. A fence requested while this
+   process's envelopes wait in a networked fabric completes after them.
+3. Without `INTENTD_NATS_URL`, an event published in one process reaches
+   only that process's subscribers. With it, see
+   [NATS event fabric](#nats-event-fabric).
+
+### NATS event fabric
+
+**Status:** on intentd `main` (merged 2026-12-11 to 2026-12-12), off by
+default, for the orchestrator only. Design N0, then
+[intentd#4358](https://github.com/intent-hq/intentd/pull/4358) (NATS test
+fixtures), [#4361](https://github.com/intent-hq/intentd/pull/4361) (event
+chain), [#4357](https://github.com/intent-hq/intentd/pull/4357) (local-origin
+filter), [#4368](https://github.com/intent-hq/intentd/pull/4368)
+(`NatsFabric`) and [#4379](https://github.com/intent-hq/intentd/pull/4379)
+(two-daemon e2e). Code: `intent-services/src/events/bus/sequencer.rs` (the
+sequencer, a pure state machine), `bus/sequenced.rs` (`SequencedFabric` and
+its log driver), `bus/nats/` (connection, publisher, receiver, envelope).
+
+**What it does.**
+
+1. Every orchestrator process that serves a tenant (the owner and its
+   replicas) sees all of the tenant's events, whichever process published
+   them. A client of a replica sees the owner's events, and the reverse.
+2. Each process keeps its own local ring (`LocalFabric`). A per-tenant
+   `SequencedFabric` places this process's envelopes and the other
+   processes' envelopes on that ring in one order. `EventBus`,
+   `delivery_task`, filters, batching and fences do not change.
+3. Postgres stays the only durable log and the source of truth. NATS only
+   carries envelopes between processes. A process that misses an envelope
+   reads the durable event from the log (`events_after` on the primary).
+4. It uses core NATS, not JetStream: at-most-once delivery, order per
+   connection per subject, no second log and no second retention policy.
+
+**What it does not do.**
+
+1. It does not make transient events durable. A transient event that NATS
+   drops is lost. The receiver reports the loss (see Ordering, item 8).
+2. It does not send the local-only lanes (`Monitor`, `HistoryChanged`,
+   `Lost`) or the home-record tap to other processes.
+3. It does not route clients. There is no router yet.
+4. It changes no wire protocol and no `docs/protocol/` file. The NATS
+   envelope is an internal format between orchestrator processes.
+
+**Config.**
+
+1. `INTENTD_NATS_URL`: a comma-separated list of `nats://host:port`,
+   `tls://host:port` or `host:port` servers. Unset or blank: the process
+   keeps `LocalFabric`, and each process sees only its own events.
+2. `INTENTD_NATS_CREDS`: optional path to a `.creds` file (JWT and NKey).
+   It is an error without `INTENTD_NATS_URL`.
+3. A server that is not on loopback must use `tls://` (event payloads carry
+   user data). A `tls://` server makes the connection require TLS.
+4. `intentd-orchestrator` reads both once at start (`nats_from_env` in
+   `intentd-orchestrator/src/lib.rs`). An invalid value exits at start,
+   before anything connects or claims.
+5. The code is behind the `nats` cargo feature of `intent-services`. The
+   orchestrator's `postgres` feature turns it on. The desktop `intentd`
+   never links `async-nats` and never reads these variables.
+6. One NATS connection per process (`NatsLink`), shared by every tenant
+   bus. One subscription per tenant on `intentd.ev.v1.t_<hex(tenant)>`
+   (`v1` is the envelope version).
+7. Replica mode without NATS stays allowed. The process then logs a WARN:
+   `INTENTD_NATS_URL is unset: a replica's clients see only this process's
+   events`. With NATS it logs `tenant events go through NATS`.
+8. NATS down at start is not fatal. The process waits 2 s for the first
+   connection, logs a WARN, serves degraded and keeps retrying.
+
+**Envelope.** JSON, one NATS message per envelope, with the origin repeated
+in the `Intent-Origin` header. Fields: `origin`, `oseq`, `tenant`, `kind`
+(`durable` or `transient`), `seq` and `prev` (durable only), and `event`
+(the full broadcast payload).
+
+1. Each bus has its own origin: the instance id, a random boot nonce and a
+   bus number. Two processes never share an origin.
+2. `oseq` counts every envelope a bus sends, also one it later drops.
+3. A durable envelope over the server's `max_payload` goes without `event`
+   (a reference). The receiver reads that row from the log. The stored copy
+   of an `agent:tool:call` is cut to 16 KiB, so the receiver gets the cut
+   copy.
+4. A transient envelope over the limit is not sent. Its `oseq` is spent, so
+   receivers see the gap.
+
+**Ordering.**
+
+1. **The event chain.** Every Postgres event row has `event.prev_seq`: the
+   tenant's previous event seq. A `BEFORE INSERT` trigger sets it from
+   `tenant_writer.last_event_seq` and moves that value forward, under the
+   tenant writer lock. So every insert path (the bus writer, `WriteTx`
+   appends, `insert_event_on`) keeps the chain. `Store::insert_events_linked`
+   returns `EventLink { seq, prev }`, and `BroadcastEvent::Public` carries it.
+   SQLite returns `prev = None`.
+2. Event seqs are not contiguous (all tables share `row_seq`), but they are
+   in commit order. When a receiver sees an event with `prev = P`, every
+   event up to `P` is already committed. So one log read always fills a gap.
+3. **The sequencer.** One per tenant bus. It keeps a cursor (the last
+   durable seq it placed) and a FIFO queue per origin. It places a durable
+   event when its `prev` is at or below the cursor, and drops one whose
+   `seq` is at or below the cursor (a duplicate). A transient event, a
+   local-only lane or a fence waits only behind a durable event of its own
+   origin. So durable events reach the ring in seq order, and each
+   publisher keeps its order.
+4. **Gap repair.** A durable event whose `prev` is above the cursor waits
+   `GAP_GRACE` (50 ms). Then the driver reads `events_after(cursor)` in pages
+   of 500 up to the highest waiting `prev`, on the primary. It places a
+   waiting envelope from memory (full payload) and the rest from the log.
+   When 4096 envelopes wait, it repairs at once. Past 10 000 rows it places
+   a `Lost` marker and moves the cursor to the log's head (this process's
+   own waiting events are placed from memory after the marker).
+5. **Local publish.** `publish()` never waits. When nothing waits, it
+   places the envelope at once, as before. When a remote durable event is
+   missing, this process's durable event waits, and its later envelopes and
+   fences queue behind it. The wait is bounded by `GAP_GRACE` plus one log
+   read. "Placed" in the `EventFabric` contract means "in the fabric's total
+   order".
+6. **The publish barrier.** Before the driver applies a log page, it waits
+   until the tenant's writer slot is free and every bus-writer batch that
+   started before the read has published (`EventFabric::commit_ticket`). So
+   a log copy is placed only for another process's event; this process's
+   own events are always placed from memory, with local origin. A wait over
+   1 s logs one WARN and goes on.
+7. **Tail checks and polls.** A durable event whose envelope never arrives
+   and that no later envelope names would wait forever. So the driver reads
+   the log's head on a timer: every 5 s while connected, every 500 ms while
+   disconnected, and twice at 500 ms after a reconnect or a slow-consumer
+   drop. Each read places only events up to the head the previous read saw,
+   so an envelope still on its way wins over the log copy. While
+   connected, a lost last event arrives within about 10 s; while
+   disconnected, within about 1 s.
+8. **Lost markers.** The sequencer places one local-only
+   `BroadcastEvent::Lost` for an `oseq` gap, an undecodable message, a
+   reconnect, a slow-consumer drop, a reference whose row is gone, or a
+   repair past the cap. `delivery_task` turns it into `Delivery::Lagged`,
+   and clients that opted in get `events.lost`
+   ([event-stream-recovery.md](./protocol/event-stream-recovery.md)).
+   Markers are not merged. A reconnect or a lag resets each origin's `oseq`
+   baseline. A `local_origin_only` subscriber skips `Lost` and remote
+   envelopes.
+9. **Echo.** The connection is `no_echo`, and the receiver drops envelopes
+   from this process's origins (header check before decode). Two buses of
+   one tenant in one process (a replica that claimed its tenant, beside the
+   new owner) hand envelopes to each other in process.
+10. **Tenant check.** The receiver drops an envelope whose `tenant` field
+    differs from its subscription, with an ERROR log.
+11. **Start.** Subscribe first (NATS buffers), then set the cursor to
+    `max_event_seq()`. Buffered durable envelopes at or below it are
+    duplicates.
+
+**Owner-side consumers** ([intentd#4357](https://github.com/intent-hq/intentd/pull/4357)).
+Most consumers want remote events: the agent-locks loop, the
+execution-context loop, persisted event subscriptions, the push publisher,
+the watch registry, repository read retirements and client subscriptions.
+The git status refresher sets the internal
+`SubscriptionFilter.local_origin_only`: the origin process already refreshed
+for a remote `file:*` event. Persisted event subscriptions pin
+`delivered_seq` on `Delivery::Lagged` (`Subscription::recv_batch_or_lag`), so
+the next start's catch-up job replays from it.
+
+**Failure modes.**
+
+| Cause | Effect | Recovery |
+|---|---|---|
+| NATS drops a message (network, slow consumer) | Durable: a chain gap. Transient: an `oseq` gap | Durable: log repair after `GAP_GRACE`. Transient: `Lost` → `Delivery::Lagged` → `events.lost`. A slow consumer also gives one `Lost` and two fast polls |
+| Publisher crashes after commit, before the NATS send | Receivers wait on `prev`; a last event has no later `prev` | Gap repair from the log; a tail check places a last event within two intervals |
+| NATS down while running | No envelopes in or out; the publisher sends nothing while disconnected (`oseq` still spent) | Log poll every 500 ms; on reconnect one `Lost` and two fast polls. Local events reach local clients as before |
+| NATS unreachable at start | Degraded start after a 2 s wait, WARN | As NATS down; the client keeps retrying |
+| An envelope arrives after its log copy | Duplicate | `seq` at or below the cursor: dropped |
+| 4096 envelopes wait | Memory growth | Repair from the log at once |
+| A gap over 10 000 events | Long repair | `Lost`, cursor jumps to the log's head; this process's waiting events are kept |
+| Envelope over `max_payload` | Cannot send | Durable: sent as a reference; the receiver reads the row (tool-call payload cut to 16 KiB). Transient: skipped; `oseq` gap → `Lost` |
+| Outbound queue full (8192) | Envelope not sent, WARN | `oseq` gap at receivers, as a dropped message |
+| Log read fails during repair | Gap stays open | Retry with backoff from 100 ms to 5 s, WARN; envelopes wait |
+| Undecodable envelope (bad data, another version) | Envelope dropped, WARN | Its origin's next envelope shows the `oseq` gap → `Lost`; the versioned subject keeps `v1` and a later version apart |
+| Envelope for another tenant on a subject | Cross-tenant leak risk | `tenant` field check drops it, ERROR log |
+| A waiting reference's row is gone (retention) | The event cannot be placed | `Lost` |
+| A remote durable event is missing when this process publishes | This process's later envelopes and fences wait | Bounded by `GAP_GRACE` plus one log read |
+| Own writer still publishing during a repair read | A log copy could overtake the local event | Publish barrier: the driver waits for the writer slot and commit tickets |
+
+**Known limits.**
+
+1. The `Monitor` and `HistoryChanged` lanes stay local. A client on another
+   process does not get these signals. A follow-up (N8) is planned and not
+   built.
+2. A lagged persisted event subscription does not catch up live. It pins
+   `delivered_seq`, and the catch-up job replays the gap at the next start
+   or takeover.
+3. Event appends inside the request's own write are not done (decision
+   2026-12-03). The bus writer still appends after the domain write commits,
+   as before (see the `event_writer` gate in
+   [Request-write scope](#request-write-scope)). The chain orders what the
+   log holds; it does not change when an event is appended.
+4. NATS credentials are fleet-wide: one NATS user (`INTENTD_NATS_CREDS`)
+   for every orchestrator process. Give it publish and subscribe on
+   `intentd.ev.v1.>` only, and no credentials to clients. All processes
+   already share Postgres access to all tenants, so per-tenant NATS limits
+   add no isolation today. Per-shard subject limits come when tenants split
+   across process pools.
+5. NATS loss does not fail readiness. The process serves and polls the log.
+   This is to be revisited with the router.
+6. The fence stays an in-process barrier: it does not wait for other
+   processes' events that have not arrived. They come later as live events.
+7. Transient events lost during an outage are not replayed. Clients get
+   `events.lost` and recover from the durable log.
+
+**Tests.** The sequencer is tested as a state machine with a paused clock
+and a log in memory (`sequencer_tests.rs`, `sequenced_tests.rs`). The NATS
+tests (`bus/nats/tests.rs`) run a real `nats-server` through
+`intentd-test-support::nats` (`NatsServer`, `FaultProxy`). They skip without
+the binary unless `INTENTD_REQUIRE_NATS=1`, which CI sets.
+`intentd-orchestrator/tests/replica_two_process_e2e/nats_events.rs` runs two
+orchestrator binaries on one Postgres and one NATS: each client sees every
+event once, in log order, and a NATS cut loses and repeats no durable event.
 
 ### Event seq cursor
 
@@ -1462,7 +1673,9 @@ Limits:
    can also renumber rows. A durable cursor needs an `AUTOINCREMENT` seq.
 2. **Postgres seqs have gaps.** All tables of a tenant share `row_seq`. Treat a
    gap as normal. Do not detect loss by checking for seq + 1.
-3. The bus does not call `insert_events_seq` yet. No seq reaches the wire.
+3. The bus writer calls `insert_events_linked`, which also returns each
+   event's chain link (`prev`, Postgres only; see
+   [NATS event fabric](#nats-event-fabric)). No seq reaches the client wire.
 
 ### Process-local state snapshot
 
@@ -1932,8 +2145,9 @@ identity refresh.
      (advancing `delivered_seq` monotonically after contiguous delivery, held
      back while catch-up is pending or after a failed batch), while
      `event-subscription.catch-up` handles startup/takeover backlog
-     ([intentd#4263](https://github.com/intent-hq/intentd/pull/4263)); live
-     cross-process delivery of replica writes remains for NATS.
+     ([intentd#4263](https://github.com/intent-hq/intentd/pull/4263)); with
+     `INTENTD_NATS_URL` set, live delivery also covers replica writes
+     ([NATS event fabric](#nats-event-fabric)).
    - **Auto-compact (`auto_compact`):** stays a runtime-host loop in
      `BACKGROUND_LOOPS` (polls every 30 s to compact large idle agents shortly
      before prompt-cache expiry).
@@ -2340,8 +2554,8 @@ the table says. Its rerun of every request-safe fixture
 
 | Gate | On a replica |
 |---|---|
-| `event_writer` | Accepted with a limit. The writer task appends the event as a request write of that process, after the domain write commits, so events from two processes can reach the log out of row order. Moving the append into the request's own write waits for the event fabric |
-| `event_fanout` | Accepted with a limit: a replica's clients see that replica's events; other clients read the durable rows. Transient events are not replayed |
+| `event_writer` | Accepted with a limit. The writer task appends the event as a request write of that process, after the domain write commits, so events from two processes can reach the log out of row order. The event chain gives every reader the log's commit order; moving the append into the request's own write is not done (decision 2026-12-03) |
+| `event_fanout` | Accepted. With `INTENTD_NATS_URL` set, every process's clients see all of the tenant's events ([NATS event fabric](#nats-event-fabric)). Without it, a replica's clients see that replica's events; other clients read the durable rows, and transient events are not replayed |
 | `agent_activity` | Not read. Replies derive `activity` from the stored session state that the owner's runtime writes at each turn's start and end (`Services::reply_activity`): no idle grace window, and it lags by that write |
 | `display_status_cache` | Not kept. A replica records no baseline and emits no `displayStatus`, `waiting` or running-flag transition; the owner's next compute catches up. Its rows reply `scriptsRunning` and `backgroundTasksRunning` false |
 | `agent_attention` | Not read. The display-status derivation leaves out deferred attention and secret-request waiters; stored attention rows and question markers still count |
@@ -2396,7 +2610,9 @@ clients takes:
    owner-only store work refuses it with `NotOwner`.
 2. The tenant's `Services`, marked as a replica (`Services::with_replica`)
    before the feature crates are composed.
-3. Its own event bus. Its clients see only its events.
+3. Its own event bus. With `INTENTD_NATS_URL` set, the bus joins the
+   [NATS event fabric](#nats-event-fabric) and its clients see all of the
+   tenant's events. Without it, its clients see only its events.
 4. An adopt-only settings follower. It adopts newer documents but runs no
    `server.*` hooks and no identity re-key; the lease holder runs them.
 5. Its own client connections and listeners. Each replica makes its own TLS
@@ -2478,7 +2694,7 @@ as one of three kinds:
 | Kind | Caches | Why a replica stays current |
 |---|---|---|
 | Follows the store | Local locks in front of store ordering (browser pin, question and attention gates, workspace mutations, idempotency, note write lanes, writer slot); task event baselines; the per-frame credential check | The store's CAS, writer lock or lease orders every process; a CAS miss reloads from the row |
-| Per process by nature | Event writer and fan-out (live events are per process); the 2 s attribution-name label cache; the process's claim, token and fence; presence and per-connection stream state; host discovery, TLS and limiter caches; `system.capabilities`; the orchestrator's listener and lease view; feature-crate ports and `AgentManager` maps (owner only) | They describe this process, or no replica-served method reads them |
+| Per process by nature | Event writer and fan-out (live events are per process unless the [NATS event fabric](#nats-event-fabric) is on); the 2 s attribution-name label cache; the process's claim, token and fence; presence and per-connection stream state; host discovery, TLS and limiter caches; `system.capabilities`; the orchestrator's listener and lease view; feature-crate ports and `AgentManager` maps (owner only) | They describe this process, or no replica-served method reads them |
 | Stale on a replica (fixed) | Guest workspace visibility on event streams ([intentd#4292](https://github.com/intent-hq/intentd/pull/4292)); the legacy owner token ([intentd#4293](https://github.com/intent-hq/intentd/pull/4293), [intentd#4299](https://github.com/intent-hq/intentd/pull/4299)); `system.status` reading the agent manager ([intentd#4300](https://github.com/intent-hq/intentd/pull/4300)) | A replica re-reads a guest's workspace through the store for each event, as it does for members (the owner keeps its 30 s cache and the unshare event); it caches the token 2 s; its `system.status` skips the agent manager and reports the owner's published agent counts (below) |
 
 A replica's `system.status` reports the owner's `agents`, `maxAgents` and
@@ -2568,8 +2784,12 @@ the `store-postgres` CI job (about 25 s). `orch-a` claims the tenant and
 2. A and B write one note 20 times each at once (content and metadata). No
    client sees an error, every line is kept, and every write gets its own
    `rev`.
-3. Each process's clients see only that process's events, and every event
-   reaches the shared log in the order its process emitted it.
+3. Without NATS, each process's clients see only that process's events,
+   and every event reaches the shared log in the order its process emitted
+   it. `replica_two_process_e2e/nats_events.rs`
+   ([intentd#4379](https://github.com/intent-hq/intentd/pull/4379)) runs the
+   same pair with NATS: every client sees every durable event once, in log
+   order.
 4. B refuses owner-only methods with `owner-required` naming `orch-a`. A
    refused call writes no row and opens no store write.
 5. B holds no lease row, starts no owner work, reaches no owner-only store
@@ -2609,9 +2829,9 @@ two daemons ([intentd#4312](https://github.com/intent-hq/intentd/pull/4312);
 
 1. **A router** that sends a client to a replica, and forwarding of
    `owner-required` calls to the lease holder.
-2. **A networked event fabric** (NATS, a second `EventFabric`), so a
-   replica's clients see other processes' events, and with it event appends
-   inside the domain write.
+2. **Event fabric follow-ups.** The [NATS event fabric](#nats-event-fabric)
+   is merged and off by default. Left: the `Monitor` and `HistoryChanged`
+   lanes across processes, and event appends inside the domain write.
 3. **Replica-safe sources for owner-local reads:** 55 read-only methods read
    owner-local live state (`READ_ONLY_OWNER_LOCAL_READS`; for example
    `workspace.get`, `agent.list`, `settings.get`), and 14 hand work to the
