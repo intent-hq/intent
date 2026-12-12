@@ -259,8 +259,8 @@ Then make the version's own change by hand:
    "unchanged" assertion in its test with one that pins the change.
 3. Pin new text surfaces in goldens. The prior version's goldens stay
    untouched; they pin the old doctrine forever.
-4. If the change is user-facing, update the assistant app guide in the same
-   intentd PR.
+4. If the change adds or removes a major user-facing workflow, update the
+   assistant app guide in the same intentd PR.
 5. The bump keeps `FROM`'s repository guidance and prompt breakdown
    admissions. To drop either, edit those lists by hand: it is a per-version
    decision, not a routine edit.

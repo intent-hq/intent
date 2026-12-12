@@ -37,7 +37,6 @@ Write two parts. No other part is mandatory.
 | ----------------------------------------- | ----------------------------------------------------- |
 | The PR fixes a filed issue                | `Fixes intent-hq/intent#N`                            |
 | The PR changes UI                         | Before and after screenshots, in a table              |
-| The PR changes what a user sees or does   | The assistant app guide section, or why none applies  |
 | The PR claims a performance result        | The measured before and after table, and its command  |
 | The PR depends on another PR              | The link and the merge order                          |
 | You ran a check that CI does not run      | One line: the check and its result                    |
