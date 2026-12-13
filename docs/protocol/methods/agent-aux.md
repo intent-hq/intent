@@ -113,14 +113,16 @@ existing legacy compound model setting resolves a provider in the model chain be
   `{ available: false, reason }`.
 
 **`{ available: false, reason }` shapes.** A typed unavailable result, never an error, so
-clients hide the affordance gracefully. Two reasons cover the normal gating paths, plus
-two rare defensive shapes; clients must treat `reason` as an opaque display string and
-never parse or match on it:
+clients hide the affordance gracefully. The rows below are the usual reasons, not a closed
+list; clients must treat `reason` as an opaque display string and never parse or match
+on it:
 
 | Condition | `reason` |
 | --- | --- |
 | No decidable effective default provider (`model.defaultProvider` unset/unregistered — no positional fallback, [intent-hq/monorepo#3044](https://github.com/intent-hq/monorepo/issues/3044)) | `completeOnce requires a decidable effective default provider` |
 | Provider whose adapter resolves to nothing (no binary, and no npx for the pinned package) | `<providerId>: no adapter could be resolved (binary not found and npx unavailable)` |
+| Provider without an npx package whose binary is not found | ``<providerId>: `<command>` was not found`` |
+| The adapter cannot start here: a provider CLI check refuses it, its installed CLI is missing, or a required environment variable is unset | the check's reason, as an opaque string |
 | *(defensive)* ACP one-shot provider id missing from the provider registry | `unknown provider: <providerId>` |
 | *(defensive)* codex only: creating the isolated throwaway `CODEX_HOME` tempdir fails | `codex: failed to create isolated CODEX_HOME: <error>` |
 
@@ -140,8 +142,10 @@ If neither the model chain nor the effective default resolves a provider, the ga
   model flag or launch config (opencode), `session/set_model` (grok), or
   `session/set_config_option` (with the DSH and Cursor value mapping). A provider that
   requires its selection (codex, cursor, antigravity, dsh) rejects a model it cannot apply
-  with `-32602` before any prompt; elsewhere a failed selection leaves the session default.
-  unsloth needs a model: without one the result is `{ available: false, reason }`.
+  with `-32602` before any prompt (through an orchestrator, the machine's refusal arrives
+  as an error); elsewhere a failed selection leaves the session default. unsloth needs a
+  model whose managed server is already running or starting (an agent on that model
+  starts it); otherwise the result is `{ available: false, reason }`.
   When omitted (or blank), the daemon resolves one from the quick-action settings — see *Model
   resolution* below.
 - `type` — optional quick-action type hint keying `quickActions.typeOverrides` in the model
