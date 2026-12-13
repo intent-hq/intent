@@ -108,21 +108,22 @@ is routed on the settings-derived effective default provider — `model.defaultP
 existing legacy compound model setting resolves a provider in the model chain below:
 
 - **auggie** → the `auggie --print` CLI path described under *Execution — auggie route*.
-- **claude-code / codex / pi** → an **ephemeral ACP session** (*Execution — ACP route*).
-- **anything else**, including unset/undecidable settings and a one-shot-capable provider
-  whose adapter cannot be resolved → `{ available: false, reason }`.
+- **every other registered provider** → an **ephemeral ACP session** (*Execution — ACP route*).
+- **unset/undecidable settings**, or a provider whose adapter cannot be resolved →
+  `{ available: false, reason }`.
 
 **`{ available: false, reason }` shapes.** A typed unavailable result, never an error, so
-clients hide the affordance gracefully. Three reasons cover the normal gating paths, plus
-two rare defensive shapes; clients must treat `reason` as an opaque display string and
-never parse or match on it:
+clients hide the affordance gracefully. The rows below are the usual reasons, not a closed
+list; clients must treat `reason` as an opaque display string and never parse or match
+on it:
 
 | Condition | `reason` |
 | --- | --- |
 | No decidable effective default provider (`model.defaultProvider` unset/unregistered — no positional fallback, [intent-hq/monorepo#3044](https://github.com/intent-hq/monorepo/issues/3044)) | `completeOnce requires a decidable effective default provider` |
-| Effective provider has no one-shot route (not auggie and not claude-code / codex / pi) | `completeOnce is not supported for the effective default provider: <providerId>` |
-| One-shot-capable provider whose adapter resolves to nothing (no binary, and no npx for the pinned package) | `<providerId>: no adapter could be resolved (binary not found and npx unavailable)` |
-| *(defensive)* ACP one-shot provider id missing from the provider registry — unreachable for the three hardcoded ids | `unknown provider: <providerId>` |
+| Provider whose adapter resolves to nothing (no binary, and no npx for the pinned package) | `<providerId>: no adapter could be resolved (binary not found and npx unavailable)` |
+| Provider without an npx package whose binary is not found | ``<providerId>: `<command>` was not found`` |
+| The adapter cannot start here: a provider CLI check refuses it, its installed CLI is missing, or a required environment variable is unset | the check's reason, as an opaque string |
+| *(defensive)* ACP one-shot provider id missing from the provider registry | `unknown provider: <providerId>` |
 | *(defensive)* codex only: creating the isolated throwaway `CODEX_HOME` tempdir fails | `codex: failed to create isolated CODEX_HOME: <error>` |
 
 If neither the model chain nor the effective default resolves a provider, the gate is
@@ -137,9 +138,15 @@ If neither the model chain nor the effective default resolves a provider, the ga
   `"System: <systemPrompt>\n\n<prompt>"`, mirroring the FE `streamChat` composition
   used by §5.31. Absent/blank → `prompt` rides through unchanged. Applies to both routes.
 - `model` — optional provider model id. On the auggie route it is passed as `--model`; on
-  the ACP route it rides the provider's own CLI model flag when it has one, or is applied
-  after session creation through `session/set_config_option` where supported. Model
-  application remains best-effort; a failed selection leaves the session default in place.
+  the ACP route it is applied exactly as on an agent session of that provider: its CLI
+  model flag or launch config (opencode), `session/set_model` (grok), or
+  `session/set_config_option` (with the DSH and Cursor value mapping). A provider that
+  requires its selection (codex, cursor, antigravity, dsh) rejects a model it cannot apply
+  with `-32602` before any prompt (through an orchestrator, the machine's refusal arrives
+  as an error); elsewhere a failed selection leaves the session default. unsloth needs a
+  model whose managed server is already ready (an agent on that model starts it); a quick
+  action never starts, waits on or replaces one, and otherwise answers
+  `{ available: false, reason }`.
   When omitted (or blank), the daemon resolves one from the quick-action settings — see *Model
   resolution* below.
 - `type` — optional quick-action type hint keying `quickActions.typeOverrides` in the model
@@ -173,7 +180,7 @@ Step 2 is provider-guarded. An explicit `model` param must be a **bare** model i
 a compound `provider:model` value is rejected at the wire boundary with `-32602` (same
 guard as §5.5, [intent-hq/intentd#1647](https://github.com/intent-hq/intentd/pull/1647)).
 An explicit bare model uses the effective default provider. For settings already on disk,
-a legacy compound model names its own registered, one-shot-capable provider; bare settings
+a legacy compound model names its own registered provider; bare settings
 use the effective default provider. The resolved pair reuses §5.5's cached-catalog ownership
 guard: a cold catalog permits the bare id, while affirmative contradictory evidence drops
 the candidate. An invalid settings value logs a warning and falls through to the effective
@@ -286,19 +293,25 @@ existing `context.auggiePath` settings key so explicit user config is never igno
 hermetic e2e tests (with `auggiePath` set to a fake fixture) never fall back to PATH-based
 discovery.
 
-**Execution — ACP route (ephemeral session).** The adapter launch mirrors the model probe
-(§5.30): an npx-only provider (claude-code, pi) always runs its pinned package via
-`npx -y <package>`; otherwise the resolved binary wins (`providers.paths[<owning
-provider>]` → native install dir → enhanced PATH) with the pinned npx package as fallback.
-The daemon then drives one **ephemeral** ACP session and kills the child:
+**Execution — ACP route (ephemeral session).** The adapter starts exactly as an agent
+session of the same provider and profile starts: the same binary resolution (npx-only
+providers run their pinned package; otherwise `providers.paths[<owning provider>]` →
+native install dir → enhanced PATH, with the pinned npx package as fallback), the same
+pre-launch checks (version gates, unfinished npm install cleanup, the managed Unsloth
+server, the Cursor and DSH CLI checks) and the same launch environment. It differs only in
+what an agent adds: no MCP servers, no rules file, permissions auto-denied, and codex runs
+in an isolated throwaway `CODEX_HOME`. The daemon then drives one **ephemeral** ACP
+session and kills the child:
 
 1. `initialize` — no client filesystem capabilities.
 2. `session/new` — **no MCP servers**, `cwd` from `workspaceId` (else the system temp dir).
-3. apply the model through `session/set_config_option` when the adapter selects models
-   there; discover/refresh effort capabilities and apply selected effort as described above.
+3. apply the model as described under `model`; discover/refresh effort capabilities and
+   apply selected effort as described above.
 4. one `session/prompt` carrying the composed prompt as a single text block; the reply is
    accumulated from the streamed `agent_message_chunk` text updates (thoughts, tool calls
-   and plans are ignored).
+   and plans are ignored). Antigravity reports a failed model request as reply text
+   beginning `⚠ agent executor error:`; that reply is a failure (a quota one may fail over),
+   never returned as `text`.
 5. the child is reaped on **every** exit path (success, timeout, error, drop) — SIGTERM to
    its process group, grace, SIGKILL, plus a descendant sweep.
 
