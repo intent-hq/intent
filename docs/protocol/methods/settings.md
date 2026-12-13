@@ -861,12 +861,17 @@ executor credential for it.
   then a non-empty `remoteAgents.workDir` (tilde-expanded; must be an absolute
   path without `..` parent-directory segments — invalid paths fail `-32602` on
   `settings.update` and fail checkout allocation rather than falling back),
-  then `~/.intentd/w`, falling back to `<data_dir>/executor/<credentialId>/`
-  only when `$HOME` is unavailable. Must not equal, enclose, or lie inside the
+  then `<workspace.worktreesLocation>/w` when `workspace.worktreesLocation`
+  resolves to a valid plain absolute path, then `~/.intentd/w`, falling back to
+  `<data_dir>/executor/<credentialId>/` only when `$HOME` is unavailable. An
+  explicit `remoteAgents.workDir` must not equal, enclose, or lie inside the
   host's local workspaces root (`INTENTD_WORKSPACES_DIR` /
   `workspace.worktreesLocation` / `~/intent/workspaces`), and
-  `workspace.worktreesLocation` enforces the same non-overlap symmetrically so
-  Storage Guard never treats runner folders as orphaned local workspaces. Read
+  `workspace.worktreesLocation` enforces the same non-overlap symmetrically
+  against explicit `remoteAgents.workDir` (while allowing the implicit
+  `<workspace.worktreesLocation>/w` default against that same
+  `worktreesLocation`, which Storage Guard skips so it never treats runner
+  folders as orphaned local workspaces). Read
   live for new checkouts; existing agent and pointer-tracked workspace home
   checkouts remain in place via their pointer records under
   `<data_dir>/executor/<credentialId>/`, and pre-pointer workspace homes under
