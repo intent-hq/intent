@@ -820,8 +820,9 @@ carries `{ order: MachineOrderRow[] }` after each change of the
 the [machine strategy](./methods/nodes.md#machine-strategy)); with
 `machineRoles: 1` each row in `order` carries `role` (`"auto"`, `"overflow"`, or
 `"onRequest"`, [machine roles](./methods/nodes.md#machine-roles)) and
-`remoteMachines.setRole` emits the same variant. This variant is
-delivered to owner and member connections, never to guests.
+`remoteMachines.setRole` emits the same variant. Like the other variants, it is
+delivered to owner connections only (a member reads `remoteMachines.order`
+again when it needs the list), never to members or guests.
 
 [Cloud machines](./methods/nodes.md#cloud-machines-e2b) define
 `cloudMachine:changed` on the backend: `{ provider: CloudMachineProvider }` or

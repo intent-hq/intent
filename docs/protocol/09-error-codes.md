@@ -199,11 +199,14 @@ a method outside the node-mode list. The message-prefixed
 returned by `agent.setModel`; it remains only as a remote start failure when
 the identity changed outside `agent.setModel` or quota failover. No new numeric error is introduced.
 
-The [ordered machine list](./methods/nodes.md#ordered-machine-list) and
+The [ordered machine list](./methods/nodes.md#ordered-machine-list),
+[machine roles](./methods/nodes.md#machine-roles), and
 [orchestrator mode](./methods/nodes.md#orchestrator-mode) add `data.code` values on
 existing numeric codes: `-32602` `order-stale` from `remoteMachines.setOrder`
-(data `{ order }`, the current list), the `placement-unavailable` reason
-`no-agent-machine` (an orchestrator whose list is empty), and `-32003`
+and `remoteMachines.setRole` (data `{ order }`, the current list), the
+`placement-unavailable` reason `no-agent-machine` (an orchestrator whose list
+is empty, or any host whose rows are all excluded by `onRequest` on an
+unconstrained open placement), and `-32003`
 `orchestrator-mode` (a local placement, a local agent start, a test prompt, a
 session import, a local model server, or a `workspace.create` that would make or
 adopt a folder on an orchestrator — see

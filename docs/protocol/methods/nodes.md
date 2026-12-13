@@ -1261,13 +1261,18 @@ missing template, `node-checkout-failed` …) is reported on the agent as today
 the **most preferred row that refused**, unchanged (`model-unavailable`,
 `machine-not-signed-in`, `cloud-profile-required`, `profile-not-remote-compatible`,
 `placement-unavailable` …, with that error's own `machines[]` when it has
-one). "This computer" with the provider disabled is passed over and adds no
-refusal; when nothing else passes or refuses, the create goes on locally and
-fails as a local create with a disabled provider does today. A list with no
-row at all (an [orchestrator](#orchestrator-mode) with nothing added) fails
-with `-32602` `placement-unavailable` reason `no-agent-machine` and the message
-"Add a machine under Settings → Machines; agents on this backend only run on
-other machines."
+one). When "This computer" is eligible in the walk (not excluded by
+`onRequest`) and its provider is disabled, it is passed over and adds no
+refusal; if nothing else passes or refuses in that case, the create goes on
+locally and fails as a local create with a disabled provider does today. When
+the walk has no eligible row at all — an [orchestrator](#orchestrator-mode)
+with nothing added, or any host whose rows are all excluded by `onRequest`
+([machine roles](#machine-roles)) on an unconstrained open placement —
+admission fails with `-32602` `placement-unavailable` reason
+`no-agent-machine` (or `no-isolated-place` when `isolated: true`) and never
+falls back locally to a role-excluded "This computer" row. On an empty
+orchestrator list, the message is "Add a machine under Settings → Machines;
+agents on this backend only run on other machines."
 
 **Open placement constraints.** In the walk, a row whose platform does not
 match `os` / `arch` is passed over: "This computer" by its own platform, a
@@ -1354,6 +1359,11 @@ orchestrator alike.
   kind, so an existing host's `leastBusy` and `order` behavior is unchanged
   until the owner sets a role. Removing a machine or cloud entry drops its
   saved role, so adding it again starts at its default.
+- **Ranking under `order`.** Unconstrained open placements walk `auto` and
+  `overflow` rows in their stored list order and skip `onRequest` rows. When
+  placement constrains `os` or `arch`, `onRequest` rows are appended after all
+  `auto` and `overflow` rows in their relative list order (cloud entries remain
+  passed over whenever `os` or `arch` is given).
 - **Ranking under `leastBusy`.** Each role keeps the user's list order on ties.
   Unconstrained open placements exclude `onRequest` rows and rank the rest in
   seven groups:
@@ -1368,9 +1378,19 @@ orchestrator alike.
   6. `auto` busy (by pressure then slots in use);
   7. `overflow` busy (by pressure then slots in use).
   When placement constrains `os` or `arch`, `onRequest` rows are appended in
-  the same load order (non-busy, unknown load, cloud, busy), so dedicated
-  runners (for example local Macs reserved for macOS work) match platform
-  requests and load-balance among themselves.
+  the same load order (non-busy, unknown load, busy; cloud entries remain
+  passed over whenever `os` or `arch` is given), so dedicated runners (for
+  example local Macs reserved for macOS work) match platform requests and
+  load-balance among themselves.
+- **When all rows are `onRequest`.** `remoteMachines.setRole` allows setting
+  every row — including `"local"` on a regular daemon — to `onRequest`. On an
+  unconstrained open placement, role filtering leaves zero eligible rows;
+  admission fails before any write with `-32602` `placement-unavailable` reason
+  `no-agent-machine` (or `no-isolated-place` when `isolated: true`), and the
+  disabled-provider local fallback in **When no row passes** never reintroduces
+  a role-excluded `"local"` row. Platform-constrained placement (`os` /
+  `arch`), explicit placement (`nodeId`, `cloudMachineId`, `target: "local"` /
+  `"cloud"` / `"e2b"`), and parent inheritance are unaffected.
 - **Unconstrained `target: "remote"` without `nodeId`.** Skips `onRequest`
   exposed machines (and skips the backend's local runner when `"local"` has
   role `onRequest`). When `os` or `arch` is given, `onRequest` machines are
