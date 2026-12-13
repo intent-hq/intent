@@ -44,6 +44,8 @@ export const RENAMED_BINDINGS = new Map([
 // Once the pinned help text declares a binding, its real signature takes precedence
 // and the entry can be removed here.
 export const PREPARED_BINDINGS = [
+  'ws.app.workspaces.listLabels({ backend? }?) → { backend, labels }',
+  'ws.app.workspaces.setLabel(id, label, { backend? }?) → pending-approval',
   'ws.agent.machineModels(nodeId?, { provider?, model? }?) → { machines }',
   'ws.file.publish({ path, originalName?, mimeType? }) → { assetId, url, originalName, mimeType, size, markdownLink }',
   'ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }',
