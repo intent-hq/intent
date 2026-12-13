@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
-  ADOPTION_MARKER, CATALOG_FILE, FE_DIR, FE_FILE, INTENTD_DIR,
-  adoption, collectCalledMethods, compare, parsePayloadClasses, parseTransferMethods, run,
+  ADOPTION_MARKER, BROWSER_ADOPTION_MARKER, BROWSER_FE_FILE, CATALOG_FILE, FE_DIR, FE_FILE, INTENTD_DIR,
+  adoption, collectCalledMethods, compare, isMainProcessSource, parseBrowserTransferMethods, parsePayloadClasses,
+  parseTransferMethods, run,
 } from './check-transfer-methods.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -47,6 +48,7 @@ const TRANSFER_METHODS = new Set([
 ${methods.map((m) => `  '${m}',`).join('\n')}
 ]);
 `;
+const browserTransferTs = (methods) => `const BROWSER_TRANSFER_METHODS = new Set([${methods.map((m) => `'${m}'`).join(', ')}]);\n`;
 
 test('parsePayloadClasses reads one class per method, multi-line calls included', () => {
   const classes = parsePayloadClasses(catalogRs(BASE_ROWS));
@@ -72,6 +74,27 @@ test('parseTransferMethods reads string literals and fails closed on anything el
   assert.deepEqual(parseTransferMethods(transferTs(['file.readChunk', 'file.placeAttachment'])), ['file.readChunk', 'file.placeAttachment']);
   assert.throws(() => parseTransferMethods('const TRANSFER_METHODS = [];\n'), /not found/);
   assert.throws(() => parseTransferMethods(transferTs(['a.b']).replace("'a.b',", "...OTHER, 'a.b',")), /other than string literals/);
+});
+
+test('parseBrowserTransferMethods reads single- and multi-line sets and fails closed on anything else', () => {
+  assert.deepEqual(parseBrowserTransferMethods(browserTransferTs(['note.readAssetChunk'])), ['note.readAssetChunk']);
+  assert.deepEqual(
+    parseBrowserTransferMethods("const BROWSER_TRANSFER_METHODS = new Set([\n  // comment\n  'note.readAssetChunk',\n  'file.readChunk',\n]);\n"),
+    ['note.readAssetChunk', 'file.readChunk'],
+  );
+  assert.throws(() => parseBrowserTransferMethods('const BROWSER_TRANSFER_METHODS = [];\n'), /not found/);
+  assert.throws(
+    () => parseBrowserTransferMethods("const BROWSER_TRANSFER_METHODS = new Set([...OTHER, 'note.readAssetChunk']);\n"),
+    /other than string literals/,
+  );
+});
+
+test('isMainProcessSource distinguishes Electron main paths from browser/renderer paths', () => {
+  assert.equal(isMainProcessSource('main/protocol-handlers.ts'), true);
+  assert.equal(isMainProcessSource('features/backend/main/transfer-connections.ts'), true);
+  assert.equal(isMainProcessSource('features\\backend\\main\\relay.ts'), true);
+  assert.equal(isMainProcessSource('lib/client/live/bounded-object-read.ts'), false);
+  assert.equal(isMainProcessSource('features/file/services/read-image.ts'), false);
 });
 
 test('collectCalledMethods finds quoted method names outside comments', () => {
@@ -123,7 +146,55 @@ test('compare fails a capped read in TRANSFER_METHODS and warns on an unclassifi
   assert.match(r.warnings.join('\n'), /brand\.new is in TRANSFER_METHODS .* does not classify it/);
 });
 
-function fixture({ rows = BASE_ROWS, transfer = ['file.readChunk', 'workspace.export.read', M], app = "backendRequest('workspace.export.read');" } = {}) {
+test('compare validates BROWSER_TRANSFER_METHODS for duplicates, capped reads, and unclassified entries', () => {
+  const classes = parsePayloadClasses(catalogRs(BASE_ROWS));
+  const r = compare({
+    classes,
+    transfer: ['file.readChunk', 'workspace.export.read', M],
+    browserTransfer: ['file.readChunk', 'file.read', 'brand.new', 'file.readChunk'],
+    called: new Set(['file.readChunk', 'workspace.export.read']),
+    browserCalled: new Set(['file.readChunk']),
+  });
+  assert.match(r.errors.join('\n'), /file\.read is in BROWSER_TRANSFER_METHODS .* classifies it bounded/);
+  assert.match(r.errors.join('\n'), /BROWSER_TRANSFER_METHODS lists file\.readChunk more than once/);
+  assert.match(r.warnings.join('\n'), /brand\.new is in BROWSER_TRANSFER_METHODS .* does not classify it/);
+  assert.equal(r.browserRouted, 1);
+});
+
+test('compare warns on unrouted browser bulk reads before browser adoption and fails once adopted', () => {
+  const classes = parsePayloadClasses(catalogRs(BASE_ROWS));
+  const base = {
+    classes,
+    transfer: ['file.readChunk', 'workspace.export.read', M],
+    called: new Set(['file.readChunk', 'workspace.export.read', M]),
+    browserCalled: new Set(['file.readChunk', M]),
+  };
+  // Before browser adoption (BROWSER_ADOPTION_MARKER not in BROWSER_TRANSFER_METHODS): warns only.
+  let r = compare({ ...base, browserTransfer: ['file.readChunk'] });
+  assert.deepEqual(r.errors, []);
+  assert.match(r.warnings.join('\n'), /pending browser adoption: git\.showFileChunk is BulkTransfer .* BROWSER_TRANSFER_METHODS/);
+  assert.equal(r.browserRouted, 1);
+
+  // After browser adoption (BROWSER_ADOPTION_MARKER in BROWSER_TRANSFER_METHODS): unrouted browser bulk read fails.
+  r = compare({ ...base, browserTransfer: [BROWSER_ADOPTION_MARKER] });
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0], /^file\.readChunk is BulkTransfer .* browser\/renderer code calls it, but BROWSER_TRANSFER_METHODS/);
+  assert.equal(r.browserRouted, 1);
+
+  // Main-only bulk read (workspace.export.read is in called, not browserCalled) is not required in BROWSER_TRANSFER_METHODS.
+  r = compare({ ...base, browserTransfer: ['file.readChunk', BROWSER_ADOPTION_MARKER] });
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.browserRouted, 2);
+});
+
+function fixture({
+  rows = BASE_ROWS,
+  transfer = ['file.readChunk', 'workspace.export.read', M],
+  browserTransfer = ['file.readChunk', BROWSER_ADOPTION_MARKER],
+  app = "backendRequest('workspace.export.read');",
+  browserApp = "backendRequest('file.readChunk');",
+} = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'check-transfer-methods-'));
   const write = (rel, text) => {
     mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -132,16 +203,26 @@ function fixture({ rows = BASE_ROWS, transfer = ['file.readChunk', 'workspace.ex
   if (rows) write(path.join(INTENTD_DIR, CATALOG_FILE), catalogRs(rows));
   else write(path.join(INTENTD_DIR, CATALOG_FILE), 'pub const ROUTER_METHODS: &[&str] = &[];\n');
   write(path.join(FE_DIR, FE_FILE), transferTs(transfer));
-  write(path.join(FE_DIR, 'src/features/export.ts'), app);
+  if (browserTransfer !== null) write(path.join(FE_DIR, BROWSER_FE_FILE), browserTransferTs(browserTransfer));
+  write(path.join(FE_DIR, 'src/features/backend/main/export.ts'), app);
+  if (browserApp) write(path.join(FE_DIR, 'src/lib/client/live/reader.ts'), browserApp);
   write(path.join(FE_DIR, 'src/features/export.test.ts'), "backendRequest('file.readChunk');");
   return dir;
 }
 
-test('run reads both checkouts and skips before PAYLOAD_CLASSES exists', () => {
+test('run reads both checkouts, fails closed when browser-transfer-pool.ts is missing, and skips before PAYLOAD_CLASSES exists', () => {
   const quiet = { log: () => {}, warn: () => {} };
   let dir = fixture();
   try {
-    assert.deepEqual(run(dir, quiet).errors, []);
+    const r = run(dir, quiet);
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.browserRouted, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  dir = fixture({ browserTransfer: null });
+  try {
+    assert.throws(() => run(dir, quiet), /browser-transfer-pool\.ts not found/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -153,7 +234,7 @@ test('run reads both checkouts and skips before PAYLOAD_CLASSES exists', () => {
   }
 });
 
-test('the CLI exits non-zero on a mismatch and zero when routed', () => {
+test('the CLI exits non-zero on a mismatch (desktop or browser) and zero when routed', () => {
   let dir = fixture({ transfer: ['file.readChunk', M] });
   try {
     const r = spawnSync(process.execPath, [script, '--root', dir], { encoding: 'utf8' });
@@ -162,11 +243,19 @@ test('the CLI exits non-zero on a mismatch and zero when routed', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  dir = fixture({ browserTransfer: ['file.read', BROWSER_ADOPTION_MARKER] });
+  try {
+    const r = spawnSync(process.execPath, [script, '--root', dir], { encoding: 'utf8' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /file\.read is in BROWSER_TRANSFER_METHODS/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   dir = fixture();
   try {
     const r = spawnSync(process.execPath, [script, '--root', dir], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /3 BulkTransfer methods ride transfer connections/);
+    assert.match(r.stdout, /3 BulkTransfer methods ride transfer connections, 2 in browser transfer pool/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
