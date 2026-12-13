@@ -682,11 +682,13 @@ elif [[ "$mode" == stack ]]; then
       exit 1
     fi
     intentd_bin="$intentd_target_dir/$profile_dir/intentd"
-    if [[ -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && ${SHARED_BUILD_DIR:-1} != 0 && -z ${CARGO_BUILD_BUILD_DIR:-} && -z ${INTENTD_TARGET_DIR:-} && -z ${CARGO_TARGET_DIR:-} && -n ${XDG_CACHE_HOME:-${HOME:-}} ]]; then
-      export CARGO_BUILD_BUILD_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/intent/cargo-build-dir"
+    cargo_cmd=(cargo "${build_args[@]}" -p intentd --manifest-path "$intentd_dir/Cargo.toml" --jobs "$build_jobs")
+    if [[ -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && ${SHARED_BUILD_DIR:-1} != 0 ]] \
+      && [[ ${INTENT_SHARED_BUILD_DIR:-} == 1 || ( -z ${CARGO_BUILD_BUILD_DIR:-} && -z ${INTENTD_TARGET_DIR:-} && -z ${CARGO_TARGET_DIR:-} && -z ${CARGO_BUILD_TARGET_DIR:-} && -n ${XDG_CACHE_HOME:-${HOME:-}} ) ]]; then
+      cargo_cmd=(python3 -S -B "$repo_root/scripts/shared_build_dir.py" --intentd-dir "$intentd_dir" -- "${cargo_cmd[@]}")
     fi
     echo "[dev-sandbox-stack] Building intentd ($intentd_profile profile, BUILD_JOBS=$build_jobs)..."
-    cargo "${build_args[@]}" -p intentd --manifest-path "$intentd_dir/Cargo.toml" --jobs "$build_jobs" || exit $?
+    "${cargo_cmd[@]}" || exit $?
   fi
   echo "[dev-sandbox-stack] Starting intentd binary: $intentd_bin"
   socket_path="$dev_data_dir/intentd.sock"
