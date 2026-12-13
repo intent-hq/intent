@@ -16,6 +16,11 @@
 #     also under parallel-t*/) when Cargo's target or build dir is outside the
 #     worktree. Cargo resolves it from its config files; the daemon's
 #     environment, not your shell profile, supplies any CARGO_TARGET_DIR.
+#   * this checkout's per-worktree wrapper folder(s) under the shared Cargo
+#     build cache (.worktree-wrappers/<sha256(packages/intentd)[:24]>, including
+#     v-* and parallel-t* subdirs); shared compiled artifacts and other
+#     worktrees' wrappers stay (prune old shared cache artifacts with
+#     `make sweep-shared-cache`).
 # What stays: tracked files, untracked work that is not itself ignored (a
 # user's dist/ holding only a .env), ignored state (.intent/, .dev/, .env*,
 # .demo-artifacts/), artifact directories that are git checkouts, and shared
@@ -139,18 +144,93 @@ clean_mirrored() {
   done
 }
 
+# Remove this checkout's per-worktree Cargo wrapper folder inside one cache
+# root, verifying every traversed component is a real directory (not a symlink).
+remove_wrapper_under() {
+  local dir=$1 wt_key=$2 wrappers wrapper
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then return 0; fi
+  wrappers="$dir/.worktree-wrappers"
+  if [ ! -d "$wrappers" ] || [ -L "$wrappers" ]; then return 0; fi
+  wrapper="$wrappers/$wt_key"
+  if [ -d "$wrapper" ] && [ ! -L "$wrapper" ]; then
+    remove "$wrapper"
+  fi
+  return 0
+}
+
+# Remove this checkout's per-worktree Cargo wrapper folder(s) inside a shared
+# Cargo build cache root (scripts/shared_build_dir.py), never traversing any
+# symlinked base, variant, parallel, or .worktree-wrappers container and never
+# touching shared artifacts or other checkouts' wrappers.
+remove_shared_wrappers_in() {
+  local base=$1 wt_key=$2 vdir pdir
+  if [ ! -d "$base" ] || [ -L "$base" ]; then return 0; fi
+  remove_wrapper_under "$base" "$wt_key"
+  for vdir in "$base"/v-*; do
+    if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then continue; fi
+    remove_wrapper_under "$vdir" "$wt_key"
+  done
+  for pdir in "$base"/parallel-t*; do
+    if [ ! -d "$pdir" ] || [ -L "$pdir" ]; then continue; fi
+    remove_wrapper_under "$pdir" "$wt_key"
+    for vdir in "$pdir"/v-*; do
+      if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then continue; fi
+      remove_wrapper_under "$vdir" "$wt_key"
+    done
+  done
+  return 0
+}
+
+# Clean this checkout's wrapper folders under the default shared Cargo build
+# cache (${XDG_CACHE_HOME:-$HOME/.cache}/intent/cargo-build-dir) and any
+# explicit shared build-dir env vars, without requiring cargo on PATH.
+clean_shared_build_wrappers() {
+  [ -d packages/intentd ] || return 0
+  local intentd owner wt_key xdg home base dir parent
+  intentd=$(cd -P -- packages/intentd && pwd -P) || return 0
+  owner=$(printf '%s' "$intentd" | sha256)
+  case "$owner" in *[!0-9a-f]* | '') return 0 ;; esac
+  [ "${#owner}" = 64 ] || return 0
+  wt_key=${owner:0:24}
+
+  xdg=$(printf '%s' "${XDG_CACHE_HOME:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  home=$(printf '%s' "${HOME:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  base=""
+  if [ -n "$xdg" ]; then
+    base="$xdg/intent/cargo-build-dir"
+  elif [ -n "$home" ]; then
+    base="$home/.cache/intent/cargo-build-dir"
+  fi
+  if [ -n "$base" ]; then
+    remove_shared_wrappers_in "$base" "$wt_key"
+  fi
+
+  for dir in "${INTENT_SHARED_BUILD_BASE:-}" "${CARGO_BUILD_BUILD_DIR:-}"; do
+    [ -n "$dir" ] || continue
+    remove_shared_wrappers_in "$dir" "$wt_key"
+    case "$(basename -- "$dir")" in
+      v-* | parallel-t*)
+        parent=$(dirname -- "$dir")
+        remove_shared_wrappers_in "$parent" "$wt_key"
+        ;;
+    esac
+  done
+  return 0
+}
+
 # The Rust gates build into <target dir>/intent-gates/<sha256 of the resolved
 # packages/intentd path> (scripts/resumable_nextest.py isolated_output_args).
 # In-tree target dirs go with clean_repo; this covers an external one.
 clean_external_gates() {
   [ -f packages/intentd/Cargo.toml ] || return 0
   command -v cargo >/dev/null 2>&1 || return 0
-  local intentd meta owner key dir gate
-  intentd=$(cd packages/intentd && pwd -P) || return 0
+  local intentd meta owner wt_key key dir gate parent
+  intentd=$(cd -P -- packages/intentd && pwd -P) || return 0
   meta=$(cd packages/intentd && RUSTUP_AUTO_INSTALL=0 cargo metadata --no-deps --format-version 1 --offline 2>/dev/null) || return 0
   owner=$(printf '%s' "$intentd" | sha256)
   case "$owner" in *[!0-9a-f]* | '') return 0 ;; esac
   [ "${#owner}" = 64 ] || return 0
+  wt_key=${owner:0:24}
   for key in target_directory build_directory; do
     dir=$(printf '%s' "$meta" | grep -o "\"$key\":\"[^\"]*\"" | head -n 1 | sed "s/^\"$key\":\"//; s/\"\$//")
     case "$dir" in /*) ;; *) continue ;; esac
@@ -158,6 +238,15 @@ clean_external_gates() {
     for gate in "$dir/intent-gates/$owner" "$dir"/parallel-t*/intent-gates/"$owner"; do
       [ -d "$gate" ] && [ ! -L "$gate" ] && remove "$gate"
     done
+    if [ "$key" = build_directory ]; then
+      remove_shared_wrappers_in "$dir" "$wt_key"
+      case "$(basename -- "$dir")" in
+        v-* | parallel-t*)
+          parent=$(dirname -- "$dir")
+          remove_shared_wrappers_in "$parent" "$wt_key"
+          ;;
+      esac
+    fi
   done
   return 0
 }
@@ -166,6 +255,7 @@ TEMP_DIR=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
 before=$(free_kib)
+clean_shared_build_wrappers
 clean_external_gates
 clean_repo "$ROOT_DIR"
 if git submodule foreach --quiet --recursive 'printf "%s\0" "$PWD"' >"$TEMP_DIR/submodules"; then

@@ -602,7 +602,7 @@ FE_BUILD_HEAP_MB ?= 16384
 	update \
 	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens update-surface-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check check-changed clean clean-dev \
-	sweep sweep-all sweep-gates sweep-build-disk seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
+	sweep sweep-all sweep-gates sweep-shared-cache sweep-build-disk seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
 	sandbox-status sandbox-stop sandbox-shot sandbox-seed \
 	live-rig live-rig-down live-rig-status live-rig-call live-rig-relay live-rig-smoke \
@@ -1025,7 +1025,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.10+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_shared_build_dir scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_shared_build_dir scripts.test_sweep_shared_build_dir scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1512,6 +1512,16 @@ sweep-gates: ## Delete Rust gate build trees (intent-gates/<checkout-id>) idle $
 		--parent "$(or $(CARGO_TARGET_DIR),$(INTENTD_ABS)/target)/intent-gates" \
 		--idle-hours "$(GATE_SWEEP_IDLE_HOURS)" $(if $(FREE_GB),--free-gb "$(FREE_GB)") \
 		$(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+SHARED_CACHE_DAYS ?= $(SWEEP_DAYS)
+sweep-shared-cache: ## Prune stale artifacts and orphaned worktree wrappers from the shared Cargo build cache (SHARED_CACHE_DAYS=$(SWEEP_DAYS), MAX_GB=N caps size, DRY_RUN=1 lists)
+	@python3 -S -B scripts/sweep_shared_build_dir.py \
+		$(if $(SHARED_BUILD_DIR_PATH),--build-dir "$(SHARED_BUILD_DIR_PATH)") \
+		--days "$(SHARED_CACHE_DAYS)" \
+		$(if $(MAX_GB),--max-gb "$(MAX_GB)") \
+		$(if $(MIN_IDLE_MINUTES),--min-idle-minutes "$(MIN_IDLE_MINUTES)") \
+		$(if $(filter 1,$(DRY_RUN)),--dry-run) \
+		$(if $(filter 1,$(VERBOSE)),--verbose)
 
 # Manual and opt-in: nothing runs it on a schedule (intent-hq/intent#10489).
 sweep-build-disk: ## Remove orphaned workspace mirrors from an external build disk (BUILD_ROOT=<dir> WORKTREES=<dir>; dry run unless APPLY=1; GRACE_HOURS=24)
