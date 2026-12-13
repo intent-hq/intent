@@ -243,8 +243,8 @@ fields without replacing unaffected siblings or writing defaults back over saved
 (`<baseProviderId>@<profileId>`). `settings.update` rejects a missing-profile
 reference in `model.defaultProvider`, or in a `model.providerDefaults` key that is
 new or whose value changed. Unchanged stored keys round-trip, and deleting a profile
-prunes its key ([rules](provider-profiles.md#references-in-settings)). `providers.enabled` and `providers.paths`
-stay keyed by base provider id. `providers.fastMode` keys also
+prunes its key ([rules](provider-profiles.md#references-in-settings)). `providers.enabled`,
+`providers.order`, and `providers.paths` stay keyed by base provider id. `providers.fastMode` keys also
 accept profile references, with no inheritance from the base entry
 ([per-profile Fast mode](provider-profiles.md#per-profile-fast-mode)). Profile metadata and environment
 values are managed only through `providers.profiles.*`, never through `settings.*`.
@@ -285,6 +285,34 @@ When writing the map while none is saved, save every disableable provider as on
 together with the change, so the first toggle does not turn the unset ones off.
 Older daemons applied only rule 1 and "explicit `false` is off", so they ran
 unset providers that a newer daemon with a saved map turns off.
+
+**Provider display order (`providers.order`).**
+
+`providers.order` is a non-sensitive, TOML-backed `object` setting (JSON array of
+strings) in category `providers`, with `defaultValue: []` and `proposable: true`. It
+records the display order for enabled base providers in Settings and across model
+pickers. It is stored under `[providers]` as `order = [...]` in `config.toml`, survives
+daemon restart, and syncs across clients via `settings:changed`.
+
+```jsonc
+// settings.update — complete replacement of the array
+{"changes": [{"path": "providers.order", "value": ["codex", "claude-code", "opencode"]}]}
+```
+
+Every element must be a non-empty, trimmed base provider id with no `@` profile suffix
+and no duplicate entries. Non-arrays, non-string elements, blank/whitespace-padded
+strings, profile references, and duplicate ids are rejected with `-32602` before
+persistence (the whole batch is rejected atomically). Unknown base provider ids are
+tolerated for forward and backward compatibility. `settings.reset` restores `[]` with
+origin `default` and removes the explicit key from `config.toml`.
+
+When `providers.order` is empty (`[]`), clients retain their default ordering. When it is
+non-empty, enabled providers listed in `providers.order` appear first in that exact
+order, followed by any unlisted enabled providers in their default fallback order. Named
+provider profiles stay grouped immediately after their base provider in profile order
+(`providers.profiles.reorder`). Clients show reorder controls only when `providers.order`
+is advertised in `settings.list` with `type === "object"`; older daemons omit it and
+clients do not send writes to them.
 
 **Provider Fast mode preference.**
 
