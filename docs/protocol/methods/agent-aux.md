@@ -144,8 +144,9 @@ If neither the model chain nor the effective default resolves a provider, the ga
   requires its selection (codex, cursor, antigravity, dsh) rejects a model it cannot apply
   with `-32602` before any prompt (through an orchestrator, the machine's refusal arrives
   as an error); elsewhere a failed selection leaves the session default. unsloth needs a
-  model whose managed server is already running or starting (an agent on that model
-  starts it); otherwise the result is `{ available: false, reason }`.
+  model whose managed server is already ready (an agent on that model starts it); a quick
+  action never starts, waits on or replaces one, and otherwise answers
+  `{ available: false, reason }`.
   When omitted (or blank), the daemon resolves one from the quick-action settings — see *Model
   resolution* below.
 - `type` — optional quick-action type hint keying `quickActions.typeOverrides` in the model
