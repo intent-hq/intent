@@ -336,7 +336,7 @@ def branch_pr(path, branch):
             return None
         row = next((candidate for candidate in rows
                     if isinstance(candidate, dict) and isinstance(candidate.get("number"), int)
-                    and candidate.get("isCrossRepository") is False), None)
+                    and not candidate.get("isCrossRepository")), None)
         if row is not None:
             break
     if row is None:
