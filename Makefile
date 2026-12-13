@@ -1561,9 +1561,17 @@ dev-daemon: ensure-intentd-submodule ## Dev seat: intentd on isolated data dir, 
 	# INTENTD_LEGACY_IMPORT_ROOTS="" disables the legacy import hook: the dev
 	# seat starts with a fresh $(DEV_DATA_DIR) DB, so first boot would otherwise
 	# scan the shared ~/intent/workspaces root.
-	INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
-		INTENTD_LEGACY_IMPORT_ROOTS="" \
-		$(SHARED_BUILD_CARGO) cargo run -p intentd --manifest-path $(INTENTD_DIR)/Cargo.toml -- serve --insecure
+	if [ -n "$(SHARED_BUILD_DIR_ACTIVE)" ]; then \
+		$(SHARED_BUILD_CARGO) cargo build -p intentd --manifest-path "$(INTENTD_DIR)/Cargo.toml" --jobs $(BUILD_JOBS) && \
+		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
+			INTENTD_LEGACY_IMPORT_ROOTS="" \
+			env -u CARGO_BUILD_BUILD_DIR -u INTENT_SHARED_BUILD_DIR -u INTENT_SHARED_BUILD_BASE -u RUSTC_WORKSPACE_WRAPPER \
+			"$(INTENTD_DIR)/target/debug/intentd" serve --insecure; \
+	else \
+		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
+			INTENTD_LEGACY_IMPORT_ROOTS="" \
+			cargo run -p intentd --manifest-path "$(INTENTD_DIR)/Cargo.toml" -- serve --insecure; \
+	fi
 
 release-daemon: ensure-intentd-submodule ## Release-state debug seat: intentd on real data dir, UDS-always, no --insecure
 	# Runs intentd against its DEFAULT data dir (no dev override): Config::resolve picks

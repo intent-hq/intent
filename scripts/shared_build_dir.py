@@ -43,9 +43,43 @@ import uuid
 
 SCRIPT_PATH = Path(__file__).resolve()
 DEFAULT_SUBPATH = Path("intent") / "cargo-build-dir"
+WORKTREE_WRAPPERS_DIR = ".worktree-wrappers"
+WINDOWS_TEMPLATE_SEGMENT = "{workspace-path-hash}"
+SHIM_MARKER = "# intent-shared-build-dir-cargo-shim"
 PASSTHROUGH_WRAPPER_NAME = "rustc-workspace-wrapper"
 PASSTHROUGH_WRAPPER_BODY = "#!/bin/sh\nexec \"$@\"\n"
 VENDOR_SKIP_DIRS = frozenset({".git", "target"})
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _is_worktree_wrapper_path(path: Path) -> bool:
+    if WORKTREE_WRAPPERS_DIR in path.parts:
+        return True
+    try:
+        return WORKTREE_WRAPPERS_DIR in Path(os.path.realpath(str(path))).parts
+    except OSError:
+        return False
+
+
+def _is_shim_cargo(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            return SHIM_MARKER.encode("ascii") in handle.read(256)
+    except OSError:
+        return False
+
+
+def _is_script_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def default_cache_base(env: dict[str, str]) -> Path | None:
@@ -96,7 +130,7 @@ def compute_vendor_key(intentd_dir: Path) -> str | None:
         return None
     try:
         status = subprocess.run(
-            ["git", "-C", str(intentd_dir), "status", "--porcelain", "--", "vendor"],
+            ["git", "-C", str(intentd_dir), "status", "--porcelain", "--untracked-files=normal", "--", "vendor"],
             capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False,
         )
         if status.returncode == 0 and status.stdout == "":
@@ -172,9 +206,12 @@ def _resolve_base_build_dir(
         current = env.get("CARGO_BUILD_BUILD_DIR", "").strip()
         if raw_base and current:
             # Preserve a distinct subdirectory appended by PARALLEL=1, while
-            # staying idempotent when current is already `<raw_base>/v-<key>`.
+            # staying idempotent when current is already `<raw_base>/v-<key>`
+            # (with or without a trailing Windows `{workspace-path-hash}`).
             raw_path = Path(raw_base)
             cur_path = Path(current)
+            if cur_path.name == WINDOWS_TEMPLATE_SEGMENT:
+                cur_path = cur_path.parent
             if cur_path == raw_path or (cur_path.parent == raw_path and cur_path.name.startswith("v-")):
                 return raw_path
             return cur_path
@@ -214,20 +251,21 @@ def prepare_env(
     vendor_key = compute_vendor_key(canonical_intentd)
     effective_build_dir = base_dir / f"v-{vendor_key}" if vendor_key else base_dir
 
-    if os.name == "nt":
-        result["CARGO_BUILD_BUILD_DIR"] = str(effective_build_dir / "{workspace-path-hash}")
+    if _is_windows():
+        result["CARGO_BUILD_BUILD_DIR"] = str(effective_build_dir / WINDOWS_TEMPLATE_SEGMENT)
         result["INTENT_SHARED_BUILD_DIR"] = "1"
         result["INTENT_SHARED_BUILD_BASE"] = str(base_dir)
         return result
 
     wt_key = worktree_key(canonical_intentd)
-    wrapper_dir = effective_build_dir / ".worktree-wrappers" / wt_key
+    wrapper_dir = effective_build_dir / WORKTREE_WRAPPERS_DIR / wt_key
     bin_dir = wrapper_dir / "bin"
 
     _ensure_executable_file(wrapper_dir / PASSTHROUGH_WRAPPER_NAME, PASSTHROUGH_WRAPPER_BODY)
 
     shim_body = (
         "#!/bin/sh\n"
+        f"{SHIM_MARKER}\n"
         f"exec {shlex.quote(sys.executable)} -S -B {shlex.quote(str(SCRIPT_PATH))} "
         f"--cargo-shim --wrapper-dir {shlex.quote(str(wrapper_dir))} -- \"$@\"\n"
     )
@@ -237,11 +275,21 @@ def prepare_env(
     result["INTENT_SHARED_BUILD_DIR"] = "1"
     result["INTENT_SHARED_BUILD_BASE"] = str(base_dir)
 
+    # Scrub any inherited wrapper from another worktree (e.g. a dev-daemon child).
+    inherited_rww = result.get("RUSTC_WORKSPACE_WRAPPER", "").strip()
+    if inherited_rww and _is_worktree_wrapper_path(Path(inherited_rww)):
+        result.pop("RUSTC_WORKSPACE_WRAPPER", None)
+
     bin_str = str(bin_dir)
+    real_bin = os.path.realpath(bin_str)
     path_entries = [p for p in result.get("PATH", "").split(os.pathsep) if p]
-    if not path_entries or os.path.realpath(path_entries[0]) != os.path.realpath(bin_str):
-        cleaned = [p for p in path_entries if os.path.realpath(p) != os.path.realpath(bin_str)]
-        result["PATH"] = os.pathsep.join([bin_str, *cleaned])
+    cleaned = [
+        p for p in path_entries
+        if os.path.realpath(p) != real_bin
+        and not _is_worktree_wrapper_path(Path(p))
+        and not _is_shim_cargo(Path(p) / "cargo")
+    ]
+    result["PATH"] = os.pathsep.join([bin_str, *cleaned])
     return result
 
 
@@ -253,13 +301,18 @@ def _find_next_cargo(wrapper_dir: Path, path_env: str) -> tuple[str | None, str]
     for entry in path_env.split(os.pathsep):
         if not entry:
             continue
-        if os.path.realpath(entry) == self_bin:
+        entry_path = Path(entry)
+        if (
+            os.path.realpath(entry) == self_bin
+            or _is_worktree_wrapper_path(entry_path)
+            or _is_shim_cargo(entry_path / "cargo")
+        ):
             continue
         kept_entries.append(entry)
         if found is None:
-            candidate = Path(entry) / "cargo"
+            candidate = entry_path / "cargo"
             if candidate.is_file() and os.access(candidate, os.X_OK):
-                if os.path.realpath(str(candidate)) != self_cargo:
+                if os.path.realpath(str(candidate)) != self_cargo and not _is_shim_cargo(candidate):
                     found = str(candidate)
     return found, os.pathsep.join(kept_entries)
 
@@ -273,12 +326,20 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
     shim_cargo = str(wrapper_dir / "bin" / "cargo")
 
     if cargo_args[:1] == ["clippy"]:
-        sibling_clippy = Path(real_cargo).with_name("cargo-clippy")
+        real_cargo_path = Path(real_cargo)
+        sibling_clippy = real_cargo_path.with_name("cargo-clippy")
+        clippy_bin: str | None = None
         if sibling_clippy.is_file() and os.access(sibling_clippy, os.X_OK):
+            clippy_bin = str(sibling_clippy)
+        elif not _is_script_file(real_cargo_path):
+            # Split-bin installs (e.g. Nix/distro) may place cargo-clippy elsewhere on PATH;
+            # skip PATH fallback for `#!` stub scripts used in fixture tests.
+            clippy_bin = shutil.which("cargo-clippy", path=clean_path)
+        if clippy_bin:
             env = os.environ.copy()
             env["CARGO"] = shim_cargo
             env.pop("RUSTC_WORKSPACE_WRAPPER", None)
-            os.execve(str(sibling_clippy), [str(sibling_clippy), *cargo_args], env)
+            os.execve(clippy_bin, [clippy_bin, *cargo_args], env)
 
     env = os.environ.copy()
     existing = env.get("RUSTC_WORKSPACE_WRAPPER", "").strip()
@@ -288,17 +349,20 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
             resolved = shutil.which(existing, path=clean_path)
             if resolved:
                 existing_path = Path(resolved)
+        # Keep the wrapper basename (for sccache/clippy-driver) while making the
+        # target absolute so cache symlinks never resolve relative to wrap-<hash>/.
+        existing_abs = Path(os.path.abspath(str(existing_path)))
         real_wrapper_dir = os.path.realpath(str(wrapper_dir))
         try:
             in_wrapper_dir = os.path.commonpath(
-                [real_wrapper_dir, os.path.realpath(str(existing_path.parent))]
+                [real_wrapper_dir, os.path.realpath(str(existing_abs.parent))]
             ) == real_wrapper_dir
         except ValueError:
             in_wrapper_dir = False
         if not in_wrapper_dir:
-            target_str = str(existing_path)
+            target_str = str(existing_abs)
             target_key = hashlib.sha256(os.fsencode(target_str)).hexdigest()[:12]
-            link_path = wrapper_dir / f"wrap-{target_key}" / existing_path.name
+            link_path = wrapper_dir / f"wrap-{target_key}" / existing_abs.name
             _ensure_wrapper_link(link_path, target_str)
             env["RUSTC_WORKSPACE_WRAPPER"] = str(link_path)
     else:
