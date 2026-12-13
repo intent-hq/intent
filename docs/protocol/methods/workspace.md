@@ -2549,6 +2549,13 @@ clear). The label is part of the workspace row: it survives `workspace.archive` 
 row. Support is advertised by the exact-integer capability `workspaceLabels: 1`
 ([client.hello](./client-hello.md)); older daemons omit both the capability and the field.
 
+The Assistant can enumerate labels and counts with `ws.app.workspaces.listLabels({ backend })`
+including archived workspaces. It can also discover labels in `ws.app.workspaces.list()` and filter with
+`{ filter: { label } }` (case-insensitive). For another machine, read that backend's
+paged `workspace.list`. The Assistant helper `ws.app.workspaces.setLabel(id, label, { backend })`
+proposes a `workspace.update` through `ws.rpc.call`. The backend defaults to local.
+Use `null` to clear. A pending approval does not mean the label has changed.
+
 #### Paged workspace lists
 
 **Behaviour change ([bounded reads](./client-hello.md)).** `workspace.list` answers one page
