@@ -572,6 +572,10 @@ ${memberCount ? '  memberCount: number;\n' : ''}${canManage ? '  canManage?: boo
 }
 
 const STAGED_CAN_MANAGE = ['`Workspace`', '`canManage`', '[membership](./methods/shared-host-membership.md)', 'cloudlands-fe#2911'];
+const STAGED_CAN_MANAGE_DOCS = {
+  [STAGED_DOC]: stagedDoc([STAGED_CAN_MANAGE]),
+  'docs/protocol/methods/shared-host-membership.md': 'Carries `Workspace.canManage`.\n',
+};
 
 test('CLI: an undocumented daemon-first field fails against the pinned frontend', async (t) => {
   const root = await fixture(t, workspaceCapabilityFixtureFiles());
@@ -582,7 +586,7 @@ test('CLI: an undocumented daemon-first field fails against the pinned frontend'
 });
 
 test('CLI: a staged daemon-first field warns instead of failing, with no checker edit', async (t) => {
-  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles(), [STAGED_DOC]: stagedDoc([STAGED_CAN_MANAGE]) });
+  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles(), ...STAGED_CAN_MANAGE_DOCS });
   const { code, stdout, stderr } = await runCli(root);
   assert.equal(code, 0, stderr);
   assert.match(stdout, /Protocol field parity holds .*Workspace → Workspace/);
@@ -591,7 +595,7 @@ test('CLI: a staged daemon-first field warns instead of failing, with no checker
 });
 
 test('CLI: a staged field does not excuse other missing workspace fields', async (t) => {
-  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles({ memberCount: false }), [STAGED_DOC]: stagedDoc([STAGED_CAN_MANAGE]) });
+  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles({ memberCount: false }), ...STAGED_CAN_MANAGE_DOCS });
   const { code, stderr } = await runCli(root);
   assert.equal(code, 1);
   assert.match(stderr, /: error: .*emitted field Workspace\.memberCount \(Rust member_count\) is missing from Workspace/);
@@ -600,7 +604,7 @@ test('CLI: a staged field does not excuse other missing workspace fields', async
 });
 
 test('CLI: frontend adoption of a staged field succeeds and warns to remove its docs row', async (t) => {
-  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles({ canManage: true }), [STAGED_DOC]: stagedDoc([STAGED_CAN_MANAGE]) });
+  const root = await fixture(t, { ...workspaceCapabilityFixtureFiles({ canManage: true }), ...STAGED_CAN_MANAGE_DOCS });
   const { code, stderr } = await runCli(root);
   assert.equal(code, 0, stderr);
   assert.match(stderr, /^docs\/protocol\/versioning\.md:9: warning: Workspace → Workspace: stale staged field canManage — Workspace now declares it \(packages\/cloudlands-fe\/src\/shared\/types\.ts:4\); remove the row from the "Staged row fields \(app adoption pending\)" table$/m);
@@ -2049,4 +2053,161 @@ test('off the intentd pin: documented row fields follow --base pin-drift rules w
   assert.equal(atPinsRes.code, 1);
   assert.match(atPinsRes.stderr, /docs\/protocol\/06-events\.md:1: error: AgentLite → AgentSession: documented row field AgentLite\.parentAgentId/);
   assert.doesNotMatch(atPinsRes.stderr, /pin drift:/);
+});
+
+test('extractDocumentedRowFields parses prose-headed agent.list field bullets and skips incidental prose', () => {
+  const docs = [
+    {
+      file: 'docs/protocol/methods/agents.md',
+      markdown: [
+        '| Method | Params | Result |',
+        '| --- | --- | --- |',
+        '| agent.list | workspaceId (req), scope? | { agents: AgentLite[], retiredCount } |',
+        '',
+        '**`agent.list` details.**',
+        '',
+        '- **Persisted failure classification (additive, presence-detected):** `stopReasonErrorCode?` and `stopReasonProviderId?`',
+        '- **Dual fields:** `alpha` / `beta` persist together.',
+        '- **Triple fields:** `one` (string), `two` (number), and `three` (boolean) are optional.',
+        '- **Typed pair:** `firstTyped: string` and `secondTyped?: number` — pair.',
+        '- **Optional bare:** `soloOpt?` is omitted when absent.',
+        '- **Delimiter bare:** `soloDash` — stored on the row.',
+        '- **Tagged bare (additive):** `soloAdditive` persists across restarts.',
+        '- **Colon outside bold (additive)**: `outsideColon?` is present.',
+        '- **`boldAndA?` and `boldAndB?` (additive):** bold conjunction.',
+        '- **`boldOutside` (additive)**: colon outside bold.',
+        '- `bareA?` / `bareB?` — bare pair.',
+        '- **Cross-workspace parents:** `byParent` keys are the raw `parent_agent_id` values.',
+        '- **Envelope keys (additive):** `retiredCount?` and `scope?` belong to the envelope.',
+        '- **Nested field (additive):** `contextUsage.cacheExpiresAt?` and `agent.list` rows are not top-level.',
+        '- **Literal guard:** `typedFlag: bool` and `true` are not two fields.',
+        '- **Resume-cost change events (additive):** when `ignoredEventField` changes.',
+        '',
+      ].join('\n'),
+    },
+  ];
+
+  const found = extractDocumentedRowFields(docs);
+  assert.deepEqual(
+    found.map((f) => `${f.struct}.${f.field}`).sort(),
+    [
+      'AgentLite.alpha',
+      'AgentLite.bareA',
+      'AgentLite.bareB',
+      'AgentLite.beta',
+      'AgentLite.boldAndA',
+      'AgentLite.boldAndB',
+      'AgentLite.boldOutside',
+      'AgentLite.firstTyped',
+      'AgentLite.one',
+      'AgentLite.outsideColon',
+      'AgentLite.secondTyped',
+      'AgentLite.soloAdditive',
+      'AgentLite.soloDash',
+      'AgentLite.soloOpt',
+      'AgentLite.stopReasonErrorCode',
+      'AgentLite.stopReasonProviderId',
+      'AgentLite.three',
+      'AgentLite.two',
+      'AgentLite.typedFlag',
+    ],
+  );
+});
+
+test('CLI: prose-headed agent.list field bullets require staging when absent from AgentSession and pass once staged', async (t) => {
+  const baseFiles = {
+    'packages/intentd/.git': 'gitdir: ../../.git/modules/packages/intentd\n',
+    [PAIRS[0].rust.file]: [
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct AgentLite {',
+      '    pub id: String,',
+      '}',
+      '#[serde(rename_all = "camelCase")]',
+      'pub struct Workspace {',
+      '    pub id: String,',
+      '}',
+      '',
+    ].join('\n'),
+    'packages/cloudlands-fe/.git': 'gitdir: ../../.git/modules/packages/cloudlands-fe\n',
+    [PAIRS[0].ts.file]: 'export interface AgentSession {\n  id: string;\n}\n',
+    [PAIRS[1].ts.file]: 'export interface Workspace {\n  id: string;\n}\n',
+    'docs/protocol/methods/agents.md': [
+      '| Method | Params | Result |',
+      '| --- | --- | --- |',
+      '| agent.list | workspaceId (req) | { agents: AgentLite[], retiredCount } |',
+      '',
+      '**`agent.list` details.**',
+      '',
+      '- **Persisted failure classification (additive, presence-detected):** `stopReasonErrorCode?` and `stopReasonProviderId?`',
+      '',
+    ].join('\n'),
+  };
+
+  const unstaged = await fixture(t, baseFiles);
+  const failRes = await runCli(unstaged);
+  assert.equal(failRes.code, 1);
+  assert.match(failRes.stderr, /docs\/protocol\/methods\/agents\.md:7: error: AgentLite → AgentSession: documented row field AgentLite\.stopReasonErrorCode is not declared by AgentSession/);
+  assert.match(failRes.stderr, /docs\/protocol\/methods\/agents\.md:7: error: AgentLite → AgentSession: documented row field AgentLite\.stopReasonProviderId is not declared by AgentSession/);
+  assert.match(failRes.stderr, /check-protocol-field-parity: 2 error\(s\)/);
+
+  const staged = await fixture(t, {
+    ...baseFiles,
+    [STAGED_DOC]: stagedDoc([
+      ['`AgentLite`', '`stopReasonErrorCode`', LINK, 'pending fe PR'],
+      ['`AgentLite`', '`stopReasonProviderId`', LINK, 'pending fe PR'],
+    ]),
+  });
+  const passRes = await runCli(staged);
+  assert.equal(passRes.code, 0, passRes.stderr);
+  assert.doesNotMatch(passRes.stderr, /: error: /);
+});
+
+test('CLI: a staged row whose contract field is not extracted from docs/protocol/ fails instead of passing silently', async (t) => {
+  const { files } = cliFixtureFiles();
+  const root = await fixture(t, {
+    ...files,
+    'docs/protocol/methods/agents.md': [
+      '| Method | Params | Result |',
+      '| --- | --- | --- |',
+      '| agent.list | workspaceId (req) | { agents: AgentLite[], retiredCount } |',
+      '',
+      '**`agent.list` details.**',
+      '',
+      '- **Unrecognized prose format (additive):** adds `missedField` later in the sentence.',
+      '',
+    ].join('\n'),
+    [STAGED_DOC]: stagedDoc([
+      ['`AgentLite`', '`missedField`', LINK, 'pending fe PR'],
+      ['`Workspace`', '`ghostField`', '[§5.1](./methods/workspace.md)', 'pending fe PR'],
+    ]),
+  });
+
+  const monorepoRes = await runCli(root);
+  assert.equal(monorepoRes.code, 1);
+  assert.match(monorepoRes.stderr, /^docs\/protocol\/versioning\.md:9: error: AgentLite → AgentSession: staged field AgentLite\.missedField was not found in the contract fields extracted from docs\/protocol\//m);
+  assert.match(monorepoRes.stderr, /^docs\/protocol\/versioning\.md:10: error: Workspace → Workspace: staged field Workspace\.ghostField was not found in the contract fields extracted from docs\/protocol\//m);
+  assert.match(monorepoRes.stderr, /check-protocol-field-parity: 2 error\(s\)/);
+
+  // Upstream mode downgrades monorepo-docs-only mismatches to warnings so component PRs are not blocked.
+  const upstreamRes = await runCli(root, '--upstream');
+  assert.equal(upstreamRes.code, 0, upstreamRes.stderr);
+  assert.match(upstreamRes.stderr, /^docs\/protocol\/versioning\.md:9: warning: AgentLite → AgentSession: staged field AgentLite\.missedField was not found in the contract fields extracted from docs\/protocol\//m);
+  assert.doesNotMatch(upstreamRes.stderr, /: error: /);
+
+  // Unmatched staged rows are still caught even when submodules are uninitialized.
+  const docsOnlyRoot = await fixture(t, {
+    [STAGED_DOC]: stagedDoc([['`AgentLite`', '`missedField`', LINK, 'pending fe PR']]),
+  });
+  const docsOnlyRes = await runChecks(docsOnlyRoot, PAIRS);
+  assert.equal(docsOnlyRes.errors.length, 1);
+  assert.match(formatDiagnostic(docsOnlyRes.errors[0]), /^docs\/protocol\/versioning\.md:9: error: AgentLite → AgentSession: staged field AgentLite\.missedField was not found/);
+
+  // Off-pin --base pin-drift comparison never excuses an unmatched staged row.
+  const { root: gitRoot, advance } = await makeGitRoot(t);
+  const head = await advance();
+  makeBase(gitRoot, { files: { [STAGED_DOC]: stagedDoc([AGENT_PARENT_ROW]) }, gitlinks: { 'packages/intentd': head } });
+  await fs.writeFile(path.join(gitRoot, STAGED_DOC), stagedDoc([AGENT_PARENT_ROW]));
+  const driftRes = await runCli(gitRoot, '--base', 'origin/main');
+  assert.equal(driftRes.code, 1);
+  assert.match(driftRes.stderr, /^docs\/protocol\/versioning\.md:9: error: AgentLite → AgentSession: staged field AgentLite\.parentAgentId was not found/m);
 });
