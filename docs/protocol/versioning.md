@@ -127,6 +127,20 @@ back to the list when its parent's machine refuses, where it used to fail
 ([ordered machine list](./methods/nodes.md#ordered-machine-list),
 [sub-agents of remote agents](./methods/nodes.md#sub-agents-of-remote-agents)).
 
+Also within 18.1 (additive method, capability and row field; capability-gated,
+so no version bump): **machine roles**. Owner-only `remoteMachines.setRole
+{ row, role }` saves `"auto"`, `"overflow"`, or `"onRequest"` per row of the
+ordered machine list; each `MachineOrderRow` adds `role` (defaulting to
+`"auto"` for local/machines and `"overflow"` for cloud entries). Under
+`leastBusy`, `overflow` rows burst after non-busy/unknown `auto` rows and
+before busy rows; under both strategies, `onRequest` rows are skipped by
+unconstrained automatic placement while still matching platform-constrained
+(`os`/`arch`) and explicit placements
+([machine roles](./methods/nodes.md#machine-roles)). Support is detected by
+exact integer `machineRoles: 1` (advertised only with `machineStrategy: 1` and
+`machineOrder: 1`); older daemons return `-32601` and clients hide role
+controls. No store migration; the router surface gains one owner-only method.
+
 Also within 18.1 (additive method, capability and report field; capability-gated,
 so no version bump): **machine strategy**. Owner-only `remoteMachines.setStrategy
 { strategy }` saves `"order"` (default) or `"leastBusy"` beside the ordered machine

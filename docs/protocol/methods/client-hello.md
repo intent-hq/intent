@@ -336,6 +336,15 @@ the `{ order }` event, and ranks the list by load under `leastBusy`
 with `machineOrder: 1`. Clients show the strategy picker only when it is exactly
 `1`; it grants no caller authority.
 
+**Machine roles (additive, docs first).** Exact integer
+`server.capabilities.machineRoles: 1` means the backend keeps a per-row
+[machine role](./nodes.md#machine-roles) (`"auto"`, `"overflow"`, or
+`"onRequest"`) beside the ordered machine list, implements
+`remoteMachines.setRole`, and returns `role` on every `MachineOrderRow`. It is
+advertised only together with `machineStrategy: 1` and `machineOrder: 1`.
+Clients show per-runner role controls only when it is exactly `1`; it grants no
+caller authority.
+
 **Isolated placement (additive, docs first).** Exact integer
 `server.capabilities.isolatedPlacement: 1` means the backend takes `isolated: true`
 on agent create routes and never places such an agent in a shared checkout

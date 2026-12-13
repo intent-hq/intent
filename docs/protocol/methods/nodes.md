@@ -1169,10 +1169,12 @@ of the list: a sandbox takes its entry's rank. Starting, pausing or deleting a
 sandbox never changes the list.
 
 ```ts
+type MachineRole = "auto" | "overflow" | "onRequest";
+
 type MachineOrderRow =
-  | { kind: "local"; name: string }                             // "This computer": the backend's host name
-  | { kind: "machine"; nodeId: string; name: string }           // RemoteMachine.id / .name
-  | { kind: "cloud"; cloudMachineId: string; name: string };    // CloudMachineProvider.id / .name
+  | { kind: "local"; name: string; role?: MachineRole }                             // "This computer": the backend's host name
+  | { kind: "machine"; nodeId: string; name: string; role?: MachineRole }           // RemoteMachine.id / .name
+  | { kind: "cloud"; cloudMachineId: string; name: string; role?: MachineRole };    // CloudMachineProvider.id / .name
 
 type MachineOrderKey =
   | { kind: "local" }
@@ -1182,8 +1184,9 @@ type MachineOrderKey =
 
 | Method | Who | Params | Result |
 | --- | --- | --- | --- |
-| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[], strategy?: "order" \| "leastBusy" }` (`strategy` with `machineStrategy: 1`), first row = most preferred; never routes, fingerprints, credentials or state |
+| remoteMachines.order | Owner, members | — | `{ order: MachineOrderRow[], strategy?: "order" \| "leastBusy" }` (`strategy` with `machineStrategy: 1`, `role` on each row with `machineRoles: 1`), first row = most preferred; never routes, fingerprints, credentials or state |
 | remoteMachines.setStrategy | Owner | strategy (req, `"order" \| "leastBusy"`) | `{ order: MachineOrderRow[], strategy }`; any other value is `-32602`. `machineStrategy: 1` only ([machine strategy](#machine-strategy)) |
+| remoteMachines.setRole | Owner | row (req, `MachineOrderKey`), role (req, `MachineRole`) | `{ order: MachineOrderRow[], strategy }`; an unknown `role` or malformed `row` is `-32602`; a `row` not in the current list is `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`). `machineRoles: 1` only ([machine roles](#machine-roles)) |
 | remoteMachines.setOrder | Owner | order (req, `MachineOrderKey[]`) | `{ order: MachineOrderRow[], strategy? }` (`strategy` with `machineStrategy: 1`); `order` must name exactly the current rows, each once, else `-32602` `order-stale` (data: `{ code: "order-stale", order: MachineOrderRow[] }`, the current list, so the client can merge and retry); `{ kind: "local" }` on an orchestrator is `order-stale` too |
 
 - **Who.** *Owner* and *members* as for [`cloudMachines.list`](#cloud-machine-methods).
@@ -1258,13 +1261,18 @@ missing template, `node-checkout-failed` …) is reported on the agent as today
 the **most preferred row that refused**, unchanged (`model-unavailable`,
 `machine-not-signed-in`, `cloud-profile-required`, `profile-not-remote-compatible`,
 `placement-unavailable` …, with that error's own `machines[]` when it has
-one). "This computer" with the provider disabled is passed over and adds no
-refusal; when nothing else passes or refuses, the create goes on locally and
-fails as a local create with a disabled provider does today. A list with no
-row at all (an [orchestrator](#orchestrator-mode) with nothing added) fails
-with `-32602` `placement-unavailable` reason `no-agent-machine` and the message
-"Add a machine under Settings → Machines; agents on this backend only run on
-other machines."
+one). When "This computer" is eligible in the walk (not excluded by
+`onRequest`) and its provider is disabled, it is passed over and adds no
+refusal; if nothing else passes or refuses in that case, the create goes on
+locally and fails as a local create with a disabled provider does today. When
+the walk has no eligible row at all — an [orchestrator](#orchestrator-mode)
+with nothing added, or any host whose rows are all excluded by `onRequest`
+([machine roles](#machine-roles)) on an unconstrained open placement —
+admission fails with `-32602` `placement-unavailable` reason
+`no-agent-machine` (or `no-isolated-place` when `isolated: true`) and never
+falls back locally to a role-excluded "This computer" row. On an empty
+orchestrator list, the message is "Add a machine under Settings → Machines;
+agents on this backend only run on other machines."
 
 **Open placement constraints.** In the walk, a row whose platform does not
 match `os` / `arch` is passed over: "This computer" by its own platform, a
@@ -1328,9 +1336,74 @@ agents. Otherwise its load is **unknown**.
 4. busy, by pressure, then by slots in use.
 
 A user who wants cloud machines used only as a last resort keeps the
-`order` strategy with the entries at the bottom. A full "This computer" is
+`order` strategy with the entries at the bottom, or sets their role to
+`onRequest` ([machine roles](#machine-roles)). A full "This computer" is
 busy, not skipped: it is still never refused for
 capacity, so it ends the walk when every row before it refuses.
+
+##### Machine roles
+
+*(Additive, docs first.)* `client.hello.server.capabilities.machineRoles: 1`
+means the backend keeps a per-row **role** beside the ordered machine list and
+implements `remoteMachines.setRole`. It is advertised only together with
+`machineStrategy: 1` and `machineOrder: 1`, on a regular daemon and on an
+orchestrator alike.
+
+| Role | Default for | Automatic placement behavior |
+| --- | --- | --- |
+| `auto` | `"local"` ("This computer"), `"machine"` (exposed machines) | Eligible for general automatic placement. |
+| `overflow` | `"cloud"` (cloud machine entries) | Under `leastBusy`, tried after non-busy and unknown-load `auto` rows and before busy rows (burst). Under `order`, follows the user's list order alongside `auto`. |
+| `onRequest` | None (opt-in) | Skipped by unconstrained automatic placement under both `order` and `leastBusy`. Included when placement constrains the platform (`os` or `arch`), and always honored by explicit placement (`nodeId`, `cloudMachineId`, `target: "local"`, `"cloud"`, `"e2b"`). |
+
+- **Defaults and upkeep.** A row with no saved role uses the default for its
+  kind, so an existing host's `leastBusy` and `order` behavior is unchanged
+  until the owner sets a role. Removing a machine or cloud entry drops its
+  saved role, so adding it again starts at its default.
+- **Ranking under `order`.** Unconstrained open placements walk `auto` and
+  `overflow` rows in their stored list order and skip `onRequest` rows. When
+  placement constrains `os` or `arch`, `onRequest` rows are appended after all
+  `auto` and `overflow` rows in their relative list order (cloud entries remain
+  passed over whenever `os` or `arch` is given).
+- **Ranking under `leastBusy`.** Each role keeps the user's list order on ties.
+  Unconstrained open placements exclude `onRequest` rows and rank the rest in
+  seven groups:
+  1. `auto` non-busy (known load, by pressure in 10-point steps then slots in
+     use; an `auto` cloud entry ranks at pressure 0, slots 0);
+  2. `auto` unknown load;
+  3. `overflow` non-busy machines and local (by pressure in 10-point steps then
+     slots in use);
+  4. `overflow` unknown load machines;
+  5. `overflow` cloud entries (a fresh, idle sandbox each — bursts before busy
+     machines);
+  6. `auto` busy (by pressure then slots in use);
+  7. `overflow` busy (by pressure then slots in use).
+  When placement constrains `os` or `arch`, `onRequest` rows are appended in
+  the same load order (non-busy, unknown load, busy; cloud entries remain
+  passed over whenever `os` or `arch` is given), so dedicated runners (for
+  example local Macs reserved for macOS work) match platform requests and
+  load-balance among themselves.
+- **When all rows are `onRequest`.** `remoteMachines.setRole` allows setting
+  every row — including `"local"` on a regular daemon — to `onRequest`. On an
+  unconstrained open placement, role filtering leaves zero eligible rows;
+  admission fails before any write with `-32602` `placement-unavailable` reason
+  `no-agent-machine` (or `no-isolated-place` when `isolated: true`), and the
+  disabled-provider local fallback in **When no row passes** never reintroduces
+  a role-excluded `"local"` row. Platform-constrained placement (`os` /
+  `arch`), explicit placement (`nodeId`, `cloudMachineId`, `target: "local"` /
+  `"cloud"` / `"e2b"`), and parent inheritance are unaffected.
+- **Unconstrained `target: "remote"` without `nodeId`.** Skips `onRequest`
+  exposed machines (and skips the backend's local runner when `"local"` has
+  role `onRequest`). When `os` or `arch` is given, `onRequest` machines are
+  included.
+- **Parent inheritance and explicit placement.** Unchanged: a sub-agent whose
+  parent already runs on an `onRequest` runner inherits that runner when it
+  satisfies the sub-agent's constraints, and an explicit `nodeId`,
+  `cloudMachineId`, or `target: "local"` always targets that runner regardless
+  of role.
+- **Workspace homes.** On an orchestrator, automatic home fallback prefers
+  non-`onRequest` rows before falling back to `onRequest`.
+- **Event.** `remoteMachines.setRole` announces `remoteMachine:changed`
+  `{ order, strategy }` with each row's current `role`.
 
 **Shown to models in order.** The agent-facing machine lists (system prompt,
 tool descriptions, `ws.help("agent")` and `remoteMachines.models` /
@@ -3725,8 +3798,8 @@ in events, and never returned to renderer processes.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| remoteMachines.transferExport | targetBackendId?, targetBackendName?, includeInvites? (boolean, default `true`) | `{ sourceBackendId, sourceBackendName, runners, cloudEntries, order, strategy }`; when `includeInvites: false` returns a secret-free preview; when `true`, asks each exposed runner over `nodeProtocol 25` (`nodeInvite`) for a single-use 5-minute `intent://node` URI and includes cloud entry `apiKey`s from the secret store; `runners` never lists the backend's own [local runner](#local-runners) (older daemons list it as a `failed` or `unreachable` entry: its invite has no route) |
-| remoteMachines.transferImport | runners?, cloudEntries?, order?, strategy?, savedHosts? | `{ runners, cloudEntries, orderApplied, strategyApplied, savedHosts? }`; claims each runner invite (skipping self and already-present non-revoked runners), imports each cloud entry (skipping matching `id` or `(provider, name)`), merges `order` and applies `strategy`, and optionally imports `savedHosts` (`SavedHostInput[]`, producing `SavedHostTransferItem[]`) |
+| remoteMachines.transferExport | targetBackendId?, targetBackendName?, includeInvites? (boolean, default `true`) | `{ sourceBackendId, sourceBackendName, runners, cloudEntries, order, strategy, roles? }` (`roles` with `machineRoles: 1`: `{ row: MachineOrderKey, role: MachineRole }[]`); when `includeInvites: false` returns a secret-free preview; when `true`, asks each exposed runner over `nodeProtocol 25` (`nodeInvite`) for a single-use 5-minute `intent://node` URI and includes cloud entry `apiKey`s from the secret store; `runners` never lists the backend's own [local runner](#local-runners) (older daemons list it as a `failed` or `unreachable` entry: its invite has no route) |
+| remoteMachines.transferImport | runners?, cloudEntries?, order?, strategy?, roles?, savedHosts? | `{ runners, cloudEntries, orderApplied, strategyApplied, rolesApplied?, savedHosts? }`; claims each runner invite (skipping self and already-present non-revoked runners), imports each cloud entry (skipping matching `id` or `(provider, name)`), merges `order`, applies `strategy` and `roles`, and optionally imports `savedHosts` (`SavedHostInput[]`, producing `SavedHostTransferItem[]`) |
 | savedHosts.list | — | `{ hosts: SavedHost[] }`; metadata only, never returns bearer tokens |
 | savedHosts.upsert | hosts (req, `SavedHostInput[]`, max 256), mode? (`"import"` \| `"sync"`, default `"sync"`), replaceAll? (boolean, default `false`) | `{ items: SavedHostTransferItem[], hosts: SavedHost[] }`; skips entries matching this daemon's own WSS fingerprint; deduplicates by `fp:<FINGERPRINT>`, `addr:<host>:<port>` or `tc:<tcAddress>`; in `"import"` mode keeps existing entries untouched; stores tokens in the secret store under `savedHosts.<id>.token` and emits owner-only `savedHosts:changed` |
 | savedHosts.remove | id (req) | `{ ok: true }`; deletes the saved host row and its token from the secret store; unknown id is a no-op; emits `savedHosts:changed` |
