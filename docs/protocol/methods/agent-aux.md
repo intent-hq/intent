@@ -136,9 +136,12 @@ If neither the model chain nor the effective default resolves a provider, the ga
   `"System: <systemPrompt>\n\n<prompt>"`, mirroring the FE `streamChat` composition
   used by §5.31. Absent/blank → `prompt` rides through unchanged. Applies to both routes.
 - `model` — optional provider model id. On the auggie route it is passed as `--model`; on
-  the ACP route it rides the provider's own CLI model flag when it has one, or is applied
-  after session creation through `session/set_config_option` where supported. Model
-  application remains best-effort; a failed selection leaves the session default in place.
+  the ACP route it is applied exactly as on an agent session of that provider: its CLI
+  model flag or launch config (opencode), `session/set_model` (grok), or
+  `session/set_config_option` (with the DSH and Cursor value mapping). A provider that
+  requires its selection (codex, cursor, antigravity, dsh) rejects a model it cannot apply
+  with `-32602` before any prompt; elsewhere a failed selection leaves the session default.
+  unsloth needs a model: without one the result is `{ available: false, reason }`.
   When omitted (or blank), the daemon resolves one from the quick-action settings — see *Model
   resolution* below.
 - `type` — optional quick-action type hint keying `quickActions.typeOverrides` in the model
@@ -285,19 +288,25 @@ existing `context.auggiePath` settings key so explicit user config is never igno
 hermetic e2e tests (with `auggiePath` set to a fake fixture) never fall back to PATH-based
 discovery.
 
-**Execution — ACP route (ephemeral session).** The adapter launch mirrors the model probe
-(§5.30): an npx-only provider (claude-code, pi) always runs its pinned package via
-`npx -y <package>`; otherwise the resolved binary wins (`providers.paths[<owning
-provider>]` → native install dir → enhanced PATH) with the pinned npx package as fallback.
-The daemon then drives one **ephemeral** ACP session and kills the child:
+**Execution — ACP route (ephemeral session).** The adapter starts exactly as an agent
+session of the same provider and profile starts: the same binary resolution (npx-only
+providers run their pinned package; otherwise `providers.paths[<owning provider>]` →
+native install dir → enhanced PATH, with the pinned npx package as fallback), the same
+pre-launch checks (version gates, unfinished npm install cleanup, the managed Unsloth
+server, the Cursor and DSH CLI checks) and the same launch environment. It differs only in
+what an agent adds: no MCP servers, no rules file, permissions auto-denied, and codex runs
+in an isolated throwaway `CODEX_HOME`. The daemon then drives one **ephemeral** ACP
+session and kills the child:
 
 1. `initialize` — no client filesystem capabilities.
 2. `session/new` — **no MCP servers**, `cwd` from `workspaceId` (else the system temp dir).
-3. apply the model through `session/set_config_option` when the adapter selects models
-   there; discover/refresh effort capabilities and apply selected effort as described above.
+3. apply the model as described under `model`; discover/refresh effort capabilities and
+   apply selected effort as described above.
 4. one `session/prompt` carrying the composed prompt as a single text block; the reply is
    accumulated from the streamed `agent_message_chunk` text updates (thoughts, tool calls
-   and plans are ignored).
+   and plans are ignored). Antigravity reports a failed model request as reply text
+   beginning `⚠ agent executor error:`; that reply is a failure (a quota one may fail over),
+   never returned as `text`.
 5. the child is reaped on **every** exit path (success, timeout, error, drop) — SIGTERM to
    its process group, grace, SIGKILL, plus a descendant sweep.
 

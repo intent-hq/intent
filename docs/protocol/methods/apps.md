@@ -652,7 +652,7 @@ It is `false` for every other provider and on an orchestrator (the call runs on 
 machine without tools). Older daemons omit it; treat a missing value as `false`.
 
 `defaultProvider` is the effective default provider of `agent.completeOnce`, or `null`
-when it has none or it is not one-shot-capable. Models come from the `models.list`
+when it has none or `app.complete` cannot use it. Models come from the `models.list`
 cache (§5.30); no refresh is forced.
 
 **`app.complete`.** A one-shot model call on the same executors as

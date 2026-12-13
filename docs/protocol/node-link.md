@@ -4528,13 +4528,15 @@ interface OneShotReplyFrame {
 1. **Closed payloads.** `OneShotFrame.input`, `EffortCandidates` and
    `ProfileEnvOverlay` reject unknown or mistyped members
    (`node-link-protocol`).
-2. **What runs.** `complete` runs the machine's ACP one-shot route for
-   `claude-code`, `codex` or `pi`, or `auggie --print` for `auggie`; `enhance`
+2. **What runs.** `complete` runs the machine's ACP one-shot route for any
+   provider, or `auggie --print` for `auggie`; `enhance`
    runs `auggie --print`. The run is the same as the machine's own
    `agent.completeOnce` / `agent.enhancePrompt`: no MCP servers, permissions
    auto-denied, no `cwd`, reaped on `timeoutMs`, `oneShotCancel` or link loss.
    The `profileEnv` overlay applies as for a [launch](#provider-credentials-profile-environment);
-   an overlay that sets an account folder is never sent.
+   an overlay that sets an account folder is never sent. A machine from before
+   every provider ran quick actions answers another provider `unavailable` with
+   code `gate-closed`; the backend then tells the user to update Intent on it.
 3. **Effort.** The machine resolves effort against its own live model, with the
    §5.32 rules: `requested` must be supported (else `failed` with code
    `effort-unsupported`); each `saved` value is tried in order and an
