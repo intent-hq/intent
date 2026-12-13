@@ -838,7 +838,7 @@ case "$1 $2" in
   "api graphql") printf 'HTTP/2.0 200 OK\n\n{"data":{"viewer":{"login":"fixture"}}}\n' ;;
   "pr list")
     if [[ " $* " == *" --head "* ]]; then
-      head=$(sed -E 's/.* --head ([^ ]+) .*/\1/' <<<"$*")
+      head=$(sed -E 's/.* --head ([^ ]+) .*/\1/' <<<" $* ")
       cat "$GH_PR_FIXTURES/head-${head//\//_}.json" 2>/dev/null || echo '[]'
     else
       cat "$GH_PR_FIXTURES/$(basename "$PWD").json" || exit 1
@@ -934,5 +934,24 @@ grep -q '^intent-apps|pr list --head intent/agent-0123 ' "$GH_READY_LOG" \
   || fail "PR lookup skipped the local branch name: $(cat "$GH_READY_LOG")"
 grep -q '^intent-apps|pr list --head feature ' "$GH_READY_LOG" \
   || fail "PR lookup skipped the tracked upstream branch name: $(cat "$GH_READY_LOG")"
+
+# A fork upstream, or a branch cut from origin/main, must not claim the
+# same-named origin PR as this branch's own, so #14 overlaps again.
+for upstream in "fork feature" "origin main"; do
+  read -r remote merge <<<"$upstream"
+  git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote "$remote"
+  git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.merge "refs/heads/$merge"
+  : >"$GH_READY_LOG"
+  other=$(PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" STATUS_JSON=1 \
+    bash "$fixture/scripts/dev-status.sh")
+  python3 - "$other" <<'PY' || fail "$upstream upstream fixture reported $other"
+import json, sys
+apps = json.loads(sys.argv[1])["repos"]["intent-apps"]
+assert [pr["number"] for pr in apps["overlappingPrs"]] == [11, 12, 14, 15], apps["overlappingPrs"]
+assert "pr" not in apps, apps
+PY
+  [[ "$(grep -c '^intent-apps|pr list --head ' "$GH_READY_LOG")" == 1 ]] \
+    || fail "$upstream upstream queried more than the local branch: $(cat "$GH_READY_LOG")"
+done
 
 echo "dev-status tests passed (no-gh ${elapsed_ms}ms)"

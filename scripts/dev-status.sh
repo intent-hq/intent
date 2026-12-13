@@ -303,12 +303,14 @@ def head_branches(path, branch):
     if not branch:
         return []
     names = [branch]
-    remote = git_output(path, "config", "--get", f"branch.{branch}.remote")
-    merge = git_output(path, "config", "--get", f"branch.{branch}.merge")
-    if remote and remote != "." and merge and merge.startswith("refs/heads/"):
-        upstream = merge[len("refs/heads/"):]
-        if upstream and upstream not in names:
-            names.append(upstream)
+    # gh queries the origin repo; a fork upstream or a branch cut from
+    # origin/main (merge = main) names someone else's PR.
+    if git_output(path, "config", "--get", f"branch.{branch}.remote") != "origin":
+        return names
+    merge = git_output(path, "config", "--get", f"branch.{branch}.merge") or ""
+    upstream = merge[len("refs/heads/"):] if merge.startswith("refs/heads/") else ""
+    if upstream and upstream != "main" and upstream not in names:
+        names.append(upstream)
     return names
 
 
@@ -326,7 +328,9 @@ def branch_pr(path, branch):
             rows = json.loads(result.stdout)
         except json.JSONDecodeError:
             return None
-        if rows:
+        if not isinstance(rows, list):
+            return None
+        if rows and isinstance(rows[0], dict) and isinstance(rows[0].get("number"), int):
             row = rows[0]
             break
     if row is None:
