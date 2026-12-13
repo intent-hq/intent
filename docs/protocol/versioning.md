@@ -42,12 +42,13 @@ migration (an agent context-usage side table).
 
 Also within 18.1 (additive setting; no version bump): **local Whisper on an
 orchestrator** ([§5.41](./methods/voice.md), [§5.12](./methods/settings.md)). The
-TOML-backed setting `voice.whisper.allowOnOrchestrator` (boolean, default `false`;
-changeable only over the local UDS seat, read live) lets an orchestrator built with
-the engine send `server.capabilities.localWhisper: 1` and serve
-`voice.whisperModels.*` and `provider: "whisper"`. While it is off, the orchestrator
-refuses them with `-32003` as before; node daemons always refuse. Older daemons
-answer the setting with `-32602`. No store migration.
+TOML-backed setting `voice.whisper.allowOnOrchestrator` (boolean, default `true`,
+pinned `false` on hosted multi-tenant orchestrators; changeable only over the local
+UDS seat, read live) controls whether an orchestrator built with the engine sends
+`server.capabilities.localWhisper: 1` and serves `voice.whisperModels.*` and
+`provider: "whisper"`. While it is off, the orchestrator refuses them with `-32003`;
+node daemons always refuse. Older daemons answer the setting with `-32602` (or
+default it `false` before the default flip). No store migration.
 
 Also within 18.1 (additive optional response field; no version bump): **host load averages on
 `system.status`** ([§5.7](./05-method-catalog.md#systemstatus--host-load-averages-additive-optional)).
