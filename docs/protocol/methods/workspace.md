@@ -990,13 +990,14 @@ created workspace across local, remote-runner, and orchestrator deployments:
   workspace's attachment registry (`.intent/attachments/` + `attachments` row),
   converts `"file"` entries into canonical `fileBlocks` (`{ type: "file",
   attachmentId, fileName, mimeType?, size }`) and `"image"` entries into
-  canonical `imageBlocks` (`{ type: "image", attachmentId, mimeType }`),
+  canonical `imageBlocks` (`{ type: "image", attachmentId, mimeType? }`),
   persists them on the agent before `agent:created`, and delivers them on the
   initial turn. In orchestrator mode (machine homes and starting cloud homes),
   attachments are stored on the orchestrator without blocking on cloud sandbox
-  boot; `file.attachmentData` and `resolve_image_block_refs` read them directly
-  and `file.getAttachmentInfo` / `.intent/attachments/*` reads fall back to the
-  orchestrator copy when the home does not hold them or is still starting.
+  boot; `file.attachmentData` and daemon-side prompt-assembly image resolution
+  read them directly and `file.getAttachmentInfo` / `.intent/attachments/*`
+  reads fall back to the orchestrator copy when the home does not hold them or
+  is still starting.
 - **`importSession`**: `{ provider, sessionId, name?, prompt?,
   contextReferences?, imageBlocks?, fileBlocks?, attachments? }`. Mutually
   exclusive with `initialAgent` (`-32602`), refused in orchestrator mode, and
@@ -1009,8 +1010,9 @@ created workspace across local, remote-runner, and orchestrator deployments:
 - **`prNumber`**: optional positive integer persisted on `Workspace.prNumber`
   when no PR-kind `contextLinks` entry already supplies it; `0` or pairing with
   `plainFolder: true` rejects `-32602` pre-side-effect.
-- **`pullSourceBranch`**: optional boolean; when `true` on a local
-  `skipIsolation: true` create (`!plainFolder`, `!isNewRepo`), pulls the source
+- **`pullSourceBranch`**: optional boolean; pairing `pullSourceBranch: true`
+  with `plainFolder: true` rejects `-32602` pre-side-effect. When `true` on a
+  local `skipIsolation: true` create (`!isNewRepo`), pulls the source
   repository's branch before insert. A pull failure aborts pre-insert with
   `-32603` and `error.data = { code: "pull-failed", detail }`.
 - **`launch-failed` payload**: when a placed initial agent fails to start after
