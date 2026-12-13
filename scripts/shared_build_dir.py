@@ -44,6 +44,7 @@ import uuid
 SCRIPT_PATH = Path(__file__).resolve()
 DEFAULT_SUBPATH = Path("intent") / "cargo-build-dir"
 WORKTREE_WRAPPERS_DIR = ".worktree-wrappers"
+WORKTREE_PATH_FILE = "worktree-path"
 WINDOWS_TEMPLATE_SEGMENT = "{workspace-path-hash}"
 SHIM_MARKER = "# intent-shared-build-dir-cargo-shim"
 PASSTHROUGH_WRAPPER_NAME = "rustc-workspace-wrapper"
@@ -146,10 +147,12 @@ def compute_vendor_key(intentd_dir: Path) -> str | None:
     return _hash_vendor_tree_fs(vendor_dir)
 
 
-def _ensure_executable_file(path: Path, content: str) -> None:
+def _ensure_file(path: Path, content: str, *, mode: int) -> None:
     try:
         if path.is_file() and not path.is_symlink():
-            if path.read_text(encoding="utf-8") == content and os.access(path, os.X_OK):
+            if path.read_text(encoding="utf-8") == content and (
+                mode != 0o755 or os.access(path, os.X_OK)
+            ):
                 return
     except OSError:
         pass
@@ -157,7 +160,7 @@ def _ensure_executable_file(path: Path, content: str) -> None:
     tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
         tmp.write_text(content, encoding="utf-8")
-        tmp.chmod(0o755)
+        tmp.chmod(mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -165,6 +168,17 @@ def _ensure_executable_file(path: Path, content: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _ensure_executable_file(path: Path, content: str) -> None:
+    _ensure_file(path, content, mode=0o755)
+
+
+def _touch_dir(path: Path) -> None:
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
 
 
 def _ensure_wrapper_link(link_path: Path, target: str) -> None:
@@ -262,6 +276,7 @@ def prepare_env(
     bin_dir = wrapper_dir / "bin"
 
     _ensure_executable_file(wrapper_dir / PASSTHROUGH_WRAPPER_NAME, PASSTHROUGH_WRAPPER_BODY)
+    _ensure_file(wrapper_dir / WORKTREE_PATH_FILE, f"{canonical_intentd}\n", mode=0o644)
 
     shim_body = (
         "#!/bin/sh\n"
@@ -270,6 +285,7 @@ def prepare_env(
         f"--cargo-shim --wrapper-dir {shlex.quote(str(wrapper_dir))} -- \"$@\"\n"
     )
     _ensure_executable_file(bin_dir / "cargo", shim_body)
+    _touch_dir(wrapper_dir)
 
     result["CARGO_BUILD_BUILD_DIR"] = str(effective_build_dir)
     result["INTENT_SHARED_BUILD_DIR"] = "1"
@@ -318,6 +334,7 @@ def _find_next_cargo(wrapper_dir: Path, path_env: str) -> tuple[str | None, str]
 
 
 def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
+    _touch_dir(wrapper_dir)
     real_cargo, clean_path = _find_next_cargo(wrapper_dir, os.environ.get("PATH", ""))
     if real_cargo is None:
         print("shared_build_dir: could not locate real cargo on PATH", file=sys.stderr, flush=True)

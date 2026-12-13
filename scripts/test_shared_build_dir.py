@@ -182,6 +182,27 @@ class SharedBuildDirContractTests(unittest.TestCase):
             shared_build_dir.worktree_key(self.wt_b),
         )
 
+    def test_prepare_env_records_worktree_path_and_refreshes_wrapper_mtime(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX wrapper dir metadata test")
+        prepared = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": "/usr/bin"},
+            self.wt_a,
+        )
+        wrapper_dir = (
+            Path(prepared["CARGO_BUILD_BUILD_DIR"])
+            / shared_build_dir.WORKTREE_WRAPPERS_DIR
+            / shared_build_dir.worktree_key(self.wt_a)
+        )
+        marker = wrapper_dir / shared_build_dir.WORKTREE_PATH_FILE
+        self.assertTrue(marker.is_file(), f"missing {marker}")
+        self.assertEqual(marker.read_text(encoding="utf-8").strip(), os.path.realpath(str(self.wt_a)))
+
+        old_ts = time.time() - 7 * 24 * 3600
+        os.utime(wrapper_dir, (old_ts, old_ts))
+        shared_build_dir.prepare_env(prepared, self.wt_a)
+        self.assertGreater(wrapper_dir.stat().st_mtime, time.time() - 60)
+
     def test_relative_rustc_workspace_wrapper_links_to_absolute_target(self) -> None:
         if os.name == "nt":
             self.skipTest("POSIX symlink wrapper shim test")

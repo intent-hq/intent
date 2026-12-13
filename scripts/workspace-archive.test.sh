@@ -76,13 +76,30 @@ echo log >"$fixture/dist/sub/a.log"
 mkdir -p "$fixture/.cache/.git"
 
 # Cargo resolves its target dir outside the worktree: only this checkout's
-# gate tree (sha256 of the resolved packages/intentd path) belongs to it.
+# gate tree (sha256 of the resolved packages/intentd path) and shared-cache
+# wrapper folders (first 24 hex chars) belong to it.
 mkdir -p "$fixture/packages/intentd"
 touch "$fixture/packages/intentd/Cargo.toml"
 owner=$(cd "$fixture/packages/intentd" && pwd -P | tr -d '\n' | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+wt_key=${owner:0:24}
+other_wt_key="000000000000000000000000"
+xdg_cache="$work/xdg cache"
+shared_cache="$xdg_cache/intent/cargo-build-dir"
 shared_build="$work/shared-build"
 mkdir -p "$shared_target/intent-gates/$owner/debug" "$shared_target/intent-gates/$(printf '%064d' 0)" "$shared_target/debug" \
-  "$shared_target/parallel-t4/intent-gates/$owner" "$shared_build/intent-gates/$owner"
+  "$shared_target/parallel-t4/intent-gates/$owner" "$shared_build/intent-gates/$owner" \
+  "$shared_build/.worktree-wrappers/$wt_key/bin" \
+  "$shared_build/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/.worktree-wrappers/$wt_key/bin" \
+  "$shared_cache/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/v-deadbeef12345678/.worktree-wrappers/$wt_key/bin" \
+  "$shared_cache/v-deadbeef12345678/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/parallel-t8/.worktree-wrappers/$wt_key/bin" \
+  "$shared_cache/parallel-t8/v-deadbeef12345678/.worktree-wrappers/$wt_key/bin" \
+  "$shared_cache/debug/deps" \
+  "$shared_cache/v-deadbeef12345678/debug/deps"
+echo x >"$shared_cache/debug/deps/libext-0123456789abcdef.rlib"
+echo x >"$shared_cache/v-deadbeef12345678/debug/deps/libext-0123456789abcdef.rlib"
 stub_bin="$work/bin"
 mkdir -p "$stub_bin"
 cat >"$stub_bin/cargo" <<EOF
@@ -93,7 +110,7 @@ EOF
 chmod +x "$stub_bin/cargo"
 
 run_archive() {
-  (cd "$fixture" && PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1
+  (cd "$fixture" && XDG_CACHE_HOME="$xdg_cache" PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1
 }
 
 run_archive || fail "script exited non-zero"
@@ -101,8 +118,16 @@ run_archive || fail "script exited non-zero"
 for gone in target scripts/__pycache__ packages/sub/node_modules packages/sub/src/nested/node_modules packages/sub/dist; do
   [[ ! -e "$fixture/$gone" ]] || fail "artifact $gone was not removed"
 done
-for gone in "$shared_target/intent-gates/$owner" "$shared_target/parallel-t4/intent-gates/$owner" "$shared_build/intent-gates/$owner"; do
-  [[ ! -e "$gone" ]] || fail "this checkout's external gate tree $gone was not removed"
+for gone in \
+  "$shared_target/intent-gates/$owner" \
+  "$shared_target/parallel-t4/intent-gates/$owner" \
+  "$shared_build/intent-gates/$owner" \
+  "$shared_build/.worktree-wrappers/$wt_key" \
+  "$shared_cache/.worktree-wrappers/$wt_key" \
+  "$shared_cache/v-deadbeef12345678/.worktree-wrappers/$wt_key" \
+  "$shared_cache/parallel-t8/.worktree-wrappers/$wt_key" \
+  "$shared_cache/parallel-t8/v-deadbeef12345678/.worktree-wrappers/$wt_key"; do
+  [[ ! -e "$gone" ]] || fail "this checkout's external build/wrapper dir $gone was not removed"
 done
 
 for kept in build/icon.txt .dev/state/f .intent/attachments/f .env packages/sub/.env notes/dist/f dist/.env dist/sub/a.log .cache/.git scripts/workspace-archive.sh; do
@@ -110,16 +135,42 @@ for kept in build/icon.txt .dev/state/f .intent/attachments/f .env packages/sub/
 done
 [[ -d "$shared_target/intent-gates/$(printf '%064d' 0)" ]] || fail "another checkout's gate tree was removed"
 [[ -d "$shared_target/debug" ]] || fail "the shared target dir was removed"
+for kept_shared in \
+  "$shared_build/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/v-deadbeef12345678/.worktree-wrappers/$other_wt_key/bin" \
+  "$shared_cache/debug/deps/libext-0123456789abcdef.rlib" \
+  "$shared_cache/v-deadbeef12345678/debug/deps/libext-0123456789abcdef.rlib"; do
+  [[ -e "$kept_shared" ]] || fail "shared cache entry $kept_shared was removed"
+done
 grep -q 'target' "$output" || fail "output does not name removed paths"
 
 # Idempotent: nothing left to remove is still a success.
 run_archive || fail "second run exited non-zero"
 
-# Without a working cargo the repo is still cleaned.
+# Without a working cargo the repo and default shared-cache wrappers are still cleaned.
 printf '#!/usr/bin/env bash\nexit 1\n' >"$stub_bin/cargo"
 mk target/debug
+mkdir -p "$shared_cache/v-nocargo/.worktree-wrappers/$wt_key/bin"
 run_archive || fail "a failing cargo made the script exit non-zero"
 [[ ! -e "$fixture/target" ]] || fail "target was not removed when cargo failed"
+[[ ! -e "$shared_cache/v-nocargo/.worktree-wrappers/$wt_key" ]] || fail "shared wrapper was not removed when cargo failed"
+
+# Symlinked wrapper entries are not followed or deleted, and HOME/.cache fallback works when XDG_CACHE_HOME is unset.
+wrapper_symlink_target="$work/do-not-delete-wrapper-target"
+mkdir -p "$wrapper_symlink_target"
+echo keep >"$wrapper_symlink_target/file"
+ln -s "$wrapper_symlink_target" "$shared_cache/.worktree-wrappers/$wt_key"
+alt_home="$work/alt home"
+mkdir -p "$alt_home/.cache/intent/cargo-build-dir/v-home/.worktree-wrappers/$wt_key/bin"
+(cd "$fixture" && env -u XDG_CACHE_HOME HOME="$alt_home" PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1 \
+  || fail "HOME fallback run exited non-zero"
+[[ ! -e "$alt_home/.cache/intent/cargo-build-dir/v-home/.worktree-wrappers/$wt_key" ]] \
+  || fail "HOME/.cache shared wrapper was not removed"
+run_archive || fail "symlinked wrapper run exited non-zero"
+[[ -L "$shared_cache/.worktree-wrappers/$wt_key" && -f "$wrapper_symlink_target/file" ]] \
+  || fail "symlinked wrapper or its target was removed"
+rm "$shared_cache/.worktree-wrappers/$wt_key"
 
 # A symlinked target is a file to git: neither the link nor its target goes.
 ln -s "$shared_target" "$fixture/target"
