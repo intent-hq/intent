@@ -226,7 +226,7 @@ ws.file.write(path, content) → { ok, path, size }
 ### ws.git
 
 ```text
-ws.git.commit(message, { gitRootId?, files?, userRequested? }) → { ok, hash, files, fileCount, savedTo? }
+ws.git.commit(message, { gitRootId?, files?, userRequested? }) → { ok, hash, files, fileCount, savedTo }
 ws.git.listRoots() → [{ id, workspaceId, path, source, repoOwner?, repoName?, branch?, ... }]
 ws.git.registerRoot(path) → { id, workspaceId, path, source, repoOwner?, repoName?, branch?, ... }
 ws.git.unregisterRoot(path) → { ok, gitRootId, path }
