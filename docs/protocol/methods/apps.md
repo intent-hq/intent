@@ -632,9 +632,10 @@ validates, applies a limit of 10 calls per app per rolling 60 s (`rate-limited` 
 after a success; the daemon publishes no event and sends no push in M1. A click on the
 notification focuses the app window.
 
-**`app.models.list`.** The providers that `app.complete` can use: the one-shot-capable
-providers of `agent.completeOnce` ([§5.32](./agent-aux.md#532-agentcompleteonce--one-shot-promptcompletion))
-that are registered on this daemon.
+**`app.models.list`.** The providers that `app.complete` can use: auggie, claude-code,
+codex and pi (a subset of the providers `agent.completeOnce` serves,
+[§5.32](./agent-aux.md#532-agentcompleteonce--one-shot-promptcompletion)) that are
+registered on this daemon.
 
 ```jsonc
 // AppModelProvider

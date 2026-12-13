@@ -108,21 +108,20 @@ is routed on the settings-derived effective default provider — `model.defaultP
 existing legacy compound model setting resolves a provider in the model chain below:
 
 - **auggie** → the `auggie --print` CLI path described under *Execution — auggie route*.
-- **claude-code / codex / pi** → an **ephemeral ACP session** (*Execution — ACP route*).
-- **anything else**, including unset/undecidable settings and a one-shot-capable provider
-  whose adapter cannot be resolved → `{ available: false, reason }`.
+- **every other registered provider** → an **ephemeral ACP session** (*Execution — ACP route*).
+- **unset/undecidable settings**, or a provider whose adapter cannot be resolved →
+  `{ available: false, reason }`.
 
 **`{ available: false, reason }` shapes.** A typed unavailable result, never an error, so
-clients hide the affordance gracefully. Three reasons cover the normal gating paths, plus
+clients hide the affordance gracefully. Two reasons cover the normal gating paths, plus
 two rare defensive shapes; clients must treat `reason` as an opaque display string and
 never parse or match on it:
 
 | Condition | `reason` |
 | --- | --- |
 | No decidable effective default provider (`model.defaultProvider` unset/unregistered — no positional fallback, [intent-hq/monorepo#3044](https://github.com/intent-hq/monorepo/issues/3044)) | `completeOnce requires a decidable effective default provider` |
-| Effective provider has no one-shot route (not auggie and not claude-code / codex / pi) | `completeOnce is not supported for the effective default provider: <providerId>` |
-| One-shot-capable provider whose adapter resolves to nothing (no binary, and no npx for the pinned package) | `<providerId>: no adapter could be resolved (binary not found and npx unavailable)` |
-| *(defensive)* ACP one-shot provider id missing from the provider registry — unreachable for the three hardcoded ids | `unknown provider: <providerId>` |
+| Provider whose adapter resolves to nothing (no binary, and no npx for the pinned package) | `<providerId>: no adapter could be resolved (binary not found and npx unavailable)` |
+| *(defensive)* ACP one-shot provider id missing from the provider registry | `unknown provider: <providerId>` |
 | *(defensive)* codex only: creating the isolated throwaway `CODEX_HOME` tempdir fails | `codex: failed to create isolated CODEX_HOME: <error>` |
 
 If neither the model chain nor the effective default resolves a provider, the gate is
@@ -173,7 +172,7 @@ Step 2 is provider-guarded. An explicit `model` param must be a **bare** model i
 a compound `provider:model` value is rejected at the wire boundary with `-32602` (same
 guard as §5.5, [intent-hq/intentd#1647](https://github.com/intent-hq/intentd/pull/1647)).
 An explicit bare model uses the effective default provider. For settings already on disk,
-a legacy compound model names its own registered, one-shot-capable provider; bare settings
+a legacy compound model names its own registered provider; bare settings
 use the effective default provider. The resolved pair reuses §5.5's cached-catalog ownership
 guard: a cold catalog permits the bare id, while affirmative contradictory evidence drops
 the candidate. An invalid settings value logs a warning and falls through to the effective
