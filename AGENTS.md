@@ -210,7 +210,7 @@ await ws.hook.schedule({
   ttlMs: 14_400_000,
   code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
 const run = await ws.host.exec({
-  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 50_000,
+  command: "scripts/pin-includes.sh", args: ["cloudlands-fe", "<FE_MERGE_SHA>"], timeoutMs: 45_000,
 });
 if (run.exitCode === 0) return { dispatch: true, message: "Pinned: " + run.stdout.trim() };
 if (run.timedOut || run.exitCode === 3 || run.exitCode === 4) return { dispatch: false, state: { armed: true } };
@@ -389,7 +389,7 @@ guardrails) lives in [docs/RELEASING.md](./docs/RELEASING.md). The agent-facing 
     ttlMs: 21_600_000,
     code: `if (!(hookState && hookState.armed)) return { dispatch: false, state: { armed: true } };
   const run = await ws.host.exec({
-    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 50_000,
+    command: "scripts/shipped-in.sh", args: ["intentd", "<INTENTD_SHA>", "cloudlands-fe", "<FE_SHA>"], timeoutMs: 45_000,
   });
   if (run.exitCode === 0) return { dispatch: true, message: "Shipped in " + run.stdout.trim() };
   if (run.exitCode === 5) return { dispatch: true, message: "Release pipeline stuck — a person must act as this says (re-run the named run, or fix a repeated failure): " + run.stderr.trim() };
