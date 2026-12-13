@@ -314,12 +314,16 @@ def head_branches(path, branch):
     return names
 
 
+BRANCH_PR_LIMIT = "20"
+
+
 def branch_pr(path, branch):
     row = None
     for head in head_branches(path, branch):
+        # --head matches the branch name in any fork, so read past fork PRs.
         result = run(
-            ["gh", "pr", "list", "--head", head, "--state", "open", "--limit", "1",
-             "--json", "number,url,state,statusCheckRollup"],
+            ["gh", "pr", "list", "--head", head, "--state", "open", "--limit", BRANCH_PR_LIMIT,
+             "--json", "number,url,state,isCrossRepository,statusCheckRollup"],
             cwd=path,
         )
         if result is None or result.returncode != 0:
@@ -330,8 +334,10 @@ def branch_pr(path, branch):
             return None
         if not isinstance(rows, list):
             return None
-        if rows and isinstance(rows[0], dict) and isinstance(rows[0].get("number"), int):
-            row = rows[0]
+        row = next((candidate for candidate in rows
+                    if isinstance(candidate, dict) and isinstance(candidate.get("number"), int)
+                    and candidate.get("isCrossRepository") is False), None)
+        if row is not None:
             break
     if row is None:
         return None

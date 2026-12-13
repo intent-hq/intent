@@ -914,9 +914,11 @@ grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep -q '^ *overlapping open PR
 # Remote workspaces check out intent/agent-<uuid> tracking a differently named
 # remote branch (here origin/feature, never fetched): the PR for that remote
 # branch is this branch's PR, not an overlap, while a fork with the same name
-# still overlaps.
-printf '[{"number":14,"url":"https://example.invalid/14","state":"OPEN","statusCheckRollup":[]}]\n' \
-  >"$GH_PR_FIXTURES/head-feature.json"
+# still overlaps. gh lists the newer same-named fork PR first; it is not ours.
+cat >"$GH_PR_FIXTURES/head-feature.json" <<'JSON'
+[{"number":15,"url":"https://example.invalid/15","state":"OPEN","isCrossRepository":true,"statusCheckRollup":[]},
+ {"number":14,"url":"https://example.invalid/14","state":"OPEN","isCrossRepository":false,"statusCheckRollup":[]}]
+JSON
 git -C "$fixture/packages/intent-apps" switch -q -c intent/agent-0123
 git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote origin
 git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.merge refs/heads/feature
