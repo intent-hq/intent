@@ -15,9 +15,11 @@
 // docs/protocol/versioning.md, which lands with the field's docs before the
 // intentd PR (docs lead the pin). A documented AgentLite / Workspace row field
 // in docs/protocol/ that the FE type lacks fails monorepo docs-check until it
-// is staged there (or ignored); `--upstream` (passed by consumer-checks.sh in
-// upstream context) downgrades docs-only mismatches to warnings so component-
-// first removals are not blocked. A staged field missing from the TS type is a
+// is staged there (or ignored), and every staged row must also appear in the
+// contract fields extracted from docs/protocol/ so a missed or misspelled
+// contract bullet cannot pass silently; `--upstream` (passed by
+// consumer-checks.sh in upstream context) downgrades docs-only mismatches to
+// warnings so component-first removals are not blocked. A staged field missing from the TS type is a
 // warning; once the FE type declares it, the row is reported as stale (even
 // before intentd emits it), and `--prune-staged` (invoked by
 // scripts/auto-bump-submodules.sh when cloudlands-fe moves) drops stale rows
@@ -294,6 +296,28 @@ function extractAgentListEnvelopeNames(tables) {
   return excluded;
 }
 
+const FIELD_LITERAL_VALUES = new Set(['true', 'false', 'null', 'undefined']);
+const BACKTICK_FIELD_ITEM_RE = /^`([A-Za-z_][A-Za-z0-9_]*)(\?)?(\s*:[^`]*)?`/;
+const BACKTICK_FIELD_SEP_RE = /^(?:\s*\((?:[^()]|\([^()]*\))*\))?(?:\s*\/\s*|\s*,\s*(?:and\s+)?|\s+and\s+)(?=`)/;
+const FIELD_DELIM_RE = /^(?:\s*<a\b[^>]*><\/a>)?\s*(?:—|--|\((?:[^()]|\([^()]*\))*\)\s*(?:—|--|:)|:)/;
+const ADDITIVE_TITLE_RE = /\((?:[^()]|\([^()]*\))*\b(?:additive|presence-detected|always[- ]present|v\d+\.\d+|within\s+v?\d+\.\d+)\b/i;
+
+function parseLeadingBacktickFields(text) {
+  const first = text.match(BACKTICK_FIELD_ITEM_RE);
+  if (!first || FIELD_LITERAL_VALUES.has(first[1])) return { items: [], remainder: text };
+  const items = [{ name: first[1], optional: Boolean(first[2]), typed: Boolean(first[3]) }];
+  let pos = first[0].length;
+  for (;;) {
+    const sep = text.slice(pos).match(BACKTICK_FIELD_SEP_RE);
+    if (!sep) break;
+    const next = text.slice(pos + sep[0].length).match(BACKTICK_FIELD_ITEM_RE);
+    if (!next || FIELD_LITERAL_VALUES.has(next[1])) break;
+    items.push({ name: next[1], optional: Boolean(next[2]), typed: Boolean(next[3]) });
+    pos += sep[0].length + next[0].length;
+  }
+  return { items, remainder: text.slice(pos) };
+}
+
 function extractAgentListDocFields(markdown, file) {
   const { lines, kinds, tables } = scanMarkdown(markdown);
   const excluded = extractAgentListEnvelopeNames(tables);
@@ -309,16 +333,32 @@ function extractAgentListDocFields(markdown, file) {
     if (kinds[i] === 'heading' || /^\*\*`[a-z]+\.[A-Za-z0-9_.]+` details\.\*\*/.test(line.trim())) break;
     if (kinds[i] !== 'list' || !line.startsWith('- ')) continue;
     const names = [];
-    const boldFields = line.match(/^- \*\*((?:`[A-Za-z_][A-Za-z0-9_]*\??`(?:\s*\/\s*)?)+)(?:\s*\((?:[^()]|\([^()]*\))*\))?:\*\*/);
+    const boldFields = line.match(
+      /^- \*\*(`[A-Za-z_][A-Za-z0-9_]*\??`(?:\s*(?:\/|,\s*(?:and\s+)?|and)\s*`[A-Za-z_][A-Za-z0-9_]*\??`)*)(?:\s*\((?:[^()]|\([^()]*\))*\))?(?::\*\*|\*\*\s*(?::|—|--))/,
+    );
     if (boldFields) {
       for (const m of boldFields[1].matchAll(/`([A-Za-z_][A-Za-z0-9_]*)\??`/g)) names.push(m[1]);
     } else {
-      const titledDecl = line.match(/^- \*\*[^*]+:\*\*\s+`([A-Za-z_][A-Za-z0-9_]*)\??\s*:/);
-      if (titledDecl) {
-        names.push(titledDecl[1]);
+      const titled = line.match(/^- \*\*([^*]+?)(?::\*\*|\*\*:)\s+(.*)$/);
+      if (titled) {
+        const [, heading, rest] = titled;
+        const { items, remainder } = parseLeadingBacktickFields(rest);
+        if (items.length > 0) {
+          const declared = items.length > 1
+            || items[0].typed
+            || items[0].optional
+            || remainder.trim() === ''
+            || FIELD_DELIM_RE.test(remainder)
+            || ADDITIVE_TITLE_RE.test(heading);
+          if (declared) {
+            for (const item of items) names.push(item.name);
+          }
+        }
       } else {
-        const bareField = line.match(/^- `([A-Za-z_][A-Za-z0-9_]*)\??`(?:\s*<a\b[^>]*><\/a>)?\s*(?:—|--|\((?:[^()]|\([^()]*\))*\)\s*:|:)/);
-        if (bareField) names.push(bareField[1]);
+        const { items, remainder } = parseLeadingBacktickFields(line.slice(2));
+        if (items.length > 0 && FIELD_DELIM_RE.test(remainder)) {
+          for (const item of items) names.push(item.name);
+        }
       }
     }
     for (const field of names) {
@@ -1157,6 +1197,28 @@ export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base, 
   errors.push(...stagedErrors);
   const protocolDocs = await readProtocolDocs(root);
   const documentedFields = extractDocumentedRowFields(protocolDocs, pairs);
+  const documentedKeys = new Set(documentedFields.map((doc) => `${doc.struct}.${doc.field}`));
+  const pairsByStruct = new Map(pairs.map((p) => [p.rust.struct, p]));
+  for (const [struct, fields] of staged) {
+    const pair = pairsByStruct.get(struct);
+    const label = pair ? pairLabel(pair) : struct;
+    for (const [wire, entry] of fields) {
+      if (documentedKeys.has(`${struct}.${wire}`)) continue;
+      const docHint = struct === 'AgentLite'
+        ? `dotted \`${struct}.${wire}\` or a top-level field bullet under \`**\`agent.list\` details.**\` in ${AGENTS_METHOD_DOC}`
+        : struct === 'Workspace'
+          ? `dotted \`${struct}.${wire}\` or a Workspace field bullet/list in ${WORKSPACE_METHOD_DOC}`
+          : `dotted \`${struct}.${wire}\` in ${PROTOCOL_DIR}/`;
+      const diag = {
+        file: entry.file,
+        line: entry.line,
+        unmatchedStaged: { struct, wire },
+        message: `${label}: staged field ${struct}.${wire} was not found in the contract fields extracted from ${PROTOCOL_DIR}/; document it with ${docHint} (so a missed or misspelled contract bullet cannot pass silently), or remove the row from the "${STAGED_HEADING}" table`,
+      };
+      if (upstream) warnings.push({ ...diag, severity: 'warning' });
+      else errors.push(diag);
+    }
+  }
   const dirs = { 'packages/intentd': intentdDir, 'packages/cloudlands-fe': feDir };
   for (const pair of pairs) {
     const sources = [selectFile(pair.rust.file, dirs), selectFile(pair.ts.file, dirs)];

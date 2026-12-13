@@ -1456,10 +1456,10 @@ interface RemoteSetupStatus {
 }
 ```
 
-- `submodules: RemoteSubmodulePin[]` is on detail reads only. It lists the
+- `AgentLite.submodules: RemoteSubmodulePin[]` is on detail reads only. It lists the
   pins captured at creation, parents first, and is empty when the worktree had
   no populated submodule.
-- `setup?: RemoteSetupStatus` is on detail reads, `agent.list` rows and the
+- `AgentLite.setup?: RemoteSetupStatus` is on detail reads, `agent.list` rows and the
   agent channel rows and deltas (rows omit `output` and `outputTruncated`). It is
   absent until the first protocol 10 launch. `pending` means the machine is
   preparing the checkout, `running` that the script runs; while
