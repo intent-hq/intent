@@ -1057,6 +1057,12 @@ class RunStressTests(unittest.TestCase):
                                   f"{'x' * stress.KILLED_LINE_CHARS}… (5 more characters)\n")
         self.assertEqual(killed[0]["folders"][0]["logs"], [str(moved / "daemon.log")])
 
+    def test_a_run_killed_by_a_signal_nextest_has_no_name_for_is_reported(self):
+        # nextest names twelve signals; any other (SIGBUS is 7) prints as "ABORT SIG <number>".
+        gone = self.root / "itd-gone"
+        report, _, _ = self.killed("ABORT SIG 10 [  0.004s] [1/1] (1/1) probe bus\n", f"0\tprobe\tbus\t1\t{gone}\n")
+        self.assertEqual(report, f"[test-stress] ABORT SIG 10 [1/1] probe bus: temp folder {gone} is gone\n")
+
     def test_only_killed_runs_are_reported_and_missing_folders_say_so(self):
         gone = self.root / "itd-gone"
         failed = self.root / "itd-failed"

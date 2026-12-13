@@ -34,8 +34,8 @@ def ci_line(text, job="coverage-all"):
     return f"{job}\tUNKNOWN STEP\t2026-11-22T12:11:14.3541243Z {text}"
 
 
-def colored(status, binary, path, name, counter="(12042/18563)", color="31;1"):
-    return (f"{ESC}[{color}m{status}{ESC}[0m [   2.063s] {counter} {ESC}[35;1m{binary}{ESC}[0m "
+def colored(status, binary, path, name, counter="(12042/18563)", color="31;1", took="   2.063s"):
+    return (f"{ESC}[{color}m{status}{ESC}[0m [{took}] {counter} {ESC}[35;1m{binary}{ESC}[0m "
             f"{ESC}[36m{path}{ESC}[0m{ESC}[36m::{ESC}[0m{ESC}[34;1m{name}{ESC}[0m")
 
 
@@ -60,8 +60,26 @@ FAILED_LOG = "\n".join([
     ci_line(f"{ESC}[31;1merror{ESC}[0m: test run failed"),
 ])
 
+# Shaped like intentd pull_request run 48914207395 (job 150467160982, nextest
+# 0.9.151): a test that timed out on both tries. After "TRY n " nextest prints
+# its short status words, here TMT.
+TIMED_OUT = ("intent-git", "local_changes::tests", "unpushed_count_saturates_at_cap")
+TIMED_OUT_LOG = "\n".join(ci_line(line, job="coverage-changed") for line in [
+    colored("        SLOW", *TIMED_OUT, counter="(───────────)", color="33;1", took="> 90.000s"),
+    colored("TRY 1 TRMNTG", *TIMED_OUT, counter="(───────────)", color="35;1", took=">180.000s"),
+    colored("   TRY 1 TMT", *TIMED_OUT, counter="(───────────)", color="35;1", took=" 180.887s"),
+    colored("  TRY 2 SLOW", *TIMED_OUT, counter="(───────────)", color="33;1", took="> 90.000s"),
+    colored("TRY 2 TRMNTG", *TIMED_OUT, counter="(───────────)", took=">180.000s"),
+    colored("   TRY 2 TMT", *TIMED_OUT, counter="( 3000/16852)", took=" 180.771s"),
+    f"{ESC}[31;1m  Cancelling{ESC}[0m due to {ESC}[31;1mtest failure{ESC}[0m: {ESC}[1m7{ESC}[0m tests still running",
+    f"{ESC}[31;1m     Summary{ESC}[0m [ 720.393s] {ESC}[1m3007{ESC}[0m/{ESC}[1m16852{ESC}[0m tests run: "
+    f"{ESC}[1m3006{ESC}[0m {ESC}[32;1mpassed{ESC}[0m, {ESC}[1m1{ESC}[0m {ESC}[31;1mtimed out{ESC}[0m",
+    colored("   TRY 2 TMT", *TIMED_OUT, counter="( 3000/16852)", took=" 180.771s"),
+    f"{ESC}[31;1merror{ESC}[0m: test run failed",
+])
 
-CONTRACT = "transfer_selection_contract::public_import_matches_contract"
+
+CONTRACT ="transfer_selection_contract::public_import_matches_contract"
 
 
 def libtest_failure(*tests, style="captured"):
@@ -141,6 +159,37 @@ class CiLogTests(unittest.TestCase):
             ci_line(colored("        PASS", "intentd::suite_uds", "uds", "x", color="32;1"), job="coverage-e2e"),
         ])
         self.assertEqual(triage.failing_tests(log), [("intentd::suite_uds", "uds::x")])
+
+    def test_a_test_that_timed_out_on_every_try_is_named(self):
+        self.assertEqual(triage.failing_tests(TIMED_OUT_LOG),
+                         [("intent-git", "local_changes::tests::unpushed_count_saturates_at_cap")])
+
+    def status_lines(self, *statuses):
+        return "\n".join(ci_line(colored(f"{status:>12}", "probe", "tests", "x")) for status in statuses)
+
+    def test_every_nextest_failure_word_names_the_test(self):
+        # nextest 0.9.151: status_str for a test's only try, short_status_str after "TRY n ".
+        # Seen in real runs: SIGABRT, SIGSEGV, TIMEOUT, ABORT SIG 10, and TRY 2 ABRT, SEGV, TMT, SIG 10.
+        only_try = ["FAIL", "FAIL + LEAK", "LEAK-FAIL", "XFAIL", "TIMEOUT", "ABORT", "ABORT SIG 10",
+                    "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGFPE", "SIGKILL",
+                    "SIGSEGV", "SIGPIPE", "SIGALRM", "SIGTERM"]
+        retried = ["FAIL", "FL+LK", "LKFAIL", "XFAIL", "TMT", "ABORT", "SIG 10",
+                   "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "FPE", "KILL", "SEGV", "PIPE", "ALRM", "TERM"]
+        for status in [*only_try, *(f"TRY 2 {word}" for word in retried)]:
+            with self.subTest(status=status):
+                self.assertEqual(triage.failing_tests(self.status_lines(status)), [("probe", "tests::x")])
+
+    def test_a_status_that_is_not_a_final_failure_names_nothing(self):
+        # Passes, progress lines, and a bare signal name: nextest prints that only after "TRY n ".
+        for status in ["PASS", "LEAK", "TIMEOUT-PASS", "TRY 2 PASS", "SLOW", "TERMINATING",
+                       "TRY 2 SLOW", "TRY 2 TRMNTG", "TRY 2 START", "KILL", "TERM"]:
+            with self.subTest(status=status):
+                self.assertEqual(triage.failing_tests(self.status_lines(status)), [])
+
+    def test_a_timeout_or_crash_that_passes_on_retry_is_not_named(self):
+        for word in ("TMT", "ABRT"):
+            with self.subTest(word=word):
+                self.assertEqual(triage.failing_tests(self.status_lines(f"TRY 1 {word}", "TRY 2 PASS")), [])
 
     def test_no_failure_lines(self):
         self.assertEqual(triage.failing_tests(ci_line("error: could not compile `intentd`")), [])

@@ -83,7 +83,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # nextest 0.9.143 final statuses: PASS, LEAK (passed but leaked handles),
 # TIMEOUT-PASS/TMPASS (slow-timeout configured to pass); everything else that
 # is not progress (SLOW, START, TERMINATING, ...) is a failure: FAIL, FAIL + LEAK,
-# LEAK-FAIL/LKFAIL, XFAIL (could not execute), TIMEOUT, ABORT, SIG*.
+# LEAK-FAIL/LKFAIL, XFAIL (could not execute), TIMEOUT, ABORT, SIG*, ABORT SIG <n>.
 PASS_STATUSES = {"PASS", "LEAK", "TIMEOUT-PASS", "TMPASS"}
 PROGRESS_PREFIXES = ("SLOW", "START", "TERMINATING", "DELAY", "RETRY", "TRY ", "SETUP", "CANCEL", "KILL")
 PANIC_RE = re.compile(r"panicked at (?P<file>[^\s:][^:]*):(?P<line>\d+)(?::\d+)?")
@@ -186,7 +186,7 @@ RETAINED_DIR_PREFIX = "failed-"
 
 def killed_status(status: str) -> bool:
     """Statuses whose test process was killed, so no in-process hook reported its folder."""
-    return status in ("TIMEOUT", "ABORT") or status.startswith("SIG")
+    return status in ("TIMEOUT", "ABORT") or status.startswith(("SIG", "ABORT SIG "))
 
 
 def read_tempdir_record(path: Path) -> dict[tuple[int, str, str], list[dict[str, object]]]:
