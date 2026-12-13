@@ -153,14 +153,27 @@ its own, so a large frame never blocks the main connection: `file.readChunk`,
 ([§5.60](./apps.md), whole file up to 16 MiB), and the attachment uploads (`file.placeAttachment`, `file.attachmentUpload.*`). A
 transfer connection carries requests only: no `client.hello` beyond what a
 scoped read needs, no subscriptions and no heartbeat. Over the local Unix socket
-the app keeps one connection: there is no uplink to saturate, and the same-host
-socket drains a 16 MiB chunk in milliseconds. The monorepo consumer check
-`check-transfer-methods` fails when a method intentd classifies as a bulk
-transfer (`BulkTransfer` in `PAYLOAD_CLASSES`) is called by the app but missing
-from the app's `TRANSFER_METHODS`, or when `TRANSFER_METHODS` lists a capped read.
-It enforces only once both pinned components carry this work (intentd classifies
-`git.showFileChunk` and the app routes it); until then it reports the same findings
-as warnings and passes, so these docs can land ahead of the pins.
+or named pipe, the app keeps one connection for most methods (there is no uplink
+to saturate, and local disk fast paths handle files and attachments), with the
+exception of `note.readAssetChunk` (`LOCAL_UDS_TRANSFER_METHODS`): because note
+assets always cross the daemon socket and can fire in parallel bursts (such as
+embedded note videos), desktop routes `note.readAssetChunk` over per-transfer
+connections on local UDS as well (capped at 4 concurrent connections with FIFO
+queueing, reusing one connection across multi-chunk asset reads). In browser
+mode (`BrowserWebSocketTransport`), methods in `BROWSER_TRANSFER_METHODS`
+(currently `note.readAssetChunk`) ride a pool of short-lived, request-only
+secondary WebSockets (`BrowserTransferPool`, capped at 4 concurrent connections
+with FIFO queueing, no `client.hello`, no subscriptions, no heartbeat, declining
+reverse RPCs with `-32601`) so large asset frames stay off the main
+control/event WebSocket. The monorepo consumer check `check-transfer-methods`
+fails when a method intentd classifies as a bulk transfer (`BulkTransfer` in
+`PAYLOAD_CLASSES`) is called by the app but missing from the app's
+`TRANSFER_METHODS`, or when `TRANSFER_METHODS` or `BROWSER_TRANSFER_METHODS`
+lists duplicates or a capped read. For `BROWSER_TRANSFER_METHODS`, unrouted
+bulk reads called from browser/renderer code warn until browser routing adopts
+`git.showFileChunk` and fail once adopted. Desktop enforcement likewise applies
+once both pinned components carry `git.showFileChunk`; until then findings are
+reported as warnings and pass, so these docs can land ahead of the pins.
 
 **Not bounded.** Agent tools (`ws.file.read`, `ws.note.readAsset`) call the
 services directly and are unchanged.

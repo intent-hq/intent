@@ -399,7 +399,7 @@ check-agent-feature-toggles: ensure-intentd-submodule ensure-fe-submodule ## Che
 check-keybindings-doc: ensure-fe-submodule ## Check docs/fe/KEYBINDINGS.md lists every cloudlands-fe SHORTCUT_DEFAULTS shortcut with its current chord
 	@node scripts/check-keybindings-doc.mjs --fe-dir "$(FE_DIR)"
 
-check-transfer-methods: ensure-intentd-submodule ensure-fe-submodule ## Check every intentd BulkTransfer method the app calls rides a cloudlands-fe transfer connection (TRANSFER_METHODS), and that TRANSFER_METHODS lists no capped read
+check-transfer-methods: ensure-intentd-submodule ensure-fe-submodule ## Check every intentd BulkTransfer method the app calls rides a cloudlands-fe transfer connection (TRANSFER_METHODS / BROWSER_TRANSFER_METHODS), and that neither lists a capped read
 	@node scripts/check-transfer-methods.mjs --intentd-dir "$(INTENTD_DIR)" --fe-dir "$(FE_DIR)"
 
 # The live main-branch rulesets of intent, intentd and cloudlands-fe (required
