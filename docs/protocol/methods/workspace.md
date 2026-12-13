@@ -26,7 +26,7 @@ unchanged. Host-administration virtual workspaces retain their existing boundary
 | workspace.list | includeArchived?: boolean (default false), includeRetired?: boolean (default false) — `includeArchived: true` alone never returns `status: "Retired"` rows; see [Retired workspaces](#retired-workspaces); limit?: integer, nextToken?: string *(see [Paged workspace lists](#paged-workspace-lists))* | { workspaces: Workspace[], nextToken } — triggers background backfill: existing workspaces with a repositoryPath but missing repositoryOwner/Name are enriched from the origin remote URL (same GitHub derivation as workspace.create, non-blocking spawn, deduped per workspace per daemon lifecycle, skips non-GitHub remotes, persists updates, emits workspace:updated with changed fields). **Membership-narrowed** for a non-administrator caller: only workspaces the bound principal is a member of are returned, and every `Workspace` row carries `myRole` (`"owner"` \| `"collaborator"` \| `"manager"` under `workspaceGuestRoles: 1`), `memberCount` and `openInviteCount` (§5.48) |
 | workspace.findByPullRequest *(`prWorkspaceLookup: 1`)* | url (req): string — a GitHub-form pull-request URL, `https://<host>/<owner>/<repo>/pull/<number>` (trailing path, query or fragment ignored). No `workspaceId`: daemon-global | { workspaces: PullRequestWorkspace[] } — every workspace the daemon has linked to that PR, most recently linked first; `[]` when none. Archived workspaces are included; deleted and remote workspaces never are, and retired workspaces only with the additive `includeRetired: true` param ([Retired workspaces](#retired-workspaces)). Membership-narrowed like `workspace.list`. `-32602 { code: "invalid-params" }` when `url` is missing or not a pull-request URL. See [PR workspace lookup](#pull-request-workspace-lookup) |
 | workspace.get | workspaceId (req) | { workspace: Workspace } — -32602 if not found, **or** if the caller is not a member of it (same `{ code: "not-found" }`, indistinguishable by design; §5.48) |
-| workspace.create | workspace fields (incl. repositoryPath?, baseRef?, branch?, remote?, skipIsolation? (canonical; deprecated alias skipWorktree?), skipBaseRefresh?, githubUrl?, repositoryCheckout? (GitLab selection; see [GitLab project checkout](#gitlab-project-checkout)), clonePath?, isNewRepo?, progressId? (string — arms the unified progress stream; see notes), contextLinks? (ContextLink[] — issue/PR context links persisted on the row; a pr-kind link additionally makes the create **PR-aware** — an omitted `branch`/`baseRef` defaults to the PR's head/base branch — see the `contextLinks` and PR-aware create notes below), origin? ({ kind: "proposal", agentId, proposalId } — see "Proposal origin" below)); optional initialAgent: { prompt? *(a blank/whitespace-only prompt reads as absent; the agent is still created — see "Initial-agent orchestration" in the notes)*, name?, model?, reasoningEffort? (string — creation-time effort; omitted inherits, blank clears; see notes), specialist?, provider?, behaviorPrompt?, agentType?, imageBlocks? *(within v7.4, monorepo#3338: entries may carry an attachment-registry `attachmentId` reference instead of inline `data`, under the same exactly-one-of validation + registry check and daemon-side prompt-assembly resolution as `agent.sendMessage` — §5.5; a bad reference rejects `-32602` pre-side-effect)*, fileBlocks? *(v6.12; attachment references only since v10.0 — same per-entry validation as `agent.sendMessage`: every entry must carry a non-empty `attachmentId`, an entry carrying inline `data` or missing `attachmentId` is `-32602` naming the block index — §5.5)*, metadata?, placement? *(remote; see notes)* } — no `agentId`: agent IDs are server-assigned, and a request carrying `initialAgent.agentId` is rejected with `-32602` (see notes). Every `-32602` rejection is validated before any side effect (see "Pre-side-effect validation" in the notes) | { workspace: Workspace, initialAgent?: AgentLite, proposalOrigin? } — details below. |
+| workspace.create | workspace fields (incl. repositoryPath?, baseRef?, branch?, remote?, skipIsolation? (canonical; deprecated alias skipWorktree?), skipBaseRefresh?, pullSourceBranch? *(`workspaceCreateAtomic: 1`)*, prNumber? *(`workspaceCreateAtomic: 1`)*, githubUrl?, repositoryCheckout? (GitLab selection; see [GitLab project checkout](#gitlab-project-checkout)), clonePath?, isNewRepo?, progressId?, contextLinks? (PR-aware when carrying a pr-kind link), origin? ({ kind: "proposal", agentId, proposalId })); optional initialAgent: { prompt?, name?, model?, reasoningEffort?, specialist?, provider?, behaviorPrompt?, agentType?, attachments? *(`workspaceCreateAtomic: 1`)*, imageBlocks?, fileBlocks?, metadata?, placement? } (no `agentId` — server-assigned, `-32602` if supplied); OR optional importSession *(`workspaceCreateAtomic: 1`; mutually exclusive with `initialAgent`)*: { provider, sessionId, name?, prompt?, contextReferences?, imageBlocks?, fileBlocks?, attachments? }. Every `-32602` rejection is validated pre-side-effect; see details below | { workspace: Workspace, initialAgent?: AgentLite, importedSession?: { sessionId, forked, messageCount }, proposalOrigin? } — details below. |
 | workspace.update | workspaceId (req) + fields to change — the skip toggle uses the same wire names as create: skipIsolation? (canonical; deprecated alias skipWorktree?, either set ⇒ same behavior); the `workspace:updated { changes }` delta serializes it under the canonical skipIsolation name; `statusImageAssetId?: string \| null` is clearable (missing = untouched, `null` = clear, string = set — see the `statusImageAssetId` notes below); `label?: string \| null` is clearable the same way ([notes](#workspace-labels)); `autoArchiveDisabled?: boolean` ([notes](#auto-archive-opt-out)); `workDone?`. A **collaborator** member may change only `title`, `tags`, `statusMessage`, `statusImageAssetId`, `workDone` — any other key is `-32003 { code: "forbidden", detail }` (§5.48). **Archive lifecycle delegation** ([intent-hq/intentd#2066](https://github.com/intent-hq/intentd/pull/2066)): the generic row write never touches `archived` / `archivedAt` and holds `status` while the row is archived — lifecycle state moves only through `workspace.archive` / `workspace.unarchive`. An update carrying `archived` and/or `status: "Archived"` / `"Active"` applies the other fields first, then delegates the flip to those paths: `archived: true` or `status: "Archived"` runs the full `workspace.archive` teardown (guests detached, open invites revoked, hooks / monitors / turns torn down); `archived: false`, or a non-archived `status` on an archived row, runs `workspace.unarchive`. The delegated path publishes the `{ archived, status, archivedAt }` delta itself (`archivedAt` is set by the archive/unarchive path, never by a generic update field), so the update's own `workspace:updated` delta has `archived` and `status` removed from it — both arrive only in the delegated lifecycle delta — and is skipped entirely when nothing else changed. A contradictory pair (e.g. `archived: true` + `status: "Active"`) is `-32602 { code: "invalid-params" }` and nothing is written | { workspace: Workspace } |
 | workspace.delete | workspaceId (req), undoDelayMs? *(v6.7)* | { success: true } — details below the table. |
 | workspace.cancelDelete *(v6.7)* | workspaceId (req) | { cancelled: boolean } — cancels a pending (grace-window) deletion scheduled by `workspace.delete` with `undoDelayMs`. `true` clears the pending deletion, emits `workspace:delete-cancelled { workspaceId }` (§6.5), and drops `pendingDeleteAt` from the row; `false` is the race-safe non-error when no deletion is pending (never scheduled, already cancelled, or already committed) |
@@ -972,6 +972,51 @@ the created session's raw metadata JSON, and the strict `AgentLite.metadata` pro
 surfaces `isInitialAgent?: true` (presence-detected, `true`-only — §5.5) on the
 `initialAgent` result and every later `agent.list`/`agent.get` read of that agent;
 agents created any other way omit the key.
+
+**Single-RPC creation attachments, session import, PR number, and source pull
+(`workspaceCreateAtomic: 1`).** To avoid follow-up RPCs that depend on the
+created workspace across local, remote-runner, and orchestrator deployments:
+
+- **`initialAgent.attachments` / `importSession.attachments`**: each entry
+  carries `kind?: "file" | "image"` (default `"file"`), `fileName` (non-empty,
+  sanitized), optional `mimeType`, and **exactly one** of `data` (base64
+  bytes), `sourcePath` (absolute host path — requires host execution and is
+  refused on an orchestrator), or `uploadId` (a completed
+  `file.attachmentUpload.begin { purpose: "workspace-create" }` session owned
+  by the calling principal, for remote payloads that exceed the single-frame
+  cap). Every entry is validated pre-side-effect (including the 30 MiB image
+  cap and remote-prompt link fit for placed/orchestrator initial agents). After
+  the workspace row is inserted, the daemon places each attachment into the new
+  workspace's attachment registry (`.intent/attachments/` + `attachments` row),
+  converts `"file"` entries into canonical `fileBlocks` (`{ type: "file",
+  attachmentId, fileName, mimeType?, size }`) and `"image"` entries into
+  canonical `imageBlocks` (`{ type: "image", attachmentId, mimeType }`),
+  persists them on the agent before `agent:created`, and delivers them on the
+  initial turn. In orchestrator mode (machine homes and starting cloud homes),
+  attachments are stored on the orchestrator without blocking on cloud sandbox
+  boot; `file.attachmentData` and `resolve_image_block_refs` read them directly
+  and `file.getAttachmentInfo` / `.intent/attachments/*` reads fall back to the
+  orchestrator copy when the home does not hold them or is still starting.
+- **`importSession`**: `{ provider, sessionId, name?, prompt?,
+  contextReferences?, imageBlocks?, fileBlocks?, attachments? }`. Mutually
+  exclusive with `initialAgent` (`-32602`), refused in orchestrator mode, and
+  administrator-only (matching `agent.importSession`). The provider adapter
+  import runs against the provisioned checkout before the workspace row is
+  inserted so a missing/failed session leaves no orphan workspace row; on
+  success the daemon inserts the workspace, places any `attachments`, persists
+  the imported agent and transcript, delivers any initial content, and returns
+  `initialAgent` alongside `importedSession: { sessionId, forked, messageCount }`.
+- **`prNumber`**: optional positive integer persisted on `Workspace.prNumber`
+  when no PR-kind `contextLinks` entry already supplies it; `0` or pairing with
+  `plainFolder: true` rejects `-32602` pre-side-effect.
+- **`pullSourceBranch`**: optional boolean; when `true` on a local
+  `skipIsolation: true` create (`!plainFolder`, `!isNewRepo`), pulls the source
+  repository's branch before insert. A pull failure aborts pre-insert with
+  `-32603` and `error.data = { code: "pull-failed", detail }`.
+- **`launch-failed` payload**: when a placed initial agent fails to start after
+  the workspace commits, `error.data` additively includes `workspace` (the full
+  `Workspace` projection with membership attached) and `initialAgent?` so
+  callers open the kept workspace without a follow-up `workspace.get`.
 
 **Archive active-work teardown (`workspace.archive` / `workspace.unarchive`)**
 *([intent-hq/intentd#896](https://github.com/intent-hq/intentd/pull/896); behavior only,
