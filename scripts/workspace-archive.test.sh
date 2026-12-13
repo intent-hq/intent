@@ -156,21 +156,40 @@ run_archive || fail "a failing cargo made the script exit non-zero"
 [[ ! -e "$fixture/target" ]] || fail "target was not removed when cargo failed"
 [[ ! -e "$shared_cache/v-nocargo/.worktree-wrappers/$wt_key" ]] || fail "shared wrapper was not removed when cargo failed"
 
-# Symlinked wrapper entries are not followed or deleted, and HOME/.cache fallback works when XDG_CACHE_HOME is unset.
+# Symlinked wrapper entries AND symlinked ancestor containers (base, v-*, parallel-t*,
+# .worktree-wrappers) must never be traversed or deleted, and HOME/.cache fallback works
+# when XDG_CACHE_HOME is unset.
 wrapper_symlink_target="$work/do-not-delete-wrapper-target"
-mkdir -p "$wrapper_symlink_target"
+mkdir -p "$wrapper_symlink_target/.worktree-wrappers/$wt_key/bin"
 echo keep >"$wrapper_symlink_target/file"
+echo keep >"$wrapper_symlink_target/.worktree-wrappers/$wt_key/bin/cargo"
+# 1. Symlinked leaf <wt_key>
 ln -s "$wrapper_symlink_target" "$shared_cache/.worktree-wrappers/$wt_key"
+# 2. Symlinked v-* variant dir
+ln -s "$wrapper_symlink_target" "$shared_cache/v-symlinkedvariant"
+# 3. Symlinked parallel-t* dir
+ln -s "$wrapper_symlink_target" "$shared_cache/parallel-t99"
+# 4. Symlinked .worktree-wrappers container
+mkdir -p "$shared_cache/v-linkcontainer"
+ln -s "$wrapper_symlink_target/.worktree-wrappers" "$shared_cache/v-linkcontainer/.worktree-wrappers"
+# 5. Symlinked cache root base via INTENT_SHARED_BUILD_BASE
+symlink_base="$work/symlinked-cache-base"
+ln -s "$wrapper_symlink_target" "$symlink_base"
+
 alt_home="$work/alt home"
 mkdir -p "$alt_home/.cache/intent/cargo-build-dir/v-home/.worktree-wrappers/$wt_key/bin"
 (cd "$fixture" && env -u XDG_CACHE_HOME HOME="$alt_home" PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1 \
   || fail "HOME fallback run exited non-zero"
 [[ ! -e "$alt_home/.cache/intent/cargo-build-dir/v-home/.worktree-wrappers/$wt_key" ]] \
   || fail "HOME/.cache shared wrapper was not removed"
-run_archive || fail "symlinked wrapper run exited non-zero"
+(cd "$fixture" && XDG_CACHE_HOME="$xdg_cache" INTENT_SHARED_BUILD_BASE="$symlink_base" PATH="$stub_bin:$PATH" "$archive_bash" scripts/workspace-archive.sh) >"$output" 2>&1 \
+  || fail "symlinked wrapper/ancestor run exited non-zero"
 [[ -L "$shared_cache/.worktree-wrappers/$wt_key" && -f "$wrapper_symlink_target/file" ]] \
   || fail "symlinked wrapper or its target was removed"
-rm "$shared_cache/.worktree-wrappers/$wt_key"
+[[ -f "$wrapper_symlink_target/.worktree-wrappers/$wt_key/bin/cargo" ]] \
+  || fail "symlinked ancestor container was traversed and its target child was removed"
+rm "$shared_cache/.worktree-wrappers/$wt_key" "$shared_cache/v-symlinkedvariant" "$shared_cache/parallel-t99" "$shared_cache/v-linkcontainer/.worktree-wrappers" "$symlink_base"
+rmdir "$shared_cache/v-linkcontainer"
 
 # A symlinked target is a file to git: neither the link nor its target goes.
 ln -s "$shared_target" "$fixture/target"

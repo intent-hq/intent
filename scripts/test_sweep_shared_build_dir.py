@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -150,6 +151,23 @@ class SweepSharedBuildDirTests(unittest.TestCase):
         (user_dir / "notes.txt").write_text("precious")
         self.assertEqual(sweeper.main(["--build-dir", str(user_dir)]), 2)
         self.assertTrue((user_dir / "notes.txt").is_file())
+
+        # Unrelated directory containing generic "tmp/", "*/build/", or non-hash "v-notes/" must be refused.
+        generic_dir = self.root / "projects"
+        (generic_dir / "tmp").mkdir(parents=True)
+        (generic_dir / "app" / "build").mkdir(parents=True)
+        (generic_dir / "v-notes").mkdir(parents=True)
+        (generic_dir / "v-notes" / "draft.md").write_text("keep me")
+        _set_tree_times(generic_dir, OLD)
+        self.assertEqual(sweeper.main(["--build-dir", str(generic_dir)]), 2)
+        self.assertTrue((generic_dir / "v-notes" / "draft.md").is_file())
+
+        # A valid-looking hash name without Cargo cache markers must also be refused.
+        fake_v = self.root / "fake-v-parent"
+        (fake_v / "v-0123456789abcdef").mkdir(parents=True)
+        (fake_v / "v-0123456789abcdef" / "user.txt").write_text("keep me")
+        self.assertEqual(sweeper.main(["--build-dir", str(fake_v)]), 2)
+        self.assertTrue((fake_v / "v-0123456789abcdef" / "user.txt").is_file())
 
         # Directory inside a git checkout.
         repo = self.root / "repo"
@@ -382,6 +400,105 @@ class SweepSharedBuildDirTests(unittest.TestCase):
         self.assertEqual(res.failures, 0)
         self.assertFalse(stale_vendor.exists(), "empty stale v-* subdir should be removed")
         self.assertTrue(self.cache.is_dir(), "cache root itself must remain")
+
+    def test_pass3_retains_root_with_unclassified_files_or_nested_subtrees(self) -> None:
+        # Unclassified user file inside an otherwise-empty stale v-* root must NOT be deleted.
+        v_with_extra = self.cache / "v-aaaaaaaaaaaaaaaa"
+        v_profile = v_with_extra / "debug"
+        v_profile.mkdir(parents=True)
+        (v_profile / ".cargo-build-lock").touch()
+        _make_unit(v_profile, "old-vend", "1234567890abcdef", ts=OLD)
+        (v_profile / "deps" / "unhashed_custom_file.txt").write_text("keep")
+        _set_tree_times(v_with_extra, OLD)
+
+        # Nested parallel-t8/intent-gates/<owner> subtree must NOT be deleted by Pass 3.
+        p_with_gates = self.cache / "parallel-t8"
+        gate_file = p_with_gates / "intent-gates" / ("a" * 64) / "debug" / "keep.bin"
+        gate_file.parent.mkdir(parents=True)
+        gate_file.write_bytes(b"gate")
+        p_profile = p_with_gates / "debug"
+        p_profile.mkdir(parents=True)
+        (p_profile / ".cargo-build-lock").touch()
+        _make_unit(p_profile, "old-par", "fedcba0987654321", ts=OLD)
+        _set_tree_times(p_with_gates, OLD)
+
+        # Non-canonical v-notes inside cache root is ignored completely.
+        non_canonical = self.cache / "v-notes"
+        non_canonical.mkdir()
+        (non_canonical / "memo.txt").write_text("keep")
+        _set_tree_times(non_canonical, OLD)
+
+        res = sweeper.sweep_shared_cache(
+            self.cache, max_age_seconds=3 * 24 * 3600, min_idle_seconds=60, dry_run=False, log=self.log
+        )
+        self.assertEqual(res.failures, 0)
+        self.assertEqual(res.units_removed, 2)
+        self.assertTrue((v_profile / "deps" / "unhashed_custom_file.txt").is_file())
+        self.assertTrue(gate_file.is_file(), "parallel-t*/intent-gates subtree was deleted")
+        self.assertTrue((non_canonical / "memo.txt").is_file(), "non-canonical v-* dir was deleted")
+
+    def test_dry_run_without_noatime_does_not_self_poison_subsequent_sweep(self) -> None:
+        # Simulate macOS / O_NOATIME fallback where reading metadata files bumps their atime to now.
+        vroot = self.cache / "v-bbbbbbbbbbbbbbbb"
+        profile = vroot / "debug"
+        profile.mkdir(parents=True)
+        (profile / ".cargo-build-lock").touch()
+        stale_paths = _make_unit(profile, "stale-crate", "abababababababab", ts=OLD, size=8192)
+        orphan_wrapper = _make_wrapper(
+            vroot, "abababababababababababab", ts=OLD, worktree_path=self.root / "deleted-macos"
+        )
+        _set_tree_times(vroot, OLD)
+
+        def read_bumping_atime(path: Path, *, max_bytes: int) -> str | None:
+            text = path.read_text(encoding="utf-8")
+            st = os.lstat(path)
+            os.utime(path, (time.time(), st.st_mtime))
+            return text[:max_bytes]
+
+        with mock.patch.object(sweeper, "_read_text_noatime", side_effect=read_bumping_atime):
+            dry = sweeper.sweep_shared_cache(
+                self.cache, max_age_seconds=3 * 24 * 3600, min_idle_seconds=60, dry_run=True, log=self.log
+            )
+            self.assertEqual(dry.units_removed, 1)
+            self.assertEqual(dry.wrappers_removed, 1)
+
+            real = sweeper.sweep_shared_cache(
+                self.cache, max_age_seconds=3 * 24 * 3600, min_idle_seconds=60, dry_run=False, log=self.log
+            )
+            self.assertEqual(real.units_removed, 1, "dry-run poisoned unit atime")
+            self.assertEqual(real.wrappers_removed, 1, "dry-run poisoned wrapper atime")
+            for p in stale_paths:
+                self.assertFalse(p.exists())
+            self.assertFalse(orphan_wrapper.exists())
+
+    def test_lock_profile_locks_cargo_build_lock_alongside_cargo_lock_and_rejects_symlink(self) -> None:
+        profile = self.cache / "debug"
+        profile.mkdir(parents=True)
+        (profile / ".cargo-lock").touch()
+        stale = _make_unit(profile, "old-crate", "cdcdcdcdcdcdcdcd", ts=OLD)
+
+        # Even when .cargo-lock already exists, non-dry _lock_profile must also lock .cargo-build-lock.
+        lock_stack = sweeper._lock_profile(profile, dry_run=False)
+        self.assertIsNotNone(lock_stack)
+        try:
+            build_lock = profile / ".cargo-build-lock"
+            self.assertTrue(build_lock.is_file())
+            with build_lock.open("rb") as probe:
+                with self.assertRaises(BlockingIOError):
+                    sweeper.fcntl.flock(probe, sweeper.fcntl.LOCK_EX | sweeper.fcntl.LOCK_NB)
+        finally:
+            lock_stack.close()
+
+        # A symlinked .cargo-build-lock must fail closed (skip profile).
+        ext_file = self.root / "outside-lock"
+        ext_file.write_text("x")
+        (profile / ".cargo-build-lock").unlink()
+        (profile / ".cargo-build-lock").symlink_to(ext_file)
+        res = sweeper.sweep_shared_cache(
+            self.cache, max_age_seconds=3 * 24 * 3600, dry_run=False, log=self.log
+        )
+        self.assertEqual(res.profiles_skipped_locked, 1)
+        self.assertTrue(stale[0].exists(), "profile with symlinked .cargo-build-lock must be skipped")
 
     def test_makefile_target_dry_run_works(self) -> None:
         env = fixture_env(XDG_CACHE_HOME=str(self.root / "cache"))

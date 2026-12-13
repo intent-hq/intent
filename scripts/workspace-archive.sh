@@ -144,18 +144,39 @@ clean_mirrored() {
   done
 }
 
+# Remove this checkout's per-worktree Cargo wrapper folder inside one cache
+# root, verifying every traversed component is a real directory (not a symlink).
+remove_wrapper_under() {
+  local dir=$1 wt_key=$2 wrappers wrapper
+  if [ ! -d "$dir" ] || [ -L "$dir" ]; then return 0; fi
+  wrappers="$dir/.worktree-wrappers"
+  if [ ! -d "$wrappers" ] || [ -L "$wrappers" ]; then return 0; fi
+  wrapper="$wrappers/$wt_key"
+  if [ -d "$wrapper" ] && [ ! -L "$wrapper" ]; then
+    remove "$wrapper"
+  fi
+  return 0
+}
+
 # Remove this checkout's per-worktree Cargo wrapper folder(s) inside a shared
-# Cargo build cache root (scripts/shared_build_dir.py), never following symlinks
-# and never touching shared artifacts or other checkouts' wrappers.
+# Cargo build cache root (scripts/shared_build_dir.py), never traversing any
+# symlinked base, variant, parallel, or .worktree-wrappers container and never
+# touching shared artifacts or other checkouts' wrappers.
 remove_shared_wrappers_in() {
-  local base=$1 wt_key=$2 wrapper
-  [ -d "$base" ] || return 0
-  for wrapper in \
-    "$base/.worktree-wrappers/$wt_key" \
-    "$base"/v-*/.worktree-wrappers/"$wt_key" \
-    "$base"/parallel-t*/.worktree-wrappers/"$wt_key" \
-    "$base"/parallel-t*/v-*/.worktree-wrappers/"$wt_key"; do
-    [ -d "$wrapper" ] && [ ! -L "$wrapper" ] && remove "$wrapper"
+  local base=$1 wt_key=$2 vdir pdir
+  if [ ! -d "$base" ] || [ -L "$base" ]; then return 0; fi
+  remove_wrapper_under "$base" "$wt_key"
+  for vdir in "$base"/v-*; do
+    if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then continue; fi
+    remove_wrapper_under "$vdir" "$wt_key"
+  done
+  for pdir in "$base"/parallel-t*; do
+    if [ ! -d "$pdir" ] || [ -L "$pdir" ]; then continue; fi
+    remove_wrapper_under "$pdir" "$wt_key"
+    for vdir in "$pdir"/v-*; do
+      if [ ! -d "$vdir" ] || [ -L "$vdir" ]; then continue; fi
+      remove_wrapper_under "$vdir" "$wt_key"
+    done
   done
   return 0
 }

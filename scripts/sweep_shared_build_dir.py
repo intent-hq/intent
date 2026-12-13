@@ -59,23 +59,24 @@ DEFAULT_MIN_IDLE_MINUTES = 60.0
 UNIT_HASH_RE = re.compile(r"-([0-9a-f]{16})(?:$|\.)")
 HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 WRAPPER_KEY_RE = re.compile(r"^[0-9a-f]{24}$")
+VENDOR_ROOT_RE = re.compile(r"^v-(?:dirty-)?[0-9a-f]{16}$")
+PARALLEL_ROOT_RE = re.compile(r"^parallel-t[1-9][0-9]*$")
 TRASH_RE = re.compile(r"^\.trash-(?P<pid>[0-9]+)-[0-9a-f]{8}$")
 
 PROFILE_MARKERS = frozenset({
     ".cargo-build-lock",
     ".cargo-lock",
     ".fingerprint",
-    "deps",
-    "build",
-    "examples",
-    "incremental",
 })
 CACHE_ROOT_MARKERS = frozenset({
     "CACHEDIR.TAG",
     ".rustc_info.json",
     shared_build_dir.WORKTREE_WRAPPERS_DIR,
-    "tmp",
 })
+ROOT_SKELETON_FILES = frozenset({"CACHEDIR.TAG", ".rustc_info.json"})
+ROOT_SKELETON_DIRS = frozenset({shared_build_dir.WORKTREE_WRAPPERS_DIR, "tmp"})
+PROFILE_SKELETON_FILES = frozenset({".cargo-build-lock", ".cargo-lock"})
+PROFILE_SKELETON_DIRS = frozenset({".fingerprint", "deps", "build", "examples", "incremental"})
 UNIT_SUBDIRS = (".fingerprint", "deps", "build", "examples")
 MAX_FINGERPRINT_JSON_BYTES = 2 * MIB
 
@@ -128,6 +129,36 @@ def _is_profile_dir(path: Path) -> bool:
     return False
 
 
+def _has_cargo_cache_markers(root: Path, *, allow_nested_vendor: bool = False) -> bool:
+    try:
+        with os.scandir(root) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    for entry in entries:
+        name = entry.name
+        if name in CACHE_ROOT_MARKERS:
+            return True
+        p = Path(entry.path)
+        if not _is_real_dir(p):
+            continue
+        if _is_profile_dir(p):
+            return True
+        if allow_nested_vendor and VENDOR_ROOT_RE.fullmatch(name):
+            if _has_cargo_cache_markers(p):
+                return True
+            continue
+        # Target-triple subdir containing a profile dir (e.g. x86_64-unknown-linux-gnu/debug).
+        try:
+            with os.scandir(p) as sub_it:
+                for sub in sub_it:
+                    if _is_profile_dir(Path(sub.path)):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def _looks_like_cache_root(root: Path) -> bool:
     try:
         with os.scandir(root) as it:
@@ -143,11 +174,16 @@ def _looks_like_cache_root(root: Path) -> bool:
         p = Path(entry.path)
         if not _is_real_dir(p):
             continue
-        if name.startswith("v-") or name.startswith("parallel-t") or TRASH_RE.fullmatch(name):
-            return True
+        if VENDOR_ROOT_RE.fullmatch(name):
+            if _has_cargo_cache_markers(p):
+                return True
+            continue
+        if PARALLEL_ROOT_RE.fullmatch(name):
+            if _has_cargo_cache_markers(p, allow_nested_vendor=True):
+                return True
+            continue
         if _is_profile_dir(p):
             return True
-        # Target-triple subdir containing a profile dir (e.g. x86_64-unknown-linux-gnu/debug).
         try:
             with os.scandir(p) as sub_it:
                 for sub in sub_it:
@@ -213,11 +249,25 @@ def _read_text_noatime(path: Path, *, max_bytes: int) -> str | None:
         return None
 
 
+def _is_sweeper_read_metadata(path: Path) -> bool:
+    """Files this sweeper itself opens to read metadata.
+
+    Using mtime only on these files prevents --dry-run and repeated sweeps from
+    self-poisoning atime on macOS (no O_NOATIME) or on EPERM fallback.
+    """
+    name = path.name
+    if name == shared_build_dir.WORKTREE_PATH_FILE:
+        return True
+    if path.parent.parent.name == ".fingerprint":
+        return name.endswith(".json") or (not name.startswith("dep-") and name != "invoked.timestamp")
+    return False
+
+
 def _entry_stats(path: Path) -> tuple[float, int]:
     """Return (last_used, allocated_bytes) for a file or directory without following symlinks.
 
-    Uses max(mtime, atime) for regular files and mtime only for directories
-    and symlinks (scanning a directory updates its atime on relatime mounts).
+    Uses max(mtime, atime) for Cargo artifact files and mtime only for
+    directories, symlinks, and metadata files opened by this sweeper.
     Returns (inf, 0) if anything could not be stat'd so callers fail safe.
     """
     seen: set[tuple[int, int]] = set()
@@ -232,7 +282,7 @@ def _entry_stats(path: Path) -> tuple[float, int]:
             return float("inf"), 0
         is_link = os.path.islink(current)
         is_dir = not is_link and os.path.isdir(current)
-        if is_dir or is_link:
+        if is_dir or is_link or _is_sweeper_read_metadata(current):
             latest = max(latest, st.st_mtime)
         else:
             latest = max(latest, st.st_mtime, st.st_atime)
@@ -303,15 +353,15 @@ def _discover_build_roots(base_dir: Path) -> list[tuple[Path, bool]]:
     for entry in entries:
         if not _is_real_dir(entry):
             continue
-        if entry.name.startswith("v-"):
+        if VENDOR_ROOT_RE.fullmatch(entry.name):
             roots.append((entry, True))
-        elif entry.name.startswith("parallel-t"):
+        elif PARALLEL_ROOT_RE.fullmatch(entry.name):
             try:
                 sub_entries = sorted(entry.iterdir())
             except OSError:
                 sub_entries = []
             for sub in sub_entries:
-                if _is_real_dir(sub) and sub.name.startswith("v-"):
+                if _is_real_dir(sub) and VENDOR_ROOT_RE.fullmatch(sub.name):
                     roots.append((sub, True))
             roots.append((entry, True))
     return roots
@@ -329,8 +379,8 @@ def _discover_profile_dirs(build_root: Path) -> list[Path]:
         name = entry.name
         if (
             name in {shared_build_dir.WORKTREE_WRAPPERS_DIR, "tmp"}
-            or name.startswith("v-")
-            or name.startswith("parallel-t")
+            or VENDOR_ROOT_RE.fullmatch(name)
+            or PARALLEL_ROOT_RE.fullmatch(name)
             or TRASH_RE.fullmatch(name)
         ):
             continue
@@ -347,32 +397,49 @@ def _discover_profile_dirs(build_root: Path) -> list[Path]:
     return found
 
 
-def _lock_profile(pdir: Path, *, dry_run: bool) -> contextlib.ExitStack | None:
-    """Acquire non-blocking exclusive flock on Cargo lock file(s) in pdir."""
+def _lock_profile(
+    pdir: Path,
+    *,
+    dry_run: bool,
+    created_locks: set[Path] | None = None,
+) -> contextlib.ExitStack | None:
+    """Acquire non-blocking exclusive flock on Cargo lock file(s) in pdir.
+
+    Always locks .cargo-build-lock on non-dry runs (even if .cargo-lock already
+    exists), and fails closed if any .cargo*lock entry is a symlink.
+    """
     if fcntl is None:
         return None
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
     stack = contextlib.ExitStack()
     try:
         locks: list[Path] = []
         with os.scandir(pdir) as it:
             for entry in it:
-                if (
-                    entry.name.startswith(".cargo")
-                    and entry.name.endswith("lock")
-                    and not entry.is_symlink()
-                    and entry.is_file()
-                ):
+                if entry.name.startswith(".cargo") and entry.name.endswith("lock"):
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        stack.close()
+                        return None
                     locks.append(Path(entry.path))
         locks.sort()
-        if locks:
-            for lock in locks:
-                handle = stack.enter_context(lock.open("rb"))
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif not dry_run:
+        seen_names: set[str] = set()
+        for lock in locks:
+            fd = os.open(lock, os.O_RDONLY | nofollow)
+            handle = stack.enter_context(os.fdopen(fd, "rb"))
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen_names.add(lock.name)
+        if not dry_run and ".cargo-build-lock" not in seen_names:
             lock_path = pdir / ".cargo-build-lock"
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+            created = False
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR | nofollow, 0o644)
+                created = True
+            except FileExistsError:
+                fd = os.open(lock_path, os.O_RDWR | nofollow)
             handle = stack.enter_context(os.fdopen(fd, "rb+"))
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if created and created_locks is not None:
+                created_locks.add(lock_path)
         return stack
     except (BlockingIOError, OSError):
         stack.close()
@@ -662,6 +729,161 @@ def _sweep_wrappers_in(
     return remaining
 
 
+def _dir_is_empty(path: Path) -> bool:
+    try:
+        with os.scandir(path) as it:
+            return next(it, None) is None
+    except OSError:
+        return False
+
+
+def _verify_empty_profile(
+    pdir: Path,
+    *,
+    locked_profiles: set[Path],
+    created_locks: set[Path],
+    cutoff: float,
+    files: list[Path],
+    dirs: list[Path],
+) -> bool:
+    if pdir not in locked_profiles or not _is_real_dir(pdir):
+        return False
+    try:
+        with os.scandir(pdir) as it:
+            entries = sorted((Path(e.path) for e in it), key=lambda p: p.name)
+    except OSError:
+        return False
+    for child in entries:
+        if child.is_symlink():
+            return False
+        if child.is_file():
+            if child.name not in PROFILE_SKELETON_FILES:
+                return False
+            if child not in created_locks:
+                try:
+                    if os.lstat(child).st_mtime >= cutoff:
+                        return False
+                except OSError:
+                    return False
+            files.append(child)
+        elif child.is_dir():
+            if child.name not in PROFILE_SKELETON_DIRS or not _dir_is_empty(child):
+                return False
+            dirs.append(child)
+        else:
+            return False
+    dirs.append(pdir)
+    return True
+
+
+def _verify_empty_cache_root(
+    broot: Path,
+    *,
+    locked_profiles: set[Path],
+    created_locks: set[Path],
+    cutoff: float,
+) -> tuple[list[Path], list[Path]] | None:
+    """Verify broot holds ONLY recognized empty cache skeleton files/dirs on disk.
+
+    Returns (files_to_unlink, dirs_to_rmdir_bottom_up) relative to broot, or
+    None if any unclassified file, symlink, non-empty subdir, newly created
+    profile, or fresh metadata file is present.
+    """
+    if not _is_real_dir(broot):
+        return None
+    files: list[Path] = []
+    dirs: list[Path] = []
+    try:
+        with os.scandir(broot) as it:
+            entries = sorted((Path(e.path) for e in it), key=lambda p: p.name)
+    except OSError:
+        return None
+
+    for child in entries:
+        if child.is_symlink():
+            return None
+        if child.is_file():
+            if child.name not in ROOT_SKELETON_FILES:
+                return None
+            try:
+                if os.lstat(child).st_mtime >= cutoff:
+                    return None
+            except OSError:
+                return None
+            files.append(child)
+        elif child.is_dir():
+            if child.name in ROOT_SKELETON_DIRS:
+                if not _dir_is_empty(child):
+                    return None
+                dirs.append(child)
+            elif child in locked_profiles:
+                if not _verify_empty_profile(
+                    child,
+                    locked_profiles=locked_profiles,
+                    created_locks=created_locks,
+                    cutoff=cutoff,
+                    files=files,
+                    dirs=dirs,
+                ):
+                    return None
+            else:
+                # Could be a target-triple dir containing only locked empty profile dirs.
+                try:
+                    with os.scandir(child) as sub_it:
+                        subs = sorted((Path(e.path) for e in sub_it), key=lambda p: p.name)
+                except OSError:
+                    return None
+                if not subs:
+                    return None
+                for sub in subs:
+                    if not _verify_empty_profile(
+                        sub,
+                        locked_profiles=locked_profiles,
+                        created_locks=created_locks,
+                        cutoff=cutoff,
+                        files=files,
+                        dirs=dirs,
+                    ):
+                        return None
+                dirs.append(child)
+        else:
+            return None
+
+    rel_files = [p.relative_to(broot) for p in files]
+    rel_dirs = [p.relative_to(broot) for p in dirs]
+    return rel_files, rel_dirs
+
+
+def _unlink_skeleton_in_trash(trash: Path, rel_files: list[Path], rel_dirs: list[Path]) -> bool:
+    """Remove only verified skeleton files and empty directories via unlink + rmdir."""
+    ok = True
+    for rel in rel_files:
+        p = trash / rel
+        try:
+            if not p.is_symlink():
+                p.unlink()
+            else:
+                ok = False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            ok = False
+    for rel in rel_dirs:
+        try:
+            (trash / rel).rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            ok = False
+    try:
+        trash.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        ok = False
+    return ok
+
+
 def sweep_shared_cache(
     base_dir: Path,
     *,
@@ -686,17 +908,20 @@ def sweep_shared_cache(
     current_time = time.time() if now is None else now
     cutoff = current_time - max_age_seconds
     orphan_cutoff = current_time - min_idle_seconds
+    has_proc = Path("/proc/self/fd").is_dir()
 
     if not dry_run:
         result.bytes_freed += _purge_trash(root)
 
-    busy_paths = _scan_busy_paths(root)
     build_roots = _discover_build_roots(root)
 
-    # Acquire locks per profile dir; skip any profile with an active Cargo lock.
+    # Acquire locks per profile dir FIRST, then inspect /proc so no process can
+    # open artifacts between the /proc scan and lock acquisition.
     profile_locks: dict[Path, contextlib.ExitStack] = {}
+    created_locks: set[Path] = set()
     locked_roots: set[Path] = set()
     initial_root_ts: dict[Path, float] = {}
+    profiles_by_root: dict[Path, list[Path]] = {}
     all_units: list[UnitInfo] = []
     units_by_root: dict[Path, list[UnitInfo]] = {}
     remaining_wrappers_by_root: dict[Path, int] = {}
@@ -708,12 +933,12 @@ def sweep_shared_cache(
                     initial_root_ts[broot] = os.lstat(broot).st_mtime
                 except OSError:
                     initial_root_ts[broot] = float("inf")
-            if not dry_run and broot != root and broot.name.startswith("parallel-t"):
+            if not dry_run and broot != root and PARALLEL_ROOT_RE.fullmatch(broot.name):
                 result.bytes_freed += _purge_trash(broot)
-            root_units: list[UnitInfo] = []
-            units_by_root[broot] = root_units
+            locked_here: list[Path] = []
+            profiles_by_root[broot] = locked_here
             for pdir in _discover_profile_dirs(broot):
-                lock_stack = _lock_profile(pdir, dry_run=dry_run)
+                lock_stack = _lock_profile(pdir, dry_run=dry_run, created_locks=created_locks)
                 if lock_stack is None:
                     result.profiles_skipped_locked += 1
                     locked_roots.add(broot)
@@ -721,6 +946,14 @@ def sweep_shared_cache(
                         log(f"kept {pdir}: Cargo is building in it")
                     continue
                 profile_locks[pdir] = lock_stack
+                locked_here.append(pdir)
+
+        busy_paths = _scan_busy_paths(root)
+
+        for broot, _ in build_roots:
+            root_units: list[UnitInfo] = []
+            units_by_root[broot] = root_units
+            for pdir in profiles_by_root.get(broot, ()):
                 p_units = _collect_profile_units(pdir, busy_paths)
                 root_units.extend(p_units)
                 all_units.extend(p_units)
@@ -765,13 +998,12 @@ def sweep_shared_cache(
                     _remove_unit(unit, dry_run=dry_run, verbose=verbose, log=log, result=result)
                     current_bytes = max(0, current_bytes - (result.bytes_freed - before_freed))
 
-        # Pass 3: remove completely empty, stale v-* / parallel-t* build roots.
+        # Pass 3: remove verified empty, stale v-* / parallel-t* build roots using
+        # explicit skeleton unlink + bottom-up rmdir (never blind rmtree).
         removed_roots: set[Path] = set()
-        removable = [
-            broot for broot, can_remove in build_roots if can_remove
-        ]
-        # Deepest first so parallel-t*/v-* goes before parallel-t*.
+        removable = [broot for broot, can_remove in build_roots if can_remove]
         removable.sort(key=lambda p: len(p.parts), reverse=True)
+        locked_profile_set = set(profile_locks.keys())
         for broot in removable:
             if broot in locked_roots or any(
                 lr != broot and broot in lr.parents for lr in locked_roots
@@ -781,16 +1013,28 @@ def sweep_shared_cache(
                 continue
             if remaining_wrappers_by_root.get(broot, 0) > 0:
                 continue
-            # Ensure no non-removed child v-* build roots remain inside parallel-t*.
             if any(
                 other != broot and other.parent == broot and other not in removed_roots
                 for other, _ in build_roots
             ):
                 continue
-            if _path_is_busy(broot, busy_paths):
-                continue
             if initial_root_ts.get(broot, float("inf")) >= cutoff:
                 continue
+            held_here = [p for p in profile_locks if p == broot or broot in p.parents]
+            if held_here and not has_proc:
+                # Without /proc we cannot detect a Cargo build blocked on our flock.
+                continue
+            if _scan_busy_paths(broot):
+                continue
+            skeleton = _verify_empty_cache_root(
+                broot,
+                locked_profiles=locked_profile_set,
+                created_locks=created_locks,
+                cutoff=cutoff,
+            )
+            if skeleton is None:
+                continue
+            rel_files, rel_dirs = skeleton
             root_size = _tree_disk_usage(broot)
             if dry_run:
                 removed_roots.add(broot)
@@ -805,16 +1049,18 @@ def sweep_shared_cache(
                     result.failures += 1
                     log(f"WARNING: could not remove stale build root {broot}")
                     continue
-                # Release any locks held inside this renamed root before deleting it.
-                for pdir in list(profile_locks.keys()):
-                    if pdir == broot or broot in pdir.parents:
-                        profile_locks.pop(pdir).close()
-                shutil.rmtree(trash, ignore_errors=True)
-                removed_roots.add(broot)
-                result.roots_removed += 1
-                result.bytes_freed += root_size
-                if verbose:
-                    log(f"removed empty stale build root {broot}")
+                for pdir in held_here:
+                    profile_locks.pop(pdir).close()
+                    locked_profile_set.discard(pdir)
+                if _unlink_skeleton_in_trash(trash, rel_files, rel_dirs):
+                    removed_roots.add(broot)
+                    result.roots_removed += 1
+                    result.bytes_freed += root_size
+                    if verbose:
+                        log(f"removed empty stale build root {broot}")
+                else:
+                    result.failures += 1
+                    log(f"WARNING: could not fully remove empty stale build root {broot}")
     finally:
         for stack in profile_locks.values():
             stack.close()
