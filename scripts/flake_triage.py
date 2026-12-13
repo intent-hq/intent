@@ -12,7 +12,9 @@ in its own detached worktree, and compares the failure counts:
 and prints a Markdown table with one verdict per test: "fails on main",
 "caused by this PR" or "inconclusive". The merged run is compared with main
 (one-sided Fisher exact test on failing runs, p < 0.05); the PR-alone run only
-adds notes (a failure that needs newer main, or one main already fixed).
+adds notes (a failure that needs newer main, or one main already fixed). After
+the verdict, it checks GitHub (read-only, fail-soft) for open intentd PRs and
+PRs merged in the last 48 hours that modify the failing tests' source files.
 
 E is a nextest filterset. RUN=<GitHub Actions run URL> reads the run's failed
 logs with gh, builds E from the tests whose final status failed (a test that
@@ -48,6 +50,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -82,6 +85,10 @@ STRESS_ARGS = ("COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS", 
                "PG", "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
 MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_REPO = "intent-hq/intentd"
+OVERLAP_PR_LIMIT = "100"
+OVERLAP_MERGED_HOURS = 48
+OVERLAP_GH_TIMEOUT = 30
+OVERLAP_PR_FIELDS = "number,title,url,state,isDraft,headRefName,isCrossRepository,mergedAt,files"
 # The stress run has its own session, so these reach only this script, which then stops it.
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -246,6 +253,292 @@ def postgres_features(intentd: Path, tests: list[tuple[str, str]]) -> list[str]:
 
 def filterset_for(tests: list[tuple[str, str]]) -> str:
     return " | ".join(f"(binary_id(={binary}) & test(={test}))" for binary, test in tests)
+
+
+INCLUDE_RE = re.compile(r'\binclude!\s*\(\s*"([^"]+)"\s*\)')
+
+
+def _strip_line_comments(text: str) -> str:
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _has_inline_module(code: str, module: str) -> bool:
+    return bool(re.search(rf"\bmod\s+{re.escape(module)}\s*\{{", code))
+
+
+def _contains_ident(code: str, name: str) -> bool:
+    return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b", code))
+
+
+def _path_attr(text: str, module: str) -> str | None:
+    pattern = re.compile(
+        r'#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:(?:#\[[^\n]*\]|//[^\n]*)\s*)*'
+        rf"(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(module)}\s*;"
+    )
+    match = pattern.search(text)
+    return match.group(1) if match else None
+
+
+def _target_roots(intentd: Path, binary: str) -> list[Path]:
+    crate, _, target = binary.partition("::")
+    crate_dir = intentd / "crates" / crate
+    if not target:
+        return [crate_dir / "src" / "lib.rs"]
+    if target.startswith("bin/"):
+        name = target[4:]
+        return [crate_dir / "src" / "bin" / f"{name}.rs",
+                crate_dir / "src" / "bin" / name / "main.rs",
+                crate_dir / "src" / "main.rs"]
+    if target.startswith("example/"):
+        name = target[8:]
+        return [crate_dir / "examples" / f"{name}.rs",
+                crate_dir / "examples" / name / "main.rs"]
+    if target.startswith("bench/"):
+        name = target[6:]
+        return [crate_dir / "benches" / f"{name}.rs",
+                crate_dir / "benches" / name / "main.rs"]
+    return [crate_dir / "tests" / f"{target}.rs",
+            crate_dir / "tests" / target / "main.rs"]
+
+
+def test_source_file(intentd: Path, binary: str, test: str) -> str | None:
+    """Repo-relative POSIX path of the Rust source file defining `binary` `test`, or None."""
+    root = intentd.resolve()
+    current = next((path for path in _target_roots(intentd, binary) if path.is_file()), None)
+    if current is None:
+        return None
+    is_root = True
+    inline: list[str] = []
+
+    def within_repo(path: Path) -> Path | None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return None
+        return resolved if resolved.is_file() and resolved.is_relative_to(root) else None
+
+    parts = test.split("::")
+    module_segs, test_fn = parts[:-1], parts[-1]
+    for seg in module_segs:
+        text = current.read_text(encoding="utf-8", errors="replace")
+        code = _strip_line_comments(text)
+        if is_root or current.name == "mod.rs":
+            base_dirs = [current.parent]
+            if is_root and current.stem not in ("lib", "main"):
+                base_dirs.append(current.parent / current.stem)
+        else:
+            base_dirs = [current.parent / current.stem]
+        search_dirs = [base.joinpath(*inline) for base in base_dirs]
+        nxt = None
+        rel = _path_attr(text, seg)
+        if rel:
+            for directory in [current.parent, *search_dirs]:
+                nxt = within_repo(directory / rel)
+                if nxt is not None:
+                    break
+        if nxt is None:
+            for directory in search_dirs:
+                for candidate in (directory / f"{seg}.rs", directory / seg / "mod.rs"):
+                    nxt = within_repo(candidate)
+                    if nxt is not None:
+                        break
+                if nxt is not None:
+                    break
+        if nxt is None:
+            if not _has_inline_module(code, seg):
+                return None
+            inline.append(seg)
+        else:
+            current = nxt
+            is_root = False
+            inline = []
+
+    resolved = within_repo(current)
+    if resolved is None:
+        return None
+    code = _strip_line_comments(resolved.read_text(encoding="utf-8", errors="replace"))
+    if _contains_ident(code, test_fn):
+        return resolved.relative_to(root).as_posix()
+    for rel in INCLUDE_RE.findall(code):
+        included = within_repo(resolved.parent / rel)
+        if included is None:
+            continue
+        inc_code = _strip_line_comments(included.read_text(encoding="utf-8", errors="replace"))
+        if _contains_ident(inc_code, test_fn):
+            return included.relative_to(root).as_posix()
+    return None
+
+
+def test_source_files(roots: list[Path], tests: list[tuple[str, str]]) -> list[str]:
+    """Unique repo-relative source files for `tests`, collecting verified locations across `roots`."""
+    existing_roots = [root for root in roots if root.is_dir()]
+    found: list[str] = []
+    for binary, test in tests:
+        for root in existing_roots:
+            path = test_source_file(root, binary, test)
+            if path and path not in found:
+                found.append(path)
+    return found
+
+
+def failing_test_pairs(
+    tests: list[dict], names: list[str], run_tests: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """(binary, test) pairs for failing tests, falling back to selected tests when none failed."""
+    known = set(names)
+    pairs: list[tuple[str, str]] = []
+    for test in tests:
+        name = test["test"]
+        if test["verdict"] != NO_FAILURES and name in known and " " in name:
+            pair = tuple(name.split(" ", 1))
+            if pair not in pairs:
+                pairs.append(pair)
+    for pair in run_tests:
+        if pair not in pairs:
+            pairs.append(pair)
+    if not pairs:
+        for name in names:
+            if " " in name:
+                pair = tuple(name.split(" ", 1))
+                if pair not in pairs:
+                    pairs.append(pair)
+    return pairs
+
+
+def parse_iso_utc(value: str) -> datetime | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _sanitize_title(title: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", title or "").strip()
+
+
+def match_overlapping_prs(
+    rows: list[dict],
+    target_files: set[str],
+    *,
+    cutoff: datetime,
+    own_pr: int | None = None,
+    own_branch: str | None = None,
+) -> list[dict]:
+    """Filter PR rows to open and recently merged PRs touching `target_files`."""
+    by_number: dict[int, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        number = row.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        if own_pr is not None and number == own_pr:
+            continue
+        raw_state = str(row.get("state") or "").upper()
+        if raw_state == "OPEN":
+            state = "open"
+        elif raw_state == "MERGED":
+            state = "merged"
+        else:
+            continue
+        if (state == "open" and own_branch and row.get("headRefName") == own_branch
+                and not row.get("isCrossRepository")):
+            continue
+        merged_at_raw = row.get("mergedAt") if state == "merged" else None
+        if state == "merged":
+            merged_at = parse_iso_utc(str(merged_at_raw or ""))
+            if merged_at is None or merged_at < cutoff:
+                continue
+            merged_at_str: str | None = merged_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            merged_at_str = None
+        files = row.get("files")
+        paths = {item["path"] for item in files if isinstance(item, dict) and isinstance(item.get("path"), str)} \
+            if isinstance(files, list) else set()
+        shared = sorted(target_files & paths)
+        if not shared:
+            continue
+        entry = {
+            "number": number,
+            "title": _sanitize_title(str(row.get("title") or "")),
+            "url": str(row.get("url") or "").strip(),
+            "state": state,
+            "is_draft": bool(row.get("isDraft")) if state == "open" else False,
+            "merged_at": merged_at_str,
+            "files": shared,
+        }
+        existing = by_number.get(number)
+        if existing is None or (existing["state"] == "open" and state == "merged"):
+            by_number[number] = entry
+    return sorted(by_number.values(), key=lambda pr: (0 if pr["state"] == "open" else 1, -pr["number"]))
+
+
+def _gh_pr_list(repo: str, extra_args: list[str]) -> tuple[list[dict] | None, str | None]:
+    command = ["gh", "pr", "list", "--repo", repo, *extra_args,
+               "--limit", OVERLAP_PR_LIMIT, "--json", OVERLAP_PR_FIELDS]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=OVERLAP_GH_TIMEOUT)
+    except FileNotFoundError:
+        return None, "gh CLI not found"
+    except subprocess.TimeoutExpired:
+        return None, f"gh pr list timed out after {OVERLAP_GH_TIMEOUT}s"
+    except OSError as error:
+        return None, str(error)
+    if result.returncode != 0:
+        detail = (result.stderr.strip() or result.stdout.strip() or f"gh exited {result.returncode}").splitlines()[0]
+        return None, detail
+    try:
+        rows = json.loads(result.stdout)
+    except ValueError:
+        return None, "unexpected JSON from gh pr list"
+    if not isinstance(rows, list):
+        return None, "unexpected JSON from gh pr list"
+    return rows, None
+
+
+def find_overlapping_prs(
+    repo: str,
+    target_files: list[str],
+    *,
+    own_pr: int | None = None,
+    own_branch: str | None = None,
+    now: datetime | None = None,
+) -> tuple[list[dict] | None, str | None]:
+    """Read-only, fail-soft GitHub check for open and recently merged PRs touching `target_files`."""
+    if not target_files:
+        return [], None
+    current_time = now or datetime.now(timezone.utc)
+    cutoff = current_time - timedelta(hours=OVERLAP_MERGED_HOURS)
+    cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    open_rows, error = _gh_pr_list(repo, ["--state", "open"])
+    if error is not None:
+        return None, f"could not check overlapping PRs on GitHub ({error})"
+    merged_rows, merged_error = _gh_pr_list(repo, ["--state", "merged", "--search", f"merged:>={cutoff_iso}"])
+    warning = f"could not check recently merged PRs on GitHub ({merged_error})" if merged_error is not None else None
+    rows = [*(open_rows or []), *(merged_rows or [])]
+    overlaps = match_overlapping_prs(rows, set(target_files), cutoff=cutoff, own_pr=own_pr, own_branch=own_branch)
+    return overlaps, warning
+
+
+def format_overlapping_prs(overlaps: list[dict]) -> list[str]:
+    lines: list[str] = []
+    for pr in overlaps:
+        ref = f"[#{pr['number']}]({pr['url']})" if pr["url"] else f"#{pr['number']}"
+        if pr["state"] == "open":
+            label = "open, draft" if pr.get("is_draft") else "open"
+        else:
+            label = f"merged {pr['merged_at']}" if pr.get("merged_at") else "merged"
+        files = ", ".join(f"`{path}`" for path in pr["files"])
+        lines.append(f"- {ref} ({label}): {pr['title']} — {files}")
+    return lines
 
 
 def gh(*args: str) -> str:
@@ -692,8 +985,9 @@ def triage(args) -> int:
 
     repo = DEFAULT_REPO
     queue_head = ""
+    run_tests: list[tuple[str, str]] = []
     if args.run:
-        repo, meta, tests = read_run(args.run)
+        repo, meta, run_tests = read_run(args.run)
         head_branch = meta.get("headBranch") or ""
         say(f"run {meta.get('url') or args.run}: {meta.get('event')} on {head_branch}")
         if not (args.pr or args.branch):
@@ -705,12 +999,12 @@ def triage(args) -> int:
             else:
                 raise TriageError("the run names no branch; pass PR=<number> or BRANCH=<ref>")
         if not args.filterset:
-            if not tests:
+            if not run_tests:
                 raise TriageError("found no failed nextest or cargo test test in the run's failed logs "
                                   "(a build or setup failure?); pass E='<nextest filterset>'")
-            say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in tests))
-            args.filterset = filterset_for(tests)
-            features = postgres_features(Path(args.repo_root) / args.intentd_dir, tests)
+            say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in run_tests))
+            args.filterset = filterset_for(run_tests)
+            features = postgres_features(Path(args.repo_root) / args.intentd_dir, run_tests)
             if features and not any(item.startswith("FEATURES=") for item in args.stress_arg):
                 args.stress_arg.append("FEATURES=" + " ".join(features))
                 say(f"the failing tests build only with FEATURES={' '.join(features)}; using it")
@@ -728,7 +1022,7 @@ def triage(args) -> int:
     sweep_idle(root.parent, root)
     with triage_lock(root):
         try:
-            return run_triage(args, src, root, cache_dir, repo, queue_head)
+            return run_triage(args, src, root, cache_dir, repo, queue_head, run_tests)
         finally:
             if args.keep_worktrees:
                 say(f"kept the worktrees in {root} (KEEP=1)")
@@ -737,7 +1031,10 @@ def triage(args) -> int:
                     remove_worktrees(root, common_dir(src))
 
 
-def run_triage(args, src: Path, root: Path, cache_dir: Path, repo: str, queue_head: str) -> int:
+def run_triage(
+    args, src: Path, root: Path, cache_dir: Path, repo: str, queue_head: str,
+    run_tests: list[tuple[str, str]] | tuple[tuple[str, str], ...] = (),
+) -> int:
     base, base_name = resolve_base(src, args.remote, args.base)
     if args.pr:
         target = f"{repo} PR #{args.pr}"
@@ -813,17 +1110,48 @@ def run_triage(args, src: Path, root: Path, cache_dir: Path, repo: str, queue_he
         notes.append("no revision failed; raise COUNT or try LOAD=1 or STALL=1")
     title = f"Flake triage: {target} vs {base_name} {base[:10]}"
     report = markdown(title, revisions, tests, notes)
-    (run_dir / "report.md").write_text(report, encoding="utf-8")
-    (run_dir / "report.json").write_text(json.dumps({
+    report_data = {
         "verdict": final, "repo": repo, "pr": int(args.pr) if args.pr else None, "branch": args.branch or None,
         "run": args.run or None, "base": base_name, "filterset": args.filterset, "stress_args": args.stress_arg,
         "revisions": {role: {"commit": rev.commit, "tree": rev.tree, "state": rev.state, "detail": rev.detail,
                              "same_as": rev.same_as or None, "record": rev.record, "summary": rev.summary}
                       for role, rev in revisions.items()},
         "tests": tests,
-    }, indent=2) + "\n", encoding="utf-8")
+        "test_files": [],
+        "overlapping_prs": None,
+        "overlapping_prs_warning": None,
+    }
+    (run_dir / "report.md").write_text(report, encoding="utf-8")
+    (run_dir / "report.json").write_text(json.dumps(report_data, indent=2) + "\n", encoding="utf-8")
     print("\n" + report, flush=True)
     say(f"verdict: {final}")
+
+    target_pairs = failing_test_pairs(tests, names, list(run_tests))
+    worktree_roots = [root / role for role in ROLES]
+    test_files = test_source_files(worktree_roots, target_pairs) or test_source_files([src], target_pairs)
+    if test_files:
+        overlaps, overlap_warning = find_overlapping_prs(
+            repo, test_files, own_pr=int(args.pr) if args.pr else None, own_branch=args.branch or None)
+        report_data["test_files"] = test_files
+        report_data["overlapping_prs"] = overlaps
+        report_data["overlapping_prs_warning"] = overlap_warning
+        extra_md: list[str] = []
+        if overlap_warning:
+            say(f"WARNING: {overlap_warning}")
+            extra_md.append(f"- Warning: {overlap_warning}")
+        if overlaps:
+            say(f"overlapping PRs (open or merged in last {OVERLAP_MERGED_HOURS}h):")
+            formatted = format_overlapping_prs(overlaps)
+            for line in formatted:
+                print(line, flush=True)
+            extra_md.extend(formatted)
+        elif overlaps is not None and not overlap_warning:
+            say(f"overlapping PRs (open or merged in last {OVERLAP_MERGED_HOURS}h): none")
+        if extra_md:
+            section = f"\n### Overlapping PRs (open or merged in last {OVERLAP_MERGED_HOURS}h)\n\n" + "\n".join(extra_md) + "\n"
+            (run_dir / "report.md").write_text(report + section, encoding="utf-8")
+        (run_dir / "report.json").write_text(json.dumps(report_data, indent=2) + "\n", encoding="utf-8")
+
     say(f"report: {run_dir}")
     compared = revisions["pr"] if revisions["merged"].state == "conflict" else revisions["merged"]
     incomplete = any(rev.state in ("error", "invalid") for rev in (revisions["main"], compared))
