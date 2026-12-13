@@ -914,9 +914,15 @@ grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep -q '^ *overlapping open PR
 # Remote workspaces check out intent/agent-<uuid> tracking a differently named
 # remote branch (here origin/feature, never fetched): the PR for that remote
 # branch is this branch's PR, not an overlap, while a fork with the same name
-# still overlaps.
-printf '[{"number":14,"url":"https://example.invalid/14","state":"OPEN","statusCheckRollup":[]}]\n' \
-  >"$GH_PR_FIXTURES/head-feature.json"
+# still overlaps. gh lists the newer same-named fork PR first; it is not ours.
+# The local name matches only a fork PR, so the lookup falls through to the
+# upstream name.
+cat >"$GH_PR_FIXTURES/head-feature.json" <<'JSON'
+[{"number":15,"url":"https://example.invalid/15","state":"OPEN","isCrossRepository":true,"statusCheckRollup":[]},
+ {"number":14,"url":"https://example.invalid/14","state":"OPEN","isCrossRepository":false,"statusCheckRollup":[]}]
+JSON
+printf '[{"number":16,"url":"https://example.invalid/16","state":"OPEN","isCrossRepository":true,"statusCheckRollup":[]}]\n' \
+  >"$GH_PR_FIXTURES/head-intent_agent-0123.json"
 git -C "$fixture/packages/intent-apps" switch -q -c intent/agent-0123
 git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote origin
 git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.merge refs/heads/feature
@@ -934,9 +940,12 @@ grep -q '^intent-apps|pr list --head intent/agent-0123 ' "$GH_READY_LOG" \
   || fail "PR lookup skipped the local branch name: $(cat "$GH_READY_LOG")"
 grep -q '^intent-apps|pr list --head feature ' "$GH_READY_LOG" \
   || fail "PR lookup skipped the tracked upstream branch name: $(cat "$GH_READY_LOG")"
+grep '^intent-apps|pr list --head ' "$GH_READY_LOG" | grep -v -- '--limit 20 .*isCrossRepository' \
+  && fail "PR lookup can no longer skip fork PRs past the first row: $(cat "$GH_READY_LOG")"
 
 # A fork upstream, or a branch cut from origin/main, must not claim the
-# same-named origin PR as this branch's own, so #14 overlaps again.
+# same-named origin PR as this branch's own, so #14 overlaps again, and the
+# local name's fork-only match (#16) reports no PR.
 for upstream in "fork feature" "origin main"; do
   read -r remote merge <<<"$upstream"
   git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote "$remote"
