@@ -296,21 +296,45 @@ def check_summary(rollup):
     return summary
 
 
+# Intent remote workspaces check out a local branch (intent/agent-<uuid>) that
+# tracks a differently named remote branch, and the PR's headRefName is the
+# remote one (runner-test listed its own intent#11347 as an overlap).
+def head_branches(path, branch):
+    if not branch:
+        return []
+    names = [branch]
+    # gh queries the origin repo; a fork upstream or a branch cut from
+    # origin/main (merge = main) names someone else's PR.
+    if git_output(path, "config", "--get", f"branch.{branch}.remote") != "origin":
+        return names
+    merge = git_output(path, "config", "--get", f"branch.{branch}.merge") or ""
+    upstream = merge[len("refs/heads/"):] if merge.startswith("refs/heads/") else ""
+    if upstream and upstream != "main" and upstream not in names:
+        names.append(upstream)
+    return names
+
+
 def branch_pr(path, branch):
-    result = run(
-        ["gh", "pr", "list", "--head", branch, "--state", "open", "--limit", "1",
-         "--json", "number,url,state,statusCheckRollup"],
-        cwd=path,
-    )
-    if result is None or result.returncode != 0:
+    row = None
+    for head in head_branches(path, branch):
+        result = run(
+            ["gh", "pr", "list", "--head", head, "--state", "open", "--limit", "1",
+             "--json", "number,url,state,statusCheckRollup"],
+            cwd=path,
+        )
+        if result is None or result.returncode != 0:
+            return None
+        try:
+            rows = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(rows, list):
+            return None
+        if rows and isinstance(rows[0], dict) and isinstance(rows[0].get("number"), int):
+            row = rows[0]
+            break
+    if row is None:
         return None
-    try:
-        rows = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    if not rows:
-        return None
-    row = rows[0]
     return {
         "number": row["number"],
         "url": row["url"],
@@ -361,11 +385,12 @@ def overlapping_prs(path, branch):
         return None
     if not isinstance(rows, list):
         return None
+    own_heads = set(head_branches(path, branch))
     overlaps = []
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("number"), int):
             continue
-        if branch and row.get("headRefName") == branch and not row.get("isCrossRepository"):
+        if row.get("headRefName") in own_heads and not row.get("isCrossRepository"):
             continue
         files = row.get("files")
         paths = {item.get("path") for item in files if isinstance(item, dict)} \

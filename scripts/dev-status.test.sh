@@ -838,7 +838,8 @@ case "$1 $2" in
   "api graphql") printf 'HTTP/2.0 200 OK\n\n{"data":{"viewer":{"login":"fixture"}}}\n' ;;
   "pr list")
     if [[ " $* " == *" --head "* ]]; then
-      echo '[]'
+      head=$(sed -E 's/.* --head ([^ ]+) .*/\1/' <<<" $* ")
+      cat "$GH_PR_FIXTURES/head-${head//\//_}.json" 2>/dev/null || echo '[]'
     else
       cat "$GH_PR_FIXTURES/$(basename "$PWD").json" || exit 1
     fi ;;
@@ -909,5 +910,48 @@ assert repos["intent-os"] is None and len(repos["intent-apps"]) == 3, repos
 PY
 grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep -q '^ *overlapping open PRs: check failed' \
   || fail "human status did not flag the failed overlap check under intent-os"
+
+# Remote workspaces check out intent/agent-<uuid> tracking a differently named
+# remote branch (here origin/feature, never fetched): the PR for that remote
+# branch is this branch's PR, not an overlap, while a fork with the same name
+# still overlaps.
+printf '[{"number":14,"url":"https://example.invalid/14","state":"OPEN","statusCheckRollup":[]}]\n' \
+  >"$GH_PR_FIXTURES/head-feature.json"
+git -C "$fixture/packages/intent-apps" switch -q -c intent/agent-0123
+git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote origin
+git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.merge refs/heads/feature
+: >"$GH_READY_LOG"
+tracked=$(PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" STATUS_JSON=1 \
+  bash "$fixture/scripts/dev-status.sh")
+python3 - "$tracked" <<'PY' || fail "tracked-branch fixture reported $tracked"
+import json, sys
+apps = json.loads(sys.argv[1])["repos"]["intent-apps"]
+assert apps["branch"] == "intent/agent-0123", apps
+assert [pr["number"] for pr in apps["overlappingPrs"]] == [11, 12, 15], apps["overlappingPrs"]
+assert apps["pr"]["number"] == 14, apps
+PY
+grep -q '^intent-apps|pr list --head intent/agent-0123 ' "$GH_READY_LOG" \
+  || fail "PR lookup skipped the local branch name: $(cat "$GH_READY_LOG")"
+grep -q '^intent-apps|pr list --head feature ' "$GH_READY_LOG" \
+  || fail "PR lookup skipped the tracked upstream branch name: $(cat "$GH_READY_LOG")"
+
+# A fork upstream, or a branch cut from origin/main, must not claim the
+# same-named origin PR as this branch's own, so #14 overlaps again.
+for upstream in "fork feature" "origin main"; do
+  read -r remote merge <<<"$upstream"
+  git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.remote "$remote"
+  git -C "$fixture/packages/intent-apps" config branch.intent/agent-0123.merge "refs/heads/$merge"
+  : >"$GH_READY_LOG"
+  other=$(PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" STATUS_JSON=1 \
+    bash "$fixture/scripts/dev-status.sh")
+  python3 - "$other" <<'PY' || fail "$upstream upstream fixture reported $other"
+import json, sys
+apps = json.loads(sys.argv[1])["repos"]["intent-apps"]
+assert [pr["number"] for pr in apps["overlappingPrs"]] == [11, 12, 14, 15], apps["overlappingPrs"]
+assert "pr" not in apps, apps
+PY
+  [[ "$(grep -c '^intent-apps|pr list --head ' "$GH_READY_LOG")" == 1 ]] \
+    || fail "$upstream upstream queried more than the local branch: $(cat "$GH_READY_LOG")"
+done
 
 echo "dev-status tests passed (no-gh ${elapsed_ms}ms)"
