@@ -5,6 +5,7 @@ directly. The end-to-end tests drive the script against real git repositories
 with stub `make` (a fake test-stress that fails as often as the checked-out
 tree says) and stub `gh` on PATH.
 """
+import datetime
 import fcntl
 import importlib.util
 import json
@@ -335,7 +336,17 @@ GH_STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({"gh": sys.argv[1:]}) + "\n")
-if "--json" in sys.argv:
+if sys.argv[1:3] == ["pr", "list"]:
+    if os.environ.get("STUB_PR_LIST_FAIL"):
+        print(os.environ["STUB_PR_LIST_FAIL"], file=sys.stderr)
+        sys.exit(1)
+    state = sys.argv[sys.argv.index("--state") + 1] if "--state" in sys.argv else "open"
+    if state == "merged" and os.environ.get("STUB_MERGED_PR_LIST_FAIL"):
+        print(os.environ["STUB_MERGED_PR_LIST_FAIL"], file=sys.stderr)
+        sys.exit(1)
+    path = os.environ.get("STUB_MERGED_PRS" if state == "merged" else "STUB_OPEN_PRS")
+    print(open(path).read() if path else "[]")
+elif "--json" in sys.argv:
     print(json.dumps({"headBranch": os.environ["STUB_HEAD_BRANCH"], "event": "merge_group",
                       "headSha": os.environ.get("STUB_HEAD_SHA", "0" * 40),
                       "url": "https://github.com/x/y/actions/runs/1"}))
@@ -394,6 +405,194 @@ class PostgresFeatureTests(unittest.TestCase):
 
     def test_unknown_sources_and_binaries_add_nothing(self):
         self.assertEqual(self.features({}, "a::gone x", "intentd::bin/intentd y"), [])
+
+
+class TestSourceFileTests(unittest.TestCase):
+    """Map nextest (binary_id, test_name) pairs to repo-relative source files."""
+
+    def resolve(self, files, binary, test):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            return triage.test_source_file(root, binary, test)
+
+    def test_lib_modules_inline_and_separate_test_files(self):
+        files = {
+            "crates/intent-services/src/lib.rs": "mod auto_commit;\nmod events;\n",
+            "crates/intent-services/src/auto_commit.rs": "#[cfg(test)]\nmod tests;\n",
+            "crates/intent-services/src/auto_commit/tests.rs": "#[test]\nfn a_lagged_bus() {}\n",
+            "crates/intent-services/src/events/mod.rs": "mod bus;\n",
+            "crates/intent-services/src/events/bus.rs": "mod nats;\n",
+            "crates/intent-services/src/events/bus/nats/mod.rs": "#[cfg(test)]\nmod tests;\n",
+            "crates/intent-services/src/events/bus/nats/tests.rs": "#[test]\nfn oversize() {}\n",
+            "crates/intent-sourcecontrol/src/lib.rs": "mod gitlab_auth;\n",
+            "crates/intent-sourcecontrol/src/gitlab_auth.rs": "mod tests { #[test] fn observed_partial() {} }\n",
+            "crates/foo/src/lib.rs": "mod bar;\n",
+            "crates/foo/src/bar.rs": "mod tests { mod helpers; }\n",
+            "crates/foo/src/bar/tests/helpers.rs": "#[test]\nfn deep() {}\n",
+        }
+        self.assertEqual(
+            self.resolve(files, "intent-services", "auto_commit::tests::a_lagged_bus"),
+            "crates/intent-services/src/auto_commit/tests.rs")
+        self.assertEqual(
+            self.resolve(files, "intent-services", "events::bus::nats::tests::oversize"),
+            "crates/intent-services/src/events/bus/nats/tests.rs")
+        self.assertEqual(
+            self.resolve(files, "intent-sourcecontrol", "gitlab_auth::tests::observed_partial"),
+            "crates/intent-sourcecontrol/src/gitlab_auth.rs")
+        self.assertEqual(
+            self.resolve(files, "foo", "bar::tests::helpers::deep"),
+            "crates/foo/src/bar/tests/helpers.rs")
+
+    def test_bin_and_integration_test_targets_and_path_attributes(self):
+        files = {
+            "crates/intentd/src/main.rs": "mod executor;\n",
+            "crates/intentd/src/executor.rs": "mod scripts;\n",
+            "crates/intentd/src/executor/scripts.rs": "mod tests;\n",
+            "crates/intentd/src/executor/scripts/tests.rs": "#[test]\nfn list_race() {}\n",
+            "crates/foo/src/bin/helper.rs": "mod sub;\n",
+            "crates/foo/src/bin/helper/sub.rs": "#[test]\nfn check() {}\n",
+            "crates/intentd/tests/suite_uds.rs": "mod uds_accept_changes;\n",
+            "crates/intentd/tests/uds_accept_changes.rs": "#[test]\nfn ok() {}\n",
+            "crates/intent-store/tests/postgres_backend.rs":
+                '#[path = "postgres_backend/agent_counts.rs"]\n#[cfg(test)]\nmod agent_counts;\n',
+            "crates/intent-store/tests/postgres_backend/agent_counts.rs": "#[test]\nfn counts() {}\n",
+            "crates/intentd-sitter/tests/supervisor_e2e.rs": "#[test]\nfn start_waits() {}\n",
+            "crates/bar/tests/dir_suite/main.rs": "mod inner;\n",
+            "crates/bar/tests/dir_suite/inner.rs": "#[test]\nfn runs() {}\n",
+            "crates/intent-services/src/lib.rs": "mod repo;\n",
+            "crates/intent-services/src/repo.rs": '#[path = "repo/custom_tests.rs"]\nmod tests;\n',
+            "crates/intent-services/src/repo/custom_tests.rs": "#[test]\nfn x() {}\n",
+        }
+        self.assertEqual(
+            self.resolve(files, "intentd::bin/intentd", "executor::scripts::tests::list_race"),
+            "crates/intentd/src/executor/scripts/tests.rs")
+        self.assertEqual(
+            self.resolve(files, "foo::bin/helper", "sub::check"),
+            "crates/foo/src/bin/helper/sub.rs")
+        self.assertEqual(
+            self.resolve(files, "intentd::suite_uds", "uds_accept_changes::ok"),
+            "crates/intentd/tests/uds_accept_changes.rs")
+        self.assertEqual(
+            self.resolve(files, "intent-store::postgres_backend", "agent_counts::counts"),
+            "crates/intent-store/tests/postgres_backend/agent_counts.rs")
+        self.assertEqual(
+            self.resolve(files, "intentd-sitter::supervisor_e2e", "start_waits"),
+            "crates/intentd-sitter/tests/supervisor_e2e.rs")
+        self.assertEqual(
+            self.resolve(files, "bar::dir_suite", "inner::runs"),
+            "crates/bar/tests/dir_suite/inner.rs")
+        self.assertEqual(
+            self.resolve(files, "intent-services", "repo::tests::x"),
+            "crates/intent-services/src/repo/custom_tests.rs")
+
+    def test_missing_or_escaping_paths_are_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outer = Path(directory)
+            (outer / "outside.rs").write_text("// outside\n")
+            repo = outer / "intentd"
+            target = repo / "crates/a/src/lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text('#[path = "../../../../outside.rs"]\nmod escaped;\n')
+            self.assertEqual(triage.test_source_file(repo, "a", "escaped::t"), "crates/a/src/lib.rs")
+            self.assertIsNone(triage.test_source_file(repo, "missing", "x::t"))
+
+    def test_source_files_fall_back_across_roots_and_deduplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main_root, pr_root = Path(directory) / "main", Path(directory) / "pr"
+            for root, rel in ((main_root, "crates/a/tests/one.rs"), (pr_root, "crates/a/tests/two.rs")):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("#[test]\nfn t() {}\n")
+            resolved = triage.test_source_files(
+                [main_root, pr_root],
+                [("a::one", "t1"), ("a::one", "t2"), ("a::two", "t3"), ("a::gone", "t4")])
+            self.assertEqual(resolved, ["crates/a/tests/one.rs", "crates/a/tests/two.rs"])
+
+
+class OverlappingPrTests(unittest.TestCase):
+    """Filter, deduplicate, sort and format open and recently merged overlapping PRs."""
+
+    def test_filters_by_file_age_state_and_own_pr(self):
+        now = datetime.datetime(2026, 12, 13, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        cutoff = now - datetime.timedelta(hours=48)
+        target_files = {
+            "crates/intent-services/src/auto_commit/tests.rs",
+            "crates/intent-services/src/events/bus/nats/tests.rs",
+        }
+        rows = [
+            {"number": 4360, "title": "test(auto-commit): wait\nfor job", "state": "OPEN", "isDraft": True,
+             "url": "https://github.com/intent-hq/intentd/pull/4360", "headRefName": "fix/auto-commit",
+             "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4399, "title": "own PR", "state": "OPEN", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4399", "headRefName": "feat/mine",
+             "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4392, "title": "fix(events): NATS subscribe barrier", "state": "MERGED", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4392", "headRefName": "fix/nats",
+             "isCrossRepository": False, "mergedAt": "2026-12-12T09:41:46Z",
+             "files": [{"path": "crates/intent-services/src/events/bus/nats/tests.rs"}]},
+            {"number": 4100, "title": "old merged PR", "state": "MERGED", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4100", "headRefName": "fix/old",
+             "isCrossRepository": False, "mergedAt": "2026-12-10T11:59:59Z",
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4400, "title": "closed duplicate", "state": "CLOSED", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4400", "headRefName": "fix/dup",
+             "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4405, "title": "unrelated file", "state": "OPEN", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4405", "headRefName": "feat/other",
+             "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-core/src/lib.rs"}]},
+            # Duplicate entry for #4392 that was open during call 1 and merged during call 2.
+            {"number": 4392, "title": "fix(events): NATS subscribe barrier", "state": "OPEN", "isDraft": False,
+             "url": "https://github.com/intent-hq/intentd/pull/4392", "headRefName": "fix/nats",
+             "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/events/bus/nats/tests.rs"}]},
+        ]
+        overlaps = triage.match_overlapping_prs(rows, target_files, cutoff=cutoff, own_pr=4399)
+        self.assertEqual([pr["number"] for pr in overlaps], [4360, 4392])
+        self.assertEqual(overlaps[0]["state"], "open")
+        self.assertTrue(overlaps[0]["is_draft"])
+        self.assertEqual(overlaps[0]["title"], "test(auto-commit): wait for job")
+        self.assertEqual(overlaps[1]["state"], "merged")
+        self.assertEqual(overlaps[1]["merged_at"], "2026-12-12T09:41:46Z")
+        lines = triage.format_overlapping_prs(overlaps)
+        self.assertIn("[#4360](https://github.com/intent-hq/intentd/pull/4360) (open, draft):", lines[0])
+        self.assertIn("[#4392](https://github.com/intent-hq/intentd/pull/4392) (merged 2026-12-12T09:41:46Z):", lines[1])
+
+    def test_own_branch_skips_same_repo_open_pr_only(self):
+        now = datetime.datetime(2026, 12, 13, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        cutoff = now - datetime.timedelta(hours=48)
+        files = [{"path": "crates/a/tests/t.rs"}]
+        rows = [
+            {"number": 10, "title": "mine", "state": "OPEN", "url": "https://x/10",
+             "headRefName": "fix/it", "isCrossRepository": False, "files": files},
+            {"number": 11, "title": "fork", "state": "OPEN", "url": "https://x/11",
+             "headRefName": "fix/it", "isCrossRepository": True, "files": files},
+            {"number": 12, "title": "already merged", "state": "MERGED", "url": "https://x/12",
+             "headRefName": "fix/it", "isCrossRepository": False, "mergedAt": "2026-12-13T01:00:00Z", "files": files},
+        ]
+        overlaps = triage.match_overlapping_prs(rows, {"crates/a/tests/t.rs"}, cutoff=cutoff, own_branch="fix/it")
+        self.assertEqual([pr["number"] for pr in overlaps], [11, 12])
+
+    def test_failing_test_pairs_prefers_deciding_and_run_tests(self):
+        tests = [
+            {"test": "a::one fail_t", "verdict": triage.FAILS_ON_MAIN},
+            {"test": "a::two ok_t", "verdict": triage.NO_FAILURES},
+        ]
+        self.assertEqual(
+            triage.failing_test_pairs(tests, ["a::one fail_t", "a::two ok_t"], []),
+            [("a::one", "fail_t")])
+        self.assertEqual(
+            triage.failing_test_pairs(tests, ["a::one fail_t", "a::two ok_t"], [("a::two", "ok_t")]),
+            [("a::one", "fail_t"), ("a::two", "ok_t")])
+        all_ok = [{"test": "a::one ok_t", "verdict": triage.NO_FAILURES}]
+        self.assertEqual(
+            triage.failing_test_pairs(all_ok, ["a::one ok_t"], []),
+            [("a::one", "ok_t")], "inconclusive all-passing run falls back to selected tests")
 
 
 def git(cwd, *args):
@@ -878,6 +1077,128 @@ wait
         self.assertEqual(result.returncode, 2)
         self.assertIn("another make flake-triage", result.stderr)
         self.assertEqual(self.stress_calls(calls), [])
+
+    def test_overlapping_open_and_recently_merged_prs_are_listed_after_verdict(self):
+        auto_test = "intent-services auto_commit::tests::a_lagged_bus_does_not_drop_an_auto_commit"
+        nats_test = "intent-services events::bus::nats::tests::oversize_envelope"
+        sources = {
+            "crates/intent-services/src/lib.rs": "mod auto_commit;\nmod events;\n",
+            "crates/intent-services/src/auto_commit.rs": "mod tests;\n",
+            "crates/intent-services/src/auto_commit/tests.rs": "#[test]\nfn a_lagged_bus_does_not_drop_an_auto_commit() {}\n",
+            "crates/intent-services/src/events/mod.rs": "mod bus;\n",
+            "crates/intent-services/src/events/bus.rs": "mod nats;\n",
+            "crates/intent-services/src/events/bus/nats/mod.rs": "mod tests;\n",
+            "crates/intent-services/src/events/bus/nats/tests.rs": "#[test]\nfn oversize_envelope() {}\n",
+        }
+        main = self.commit({"flaky": f"{auto_test} 12\n{nats_test} 8\n", **sources}, "base")
+        pr = self.commit({"feature": "x"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4400/head")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        recent = (now - datetime.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale = (now - datetime.timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        open_prs = self.tmp / "open_prs.json"
+        open_prs.write_text(json.dumps([
+            {"number": 4360, "title": "test(auto-commit): wait for the job to finish",
+             "url": "https://github.com/intent-hq/intentd/pull/4360", "state": "OPEN", "isDraft": False,
+             "headRefName": "fix/auto-commit", "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4400, "title": "own PR under triage",
+             "url": "https://github.com/intent-hq/intentd/pull/4400", "state": "OPEN", "isDraft": False,
+             "headRefName": "feature", "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+            {"number": 4401, "title": "unrelated open PR",
+             "url": "https://github.com/intent-hq/intentd/pull/4401", "state": "OPEN", "isDraft": False,
+             "headRefName": "feat/other", "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-core/src/lib.rs"}]},
+        ]))
+        merged_prs = self.tmp / "merged_prs.json"
+        merged_prs.write_text(json.dumps([
+            {"number": 4392, "title": "fix(events): wait for NATS server to confirm subscription",
+             "url": "https://github.com/intent-hq/intentd/pull/4392", "state": "MERGED", "isDraft": False,
+             "headRefName": "fix/nats", "isCrossRepository": False, "mergedAt": recent,
+             "files": [{"path": "crates/intent-services/src/events/bus/nats/tests.rs"}]},
+            {"number": 4100, "title": "old fix merged 3 days ago",
+             "url": "https://github.com/intent-hq/intentd/pull/4100", "state": "MERGED", "isDraft": False,
+             "headRefName": "fix/old", "isCrossRepository": False, "mergedAt": stale,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+        ]))
+        result, calls = self.triage(
+            "--pr", "4400", "--filterset", "test(/lagged|oversize/)",
+            env={"STUB_OPEN_PRS": str(open_prs), "STUB_MERGED_PRS": str(merged_prs)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: fails on main")
+        after_verdict = result.stdout.split("[flake-triage] verdict: fails on main", 1)[1]
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4360", after_verdict)
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4392", after_verdict)
+        self.assertIn("crates/intent-services/src/auto_commit/tests.rs", after_verdict)
+        self.assertIn("crates/intent-services/src/events/bus/nats/tests.rs", after_verdict)
+        self.assertNotIn("/pull/4400", after_verdict, "the PR under triage is not listed as an overlap")
+        self.assertNotIn("/pull/4401", after_verdict, "unrelated PRs are not listed")
+        self.assertNotIn("/pull/4100", after_verdict, "PRs merged more than 48h ago are not listed")
+        gh_calls = [call["gh"] for call in calls if "gh" in call]
+        self.assertEqual(len(gh_calls), 2)
+        self.assertIn("--state", gh_calls[0])
+        self.assertEqual(gh_calls[0][gh_calls[0].index("--state") + 1], "open")
+        self.assertEqual(gh_calls[1][gh_calls[1].index("--state") + 1], "merged")
+        self.assertTrue(any(arg.startswith("merged:>=") for arg in gh_calls[1]))
+        report, markdown = self.report(result)
+        self.assertEqual([pr["number"] for pr in report["overlapping_prs"]], [4360, 4392])
+        self.assertIsNone(report["overlapping_prs_warning"])
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4360", markdown)
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4392", markdown)
+
+    def test_github_error_prints_one_warning_and_keeps_verdict(self):
+        auto_test = "intent-services auto_commit::tests::a_lagged_bus"
+        sources = {
+            "crates/intent-services/src/lib.rs": "mod auto_commit;\n",
+            "crates/intent-services/src/auto_commit.rs": "mod tests;\n",
+            "crates/intent-services/src/auto_commit/tests.rs": "#[test]\nfn a_lagged_bus() {}\n",
+        }
+        main = self.commit({"flaky": f"{auto_test} 12\n", **sources}, "base")
+        pr = self.commit({"feature": "x"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4400/head")
+        result, calls = self.triage(
+            "--pr", "4400", "--filterset", "test(=a_lagged_bus)",
+            env={"STUB_PR_LIST_FAIL": "error connecting to api.github.com"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: fails on main")
+        after_verdict = result.stdout.split("[flake-triage] verdict: fails on main", 1)[1]
+        warnings = [line for line in after_verdict.splitlines() if "WARNING:" in line]
+        self.assertEqual(len(warnings), 1, after_verdict)
+        self.assertIn("api.github.com", warnings[0])
+        gh_calls = [call["gh"] for call in calls if "gh" in call]
+        self.assertEqual(len(gh_calls), 1, "stop after the first GitHub failure instead of warning twice")
+        report, _ = self.report(result)
+        self.assertIsNone(report["overlapping_prs"])
+        self.assertIn("api.github.com", report["overlapping_prs_warning"])
+
+    def test_merged_lookup_error_prints_one_warning_and_keeps_open_overlaps(self):
+        auto_test = "intent-services auto_commit::tests::a_lagged_bus"
+        sources = {
+            "crates/intent-services/src/lib.rs": "mod auto_commit;\n",
+            "crates/intent-services/src/auto_commit.rs": "mod tests;\n",
+            "crates/intent-services/src/auto_commit/tests.rs": "#[test]\nfn a_lagged_bus() {}\n",
+        }
+        main = self.commit({"flaky": f"{auto_test} 12\n", **sources}, "base")
+        pr = self.commit({"feature": "x"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4400/head")
+        open_prs = self.tmp / "open_prs.json"
+        open_prs.write_text(json.dumps([
+            {"number": 4360, "title": "test(auto-commit): wait for the job to finish",
+             "url": "https://github.com/intent-hq/intentd/pull/4360", "state": "OPEN", "isDraft": False,
+             "headRefName": "fix/auto-commit", "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/auto_commit/tests.rs"}]},
+        ]))
+        result, _ = self.triage(
+            "--pr", "4400", "--filterset", "test(=a_lagged_bus)",
+            env={"STUB_OPEN_PRS": str(open_prs), "STUB_MERGED_PR_LIST_FAIL": "rate limit exceeded"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: fails on main")
+        after_verdict = result.stdout.split("[flake-triage] verdict: fails on main", 1)[1]
+        warnings = [line for line in after_verdict.splitlines() if "WARNING:" in line]
+        self.assertEqual(len(warnings), 1, after_verdict)
+        self.assertIn("rate limit exceeded", warnings[0])
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4360", after_verdict)
 
 
 class MakeTargetTests(unittest.TestCase):
