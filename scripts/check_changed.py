@@ -28,6 +28,9 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shared_build_dir  # noqa: E402
+
 LABEL = "check-changed"
 
 FALLBACK_ROOT_FILES = frozenset({
@@ -261,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     if fmt_run.returncode != 0:
         return fmt_run.returncode
 
-    env = dict(os.environ)
+    env = shared_build_dir.prepare_env(dict(os.environ), intentd_dir)
     if compact:
         env["COMPACT"] = "1"
     for clippy_cmd in clippy_cmds:

@@ -1,0 +1,650 @@
+"""End-to-end and contract tests for shared Cargo build-dir worktree isolation."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import shared_build_dir  # noqa: E402
+from make_fixture_env import fixture_env  # noqa: E402
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _has_real_cargo() -> bool:
+    return shutil.which("cargo") is not None
+
+
+def _parse_cargo_artifact_freshness(stdout: str) -> dict[str, list[bool]]:
+    """Map crate target name -> list of `fresh` flags from `cargo --message-format=json`."""
+    freshness: dict[str, list[bool]] = {}
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target_name = msg.get("target", {}).get("name")
+        if isinstance(target_name, str) and isinstance(msg.get("fresh"), bool):
+            freshness.setdefault(target_name, []).append(msg["fresh"])
+    return freshness
+
+
+def _has_real_clippy() -> bool:
+    if not _has_real_cargo():
+        return False
+    run = subprocess.run(
+        ["cargo", "clippy", "--version"],
+        capture_output=True, text=True, check=False,
+    )
+    return run.returncode == 0
+
+
+def _cargo_base_env(*, xdg_cache: Path) -> dict[str, str]:
+    """Isolated test env that still finds the host's Cargo/rustup toolchain."""
+    env = fixture_env("CARGO_HOME", "RUSTUP_HOME", **GIT_ENV, XDG_CACHE_HOME=str(xdg_cache))
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    return env
+
+
+def _init_git(repo: Path, env: dict[str, str]) -> None:
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "base"],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            env=env, capture_output=True, text=True, check=True,
+        )
+
+
+def _write_rust_workspace(
+    wt: Path,
+    ext_dep: Path,
+    *,
+    core_lib_rs: str,
+    services_main_rs: str,
+    vendor_lib_rs: str | None = None,
+) -> None:
+    (wt / "crates" / "intent-core" / "src").mkdir(parents=True, exist_ok=True)
+    (wt / "crates" / "intent-services" / "src").mkdir(parents=True, exist_ok=True)
+
+    exclude_line = 'exclude = ["vendor/vend-dep"]\n' if vendor_lib_rs is not None else ""
+    (wt / "Cargo.toml").write_text(
+        f'[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n{exclude_line}'
+    )
+
+    core_deps = f'ext_dep = {{ path = "{ext_dep.as_posix()}", version = "0.1.0" }}\n'
+    if vendor_lib_rs is not None:
+        (wt / "vendor" / "vend-dep" / "src").mkdir(parents=True, exist_ok=True)
+        (wt / "vendor" / "vend-dep" / "Cargo.toml").write_text(
+            '[package]\nname = "vend_dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (wt / "vendor" / "vend-dep" / "src" / "lib.rs").write_text(vendor_lib_rs)
+        core_deps += 'vend_dep = { path = "../../vendor/vend-dep", version = "0.1.0" }\n'
+
+    (wt / "crates" / "intent-core" / "Cargo.toml").write_text(
+        '[package]\nname = "intent-core"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        f"[dependencies]\n{core_deps}"
+    )
+    (wt / "crates" / "intent-core" / "src" / "lib.rs").write_text(core_lib_rs)
+
+    (wt / "crates" / "intent-services" / "Cargo.toml").write_text(
+        '[package]\nname = "intent-services"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        '[dependencies]\nintent-core = { path = "../intent-core", version = "0.1.0" }\n'
+    )
+    (wt / "crates" / "intent-services" / "src" / "main.rs").write_text(services_main_rs)
+
+
+class SharedBuildDirContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="shared build's ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(os.path.realpath(self.temp.name))
+        self.cache = self.root / "cache"
+        self.wt_a = self.root / "wt's a" / "packages" / "intentd"
+        self.wt_b = self.root / "wt's b" / "packages" / "intentd"
+        self.wt_a.mkdir(parents=True)
+        self.wt_b.mkdir(parents=True)
+
+    def test_opt_outs_leave_env_unchanged(self) -> None:
+        base = {"HOME": str(self.root), "XDG_CACHE_HOME": str(self.cache), "PATH": "/usr/bin"}
+        for extra in (
+            {"SHARED_BUILD_DIR": "0"},
+            {"CI": "true"},
+            {"GITHUB_ACTIONS": "true"},
+            {"CARGO_TARGET_DIR": "/tmp/custom-target"},
+            {"CARGO_BUILD_TARGET_DIR": "/tmp/custom-build-target"},
+            {"CARGO_BUILD_BUILD_DIR": "/tmp/custom-build-dir"},
+            {"INTENTD_TARGET_DIR": "/tmp/custom-intentd-target"},
+        ):
+            with self.subTest(extra=extra):
+                before = {**base, **extra}
+                after = shared_build_dir.prepare_env(before, self.wt_a)
+                self.assertEqual(after, before)
+
+    def test_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
+        (self.wt_a / "vendor" / "pprof").mkdir(parents=True)
+        (self.wt_a / "vendor" / "pprof" / "lib.rs").write_text("pub fn p() {}\n")
+
+        first = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": "/usr/bin"},
+            self.wt_a,
+        )
+        second = shared_build_dir.prepare_env(first, self.wt_a)
+        self.assertEqual(first, second)
+        self.assertIn("/v-", first["CARGO_BUILD_BUILD_DIR"].replace("\\", "/"))
+        self.assertEqual(first["CARGO_BUILD_BUILD_DIR"].count("/v-"), 1)
+
+        # Simulate PARALLEL=1 appending /parallel-t8 onto the Makefile base.
+        parallel_base = Path(first["INTENT_SHARED_BUILD_BASE"]) / "parallel-t8"
+        parallel_env = {
+            **first,
+            "CARGO_BUILD_BUILD_DIR": str(parallel_base),
+        }
+        prepared_parallel = shared_build_dir.prepare_env(parallel_env, self.wt_a)
+        self.assertTrue(
+            prepared_parallel["CARGO_BUILD_BUILD_DIR"].startswith(str(parallel_base) + os.sep),
+            prepared_parallel["CARGO_BUILD_BUILD_DIR"],
+        )
+
+    def test_different_worktrees_get_distinct_keys_and_symlink_alias_shares_key(self) -> None:
+        alias = self.root / "alias-intentd"
+        alias.symlink_to(self.wt_a, target_is_directory=True)
+        self.assertEqual(
+            shared_build_dir.worktree_key(self.wt_a),
+            shared_build_dir.worktree_key(alias),
+        )
+        self.assertNotEqual(
+            shared_build_dir.worktree_key(self.wt_a),
+            shared_build_dir.worktree_key(self.wt_b),
+        )
+
+    def test_relative_rustc_workspace_wrapper_links_to_absolute_target(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX symlink wrapper shim test")
+        bin_dir = self.root / "fake-bin"
+        bin_dir.mkdir()
+        real_cargo = bin_dir / "cargo"
+        real_cargo.write_text(
+            "#!/bin/sh\n"
+            'printf "RWW=%s\\n" "$RUSTC_WORKSPACE_WRAPPER"\n'
+            'exec "$RUSTC_WORKSPACE_WRAPPER" --probe-ok\n'
+        )
+        real_cargo.chmod(0o755)
+
+        caller_cwd = self.root / "caller-cwd"
+        rel_dir = caller_cwd / "rel-tools"
+        rel_dir.mkdir(parents=True)
+        rel_wrapper = rel_dir / "clippy-driver"
+        rel_wrapper.write_text('#!/bin/sh\nprintf "INVOKED=%s\\n" "$*"\n')
+        rel_wrapper.chmod(0o755)
+
+        prepared = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            self.wt_a,
+        )
+
+        # Case 1: relative path with directory component (./rel-tools/clippy-driver)
+        run_rel = subprocess.run(
+            ["cargo", "check"],
+            cwd=caller_cwd,
+            env={**prepared, "RUSTC_WORKSPACE_WRAPPER": "./rel-tools/clippy-driver"},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_rel.returncode, 0, run_rel.stderr)
+        self.assertIn("INVOKED=--probe-ok", run_rel.stdout)
+        rww_line = next(line for line in run_rel.stdout.splitlines() if line.startswith("RWW="))
+        link_path = Path(rww_line.split("=", 1)[1])
+        self.assertEqual(link_path.name, "clippy-driver")
+        self.assertTrue(link_path.is_symlink())
+        target = os.readlink(link_path)
+        self.assertTrue(os.path.isabs(target), f"expected absolute symlink target, got {target!r}")
+        self.assertEqual(Path(target), rel_wrapper)
+
+        # Case 2: bare command name found through a relative PATH entry
+        run_rel_path = subprocess.run(
+            ["cargo", "check"],
+            cwd=caller_cwd,
+            env={
+                **prepared,
+                "PATH": f"{prepared['PATH']}{os.pathsep}rel-tools",
+                "RUSTC_WORKSPACE_WRAPPER": "clippy-driver",
+            },
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_rel_path.returncode, 0, run_rel_path.stderr)
+        self.assertIn("INVOKED=--probe-ok", run_rel_path.stdout)
+        rww_line2 = next(line for line in run_rel_path.stdout.splitlines() if line.startswith("RWW="))
+        link_path2 = Path(rww_line2.split("=", 1)[1])
+        self.assertEqual(link_path2.name, "clippy-driver")
+        self.assertEqual(Path(os.readlink(link_path2)), rel_wrapper)
+
+    def test_windows_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
+        (self.wt_a / "vendor" / "pprof").mkdir(parents=True)
+        (self.wt_a / "vendor" / "pprof" / "lib.rs").write_text("pub fn p() {}\n")
+
+        with mock.patch.object(shared_build_dir, "_is_windows", return_value=True):
+            first = shared_build_dir.prepare_env(
+                {"XDG_CACHE_HOME": str(self.cache), "PATH": "/usr/bin"},
+                self.wt_a,
+            )
+            second = shared_build_dir.prepare_env(first, self.wt_a)
+            self.assertEqual(first, second)
+            build_dir = first["CARGO_BUILD_BUILD_DIR"].replace("\\", "/")
+            self.assertEqual(build_dir.count("/v-"), 1, build_dir)
+            self.assertEqual(build_dir.count("{workspace-path-hash}"), 1, build_dir)
+            self.assertTrue(build_dir.endswith("/{workspace-path-hash}"), build_dir)
+
+            parallel_base = Path(first["INTENT_SHARED_BUILD_BASE"]) / "parallel-t8"
+            parallel_env = {**first, "CARGO_BUILD_BUILD_DIR": str(parallel_base)}
+            prepared_parallel = shared_build_dir.prepare_env(parallel_env, self.wt_a)
+            p_dir = prepared_parallel["CARGO_BUILD_BUILD_DIR"].replace("\\", "/")
+            self.assertTrue(p_dir.startswith(parallel_base.as_posix() + "/v-"), p_dir)
+            self.assertTrue(p_dir.endswith("/{workspace-path-hash}"), p_dir)
+
+    def test_nested_worktree_env_scrubs_parent_worktree_shim_and_wrapper(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX wrapper shim test")
+        bin_dir = self.root / "real-bin"
+        bin_dir.mkdir()
+        real_cargo = bin_dir / "cargo"
+        real_cargo.write_text(
+            "#!/bin/sh\n"
+            'printf "REAL_CARGO RWW=%s ARGS=%s\\n" "$RUSTC_WORKSPACE_WRAPPER" "$*"\n'
+        )
+        real_cargo.chmod(0o755)
+
+        env_a = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            self.wt_a,
+        )
+        # Simulate inheriting wt_a's PATH and RUSTC_WORKSPACE_WRAPPER (e.g. from a child process).
+        key_a = shared_build_dir.worktree_key(self.wt_a)
+        key_b = shared_build_dir.worktree_key(self.wt_b)
+        leaked_from_a = {
+            **env_a,
+            "RUSTC_WORKSPACE_WRAPPER": str(
+                Path(env_a["CARGO_BUILD_BUILD_DIR"]) / ".worktree-wrappers" / key_a / "rustc-workspace-wrapper"
+            ),
+        }
+        env_b = shared_build_dir.prepare_env(leaked_from_a, self.wt_b)
+        self.assertNotIn(key_a, env_b["PATH"])
+        self.assertIn(key_b, env_b["PATH"])
+        self.assertNotIn("RUSTC_WORKSPACE_WRAPPER", env_b)
+
+        run = subprocess.run(
+            ["cargo", "clippy", "--no-deps"],
+            cwd=self.wt_b, env=env_b, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f"/{key_b}/rustc-workspace-wrapper", run.stdout)
+        self.assertNotIn(key_a, run.stdout)
+
+    def test_vendor_key_detects_untracked_files_even_when_git_hides_untracked(self) -> None:
+        wt = self.root / "vendor-untracked"
+        (wt / "vendor" / "pprof").mkdir(parents=True)
+        (wt / "vendor" / "pprof" / "lib.rs").write_text("pub fn p() {}\n")
+        git_env = fixture_env(**GIT_ENV)
+        _init_git(wt, git_env)
+        subprocess.run(
+            ["git", "-C", str(wt), "config", "status.showUntrackedFiles", "no"],
+            env=git_env, check=True, capture_output=True,
+        )
+        clean_key = shared_build_dir.compute_vendor_key(wt)
+        self.assertIsNotNone(clean_key)
+        self.assertFalse(clean_key.startswith("dirty-"))
+
+        (wt / "vendor" / "pprof" / "extra.rs").write_text("pub fn extra() {}\n")
+        dirty_key = shared_build_dir.compute_vendor_key(wt)
+        self.assertIsNotNone(dirty_key)
+        self.assertTrue(dirty_key.startswith("dirty-"), dirty_key)
+        self.assertNotEqual(clean_key, dirty_key)
+
+    def test_split_bin_cargo_clippy_fallback_uses_path_only_for_real_binary(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX wrapper shim test")
+        cargo_dir = self.root / "split-cargo-bin"
+        clippy_dir = self.root / "split-clippy-bin"
+        cargo_dir.mkdir()
+        clippy_dir.mkdir()
+        # Non-shebang binary (copy of /bin/true or python executable) simulates compiled cargo.
+        fake_binary_cargo = cargo_dir / "cargo"
+        shutil.copy2(sys.executable, fake_binary_cargo)
+        clippy_stub = clippy_dir / "cargo-clippy"
+        clippy_stub.write_text('#!/bin/sh\nprintf "SPLIT_CLIPPY CARGO=%s ARGS=%s\\n" "$CARGO" "$*"\n')
+        clippy_stub.chmod(0o755)
+
+        prepared = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": f"{cargo_dir}:{clippy_dir}:/usr/bin:/bin"},
+            self.wt_a,
+        )
+        run = subprocess.run(
+            ["cargo", "clippy", "--no-deps"],
+            cwd=self.wt_a, env=prepared, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("SPLIT_CLIPPY ", run.stdout)
+        self.assertIn(shared_build_dir.worktree_key(self.wt_a), run.stdout)
+
+    def test_makefile_db_activates_only_shared_goals_and_ignores_junk_marker(self) -> None:
+        for goal, expect_active in (
+            ("build", True),
+            ("check", True),
+            ("check-changed", True),
+            ("clippy", True),
+            ("lint-sources", True),
+            ("dev-daemon", True),
+            ("test", False),
+            ("gate", False),
+            ("test-changed", False),
+        ):
+            with self.subTest(goal=goal):
+                env = fixture_env(
+                    XDG_CACHE_HOME=str(self.cache),
+                    INTENT_SHARED_BUILD_DIR="/nonexistent/make-fixture-junk",
+                )
+                run = subprocess.run(
+                    ["make", "-C", str(ROOT), "-pn", goal],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                active_line = "SHARED_BUILD_DIR_ACTIVE := 1"
+                if expect_active:
+                    self.assertIn(active_line, run.stdout)
+                else:
+                    self.assertNotIn(active_line, run.stdout)
+
+        # Recursive make (CARGO_BUILD_BUILD_DIR already set + INTENT_SHARED_BUILD_DIR=1) stays active.
+        env = fixture_env(
+            XDG_CACHE_HOME=str(self.cache),
+            CARGO_BUILD_BUILD_DIR=str(self.cache / "intent" / "cargo-build-dir"),
+            INTENT_SHARED_BUILD_DIR="1",
+        )
+        run = subprocess.run(
+            ["make", "-C", str(ROOT), "-pn", "check"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertIn("SHARED_BUILD_DIR_ACTIVE := 1", run.stdout)
+
+        # Explicit caller CARGO_BUILD_BUILD_DIR without INTENT_SHARED_BUILD_DIR=1 opts out.
+        env_explicit = fixture_env(
+            XDG_CACHE_HOME=str(self.cache),
+            CARGO_BUILD_BUILD_DIR=str(self.root / "caller-build"),
+            INTENT_SHARED_BUILD_DIR="/nonexistent/make-fixture-junk",
+        )
+        run_explicit = subprocess.run(
+            ["make", "-C", str(ROOT), "-pn", "check"],
+            env=env_explicit, capture_output=True, text=True, check=False,
+        )
+        self.assertNotIn("SHARED_BUILD_DIR_ACTIVE := 1", run_explicit.stdout)
+
+
+@unittest.skipUnless(_has_real_cargo(), "cargo is required for real shared build-dir tests")
+class SharedBuildDirRealCargoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="shared-cargo-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(os.path.realpath(self.temp.name))
+        self.cache = self.root / "cache"
+        self.ext_dep = self.root / "ext_dep"
+        (self.ext_dep / "src").mkdir(parents=True)
+        (self.ext_dep / "Cargo.toml").write_text(
+            '[package]\nname = "ext_dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (self.ext_dep / "src" / "lib.rs").write_text("pub fn base_value() -> i32 { 40 }\n")
+
+    def test_two_worktrees_divergent_intent_core_each_compile_own_source_and_share_ext_dep(self) -> None:
+        wt_a = self.root / "wt_a"
+        wt_b = self.root / "wt_b"
+        _write_rust_workspace(
+            wt_a,
+            self.ext_dep,
+            core_lib_rs=(
+                "pub fn setting_value(key: &str) -> String {\n"
+                '    format!("wt-a:{key}:{}", ext_dep::base_value())\n'
+                "}\n"
+            ),
+            services_main_rs=(
+                'fn main() {\n    println!("{}", intent_core::setting_value("k"));\n}\n'
+            ),
+        )
+        _write_rust_workspace(
+            wt_b,
+            self.ext_dep,
+            core_lib_rs=(
+                "pub fn setting_value(key: &str, scope: &str) -> String {\n"
+                '    format!("wt-b:{key}:{scope}:{}", ext_dep::base_value())\n'
+                "}\n"
+            ),
+            services_main_rs=(
+                'fn main() {\n    println!("{}", intent_core::setting_value("k", "s"));\n}\n'
+            ),
+        )
+
+        # Make wt_b's intent-core strictly newer than wt_a's (the exact condition
+        # where an unkeyed shared build-dir marks wt_a's intent-core Fresh and
+        # feeds wt_b's compiled artifact into wt_a's compile).
+        time.sleep(0.05)
+        (wt_b / "crates" / "intent-core" / "src" / "lib.rs").touch()
+
+        shared = self.root / "shared-build"
+        base_env = _cargo_base_env(xdg_cache=self.cache)
+
+        fresh_by_wt: dict[str, dict[str, list[bool]]] = {}
+        for wt in (wt_b, wt_a):
+            run = subprocess.run(
+                [
+                    sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                    "--intentd-dir", str(wt),
+                    "--build-dir", str(shared),
+                    "--force",
+                    "--",
+                    "cargo", "build", "-p", "intent-services", "--message-format=json",
+                ],
+                cwd=wt, env=base_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run.returncode, 0, f"{wt.name} build failed:\n{run.stderr}")
+            fresh_by_wt[wt.name] = _parse_cargo_artifact_freshness(run.stdout)
+
+        out_a = subprocess.check_output([str(wt_a / "target" / "debug" / "intent-services")], text=True).strip()
+        out_b = subprocess.check_output([str(wt_b / "target" / "debug" / "intent-services")], text=True).strip()
+        self.assertEqual(out_a, "wt-a:k:40")
+        self.assertEqual(out_b, "wt-b:k:s:40")
+
+        # Using Cargo's public JSON artifact stream (independent of build-dir internal layout):
+        # wt_b compiles ext_dep and intent-core; wt_a reuses ext_dep (fresh=True) on POSIX
+        # and compiles its own intent-core (fresh=False) instead of reusing wt_b's.
+        self.assertEqual(fresh_by_wt["wt_b"].get("ext_dep"), [False], fresh_by_wt["wt_b"])
+        self.assertEqual(fresh_by_wt["wt_b"].get("intent_core"), [False], fresh_by_wt["wt_b"])
+        self.assertEqual(fresh_by_wt["wt_a"].get("intent_core"), [False], fresh_by_wt["wt_a"])
+        if os.name != "nt":
+            self.assertEqual(fresh_by_wt["wt_a"].get("ext_dep"), [True], fresh_by_wt["wt_a"])
+
+        # Now edit ONLY intent-services in wt_a (leaving wt_a's intent-core OLDER
+        # than wt_b's build timestamp) and re-check wt_a.
+        time.sleep(0.05)
+        (wt_a / "crates" / "intent-services" / "src" / "main.rs").write_text(
+            'fn main() {\n    println!("edited:{}", intent_core::setting_value("k"));\n}\n'
+        )
+        recheck_a = subprocess.run(
+            [
+                sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                "--intentd-dir", str(wt_a),
+                "--build-dir", str(shared),
+                "--force",
+                "--",
+                "cargo", "check", "-p", "intent-services",
+            ],
+            cwd=wt_a, env=base_env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(recheck_a.returncode, 0, f"wt_a recheck failed:\n{recheck_a.stderr}")
+
+    @unittest.skipUnless(_has_real_clippy(), "cargo-clippy is required for clippy isolation test")
+    def test_two_worktrees_make_check_changed_clippy_isolation(self) -> None:
+        base_env = _cargo_base_env(xdg_cache=self.cache)
+        mono_a = self.root / "mono_a"
+        mono_b = self.root / "mono_b"
+
+        for mono in (mono_a, mono_b):
+            intentd = mono / "packages" / "intentd"
+            (mono / "scripts").mkdir(parents=True)
+            (intentd / "scripts").mkdir(parents=True)
+            shutil.copy(ROOT / "Makefile", mono / "Makefile")
+            for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py",
+                         "resumable_nextest.py", "shared_build_dir.py"):
+                shutil.copy(ROOT / "scripts" / name, mono / "scripts" / name)
+            shutil.copytree(
+                ROOT / "scripts" / "_vendor",
+                mono / "scripts" / "_vendor",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            edges = intentd / "scripts" / "changed-tests.sh"
+            edges.write_text("#!/usr/bin/env bash\nprintf 'intent-services\\tintent-core\\n'\n")
+            edges.chmod(0o755)
+            _write_rust_workspace(
+                intentd,
+                self.ext_dep,
+                core_lib_rs=(
+                    "pub fn resolve_setting(key: &str) -> i32 {\n"
+                    "    let _ = key;\n"
+                    "    ext_dep::base_value()\n"
+                    "}\n"
+                ),
+                services_main_rs=(
+                    'fn main() {\n    let _ = intent_core::resolve_setting("a");\n}\n'
+                ),
+            )
+            subprocess.run(
+                ["cargo", "generate-lockfile", "--offline"],
+                cwd=intentd, env=base_env, capture_output=True, text=True, check=True,
+            )
+            _init_git(intentd, base_env)
+
+        # Worktree B changes intent-core's signature (1 arg -> 2 args) and updates intent-services.
+        time.sleep(0.05)
+        (mono_b / "packages" / "intentd" / "crates" / "intent-core" / "src" / "lib.rs").write_text(
+            "pub fn resolve_setting(key: &str, scope: &str) -> i32 {\n"
+            "    let _ = (key, scope);\n"
+            "    ext_dep::base_value() + 1\n"
+            "}\n"
+        )
+        (mono_b / "packages" / "intentd" / "crates" / "intent-services" / "src" / "main.rs").write_text(
+            'fn main() {\n    let _ = intent_core::resolve_setting("a", "b");\n}\n'
+        )
+
+        # Worktree A edits ONLY intent-services (leaving intent-core at base with OLDER mtime).
+        (mono_a / "packages" / "intentd" / "crates" / "intent-services" / "src" / "main.rs").write_text(
+            'fn main() {\n    let _ = intent_core::resolve_setting("only-in-a");\n}\n'
+        )
+
+        # Run real `make check-changed` in B, then A, sharing XDG_CACHE_HOME.
+        clippy_stderr: dict[str, str] = {}
+        for label, mono in (("wt_b", mono_b), ("wt_a", mono_a)):
+            run = subprocess.run(
+                ["make", "--no-print-directory", "-C", str(mono), "check-changed", "COMPACT=0"],
+                env=base_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run.returncode, 0, f"{label} make check-changed failed:\n{run.stdout}\n{run.stderr}")
+            clippy_stderr[label] = run.stderr
+
+        # Independent of Cargo's internal build-dir layout:
+        # wt_b checks ext_dep and intent-core; wt_a compiles its own intent-core
+        # without re-checking shared ext_dep.
+        self.assertIn("Checking ext_dep ", clippy_stderr["wt_b"])
+        self.assertIn("Checking intent-core ", clippy_stderr["wt_b"])
+        self.assertIn("Checking intent-core ", clippy_stderr["wt_a"])
+        if os.name != "nt":
+            self.assertNotIn("Checking ext_dep ", clippy_stderr["wt_a"])
+
+        # Verify clippy actually enforces -D warnings through the per-worktree symlink.
+        (mono_a / "packages" / "intentd" / "crates" / "intent-services" / "src" / "main.rs").write_text(
+            'fn val() -> i32 {\n    return intent_core::resolve_setting("lint");\n}\n'
+            'fn main() {\n    let _ = val();\n}\n'
+        )
+        lint_fail = subprocess.run(
+            ["make", "--no-print-directory", "-C", str(mono_a), "check-changed", "COMPACT=0"],
+            env=base_env, capture_output=True, text=True, timeout=120,
+        )
+        self.assertNotEqual(lint_fail.returncode, 0, "clippy -D warnings did not catch needless_return")
+        self.assertIn("needless_return", lint_fail.stderr + lint_fail.stdout)
+
+    def test_vendor_path_crates_share_when_identical_and_isolate_when_divergent(self) -> None:
+        wt_a = self.root / "vend_a"
+        wt_b = self.root / "vend_b"
+        base_vendor = 'pub fn tag() -> &\'static str {\n    "v1"\n}\n'
+        _write_rust_workspace(
+            wt_a,
+            self.ext_dep,
+            core_lib_rs='pub fn label() -> &\'static str {\n    vend_dep::tag()\n}\n',
+            services_main_rs='fn main() {\n    println!("{}", intent_core::label());\n}\n',
+            vendor_lib_rs=base_vendor,
+        )
+        _write_rust_workspace(
+            wt_b,
+            self.ext_dep,
+            core_lib_rs='pub fn label() -> &\'static str {\n    vend_dep::tag()\n}\n',
+            services_main_rs='fn main() {\n    println!("{}", intent_core::label());\n}\n',
+            vendor_lib_rs=base_vendor,
+        )
+        base_env = _cargo_base_env(xdg_cache=self.cache)
+        _init_git(wt_a, base_env)
+        _init_git(wt_b, base_env)
+
+        # Identical vendor/ trees share the exact same v-<hash> build dir.
+        env_a = shared_build_dir.prepare_env(base_env, wt_a)
+        env_b = shared_build_dir.prepare_env(base_env, wt_b)
+        self.assertEqual(env_a["CARGO_BUILD_BUILD_DIR"], env_b["CARGO_BUILD_BUILD_DIR"])
+
+        # Divergent vendor/ crate signature in wt_b isolates into a distinct v-<hash> build dir.
+        time.sleep(0.05)
+        (wt_b / "vendor" / "vend-dep" / "src" / "lib.rs").write_text(
+            'pub fn tag(_extra: i32) -> &\'static str {\n    "v2"\n}\n'
+        )
+        (wt_b / "crates" / "intent-core" / "src" / "lib.rs").write_text(
+            'pub fn label() -> &\'static str {\n    vend_dep::tag(1)\n}\n'
+        )
+        env_b_dirty = shared_build_dir.prepare_env(base_env, wt_b)
+        self.assertNotEqual(env_a["CARGO_BUILD_BUILD_DIR"], env_b_dirty["CARGO_BUILD_BUILD_DIR"])
+
+        for wt in (wt_b, wt_a):
+            run = subprocess.run(
+                [
+                    sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                    "--intentd-dir", str(wt),
+                    "--",
+                    "cargo", "build", "-p", "intent-services",
+                ],
+                cwd=wt, env=base_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run.returncode, 0, f"{wt.name} vendor build failed:\n{run.stderr}")
+
+        out_a = subprocess.check_output([str(wt_a / "target" / "debug" / "intent-services")], text=True).strip()
+        out_b = subprocess.check_output([str(wt_b / "target" / "debug" / "intent-services")], text=True).strip()
+        self.assertEqual(out_a, "v1")
+        self.assertEqual(out_b, "v2")
+
+
+if __name__ == "__main__":
+    unittest.main()

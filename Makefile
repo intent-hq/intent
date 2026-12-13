@@ -69,17 +69,26 @@ INTENTD_ABS = $(if $(filter /%,$(firstword $(INTENTD_DIR))),$(INTENTD_DIR),$(CUR
 # sets an explicit target/build dir, or via SHARED_BUILD_DIR=0.
 SHARED_BUILD_DIR ?= 1
 SHARED_BUILD_DIR_GOALS := all build build-intentd check check-changed clippy clippy-postgres lint-sources dev-daemon dev-sandbox-stack live-rig
+SHARED_BUILD_DIR_ACTIVE :=
 ifeq ($(CI)$(GITHUB_ACTIONS),)
 ifneq ($(SHARED_BUILD_DIR),0)
 ifeq ($(filter-out $(SHARED_BUILD_DIR_GOALS),$(or $(MAKECMDGOALS),all)),)
 ifeq ($(CARGO_BUILD_BUILD_DIR)$(CARGO_TARGET_DIR)$(CARGO_BUILD_TARGET_DIR),)
 ifneq ($(or $(XDG_CACHE_HOME),$(HOME)),)
 export CARGO_BUILD_BUILD_DIR := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/intent/cargo-build-dir
+export INTENT_SHARED_BUILD_DIR := 1
+SHARED_BUILD_DIR_ACTIVE := 1
+endif
+else ifeq ($(INTENT_SHARED_BUILD_DIR),1)
+SHARED_BUILD_DIR_ACTIVE := 1
 endif
 endif
 endif
 endif
-endif
+# Per-worktree isolation for workspace and vendored path crates inside the
+# shared Cargo build dir (scripts/shared_build_dir.py); expands only when
+# SHARED_BUILD_DIR is active, with no parse-time side effects.
+SHARED_BUILD_CARGO = $(if $(SHARED_BUILD_DIR_ACTIVE),python3 -S -B "$(CURDIR)/scripts/shared_build_dir.py" --intentd-dir "$(INTENTD_ABS)" --)
 
 # PARALLEL=1: opt-in rustc parallel front end (-Zthreads=PARALLEL_THREADS,
 # default 8) for intentd's own crates in local debug builds, through the
@@ -781,7 +790,7 @@ update: ## git pull --rebase monorepo + each submodule onto its .gitmodules bran
 build: build-intentd ## Build the Rust workspace (packages/intentd)
 
 build-intentd: ensure-intentd-submodule
-	cd $(INTENTD_DIR) && bash "$(CURDIR)/scripts/with-sccache.sh" cargo build --workspace --jobs $(BUILD_JOBS)
+	cd $(INTENTD_DIR) && bash "$(CURDIR)/scripts/with-sccache.sh" $(SHARED_BUILD_CARGO) cargo build --workspace --jobs $(BUILD_JOBS)
 
 # Intent runs this (.intent/config.json cacheWarmScript) in a fresh clone of its
 # repo cache, so copy-on-write workspace checkouts start with FE deps and a
@@ -795,8 +804,8 @@ fmt: ensure-intentd-submodule ## cargo fmt --check
 # The second pass mirrors intentd CI's Clippy step: default-feature clippy never
 # compiles intentd tests behind repository-test-fixtures (intentd#3846).
 clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, plus intentd tests with repository-test-fixtures
-	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy --workspace --all-targets --jobs $(BUILD_JOBS) -- -D warnings
-	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd --tests --features repository-test-fixtures --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy --workspace --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd --tests --features repository-test-fixtures --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI store-postgres's two Clippy steps. The
 # workspace clippy builds intent-store without its `postgres` feature, so the
@@ -809,8 +818,8 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # --no-deps as CI does, since the workspace pass lints the other members in
 # their shipped feature set.
 clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
-	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
-	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a
@@ -872,7 +881,7 @@ check-macos: ensure-intentd-submodule ## cargo check + clippy for macOS (aarch64
 # job so local gates match CI. Arm the shared test-only caller policy at the
 # child boundary, including compact mode; do not export it to build/dev targets.
 lint-sources: ensure-intentd-submodule ## Run every intentd source lint (tests/*_lint.rs in any intentd crate)
-	cd "$(INTENTD_DIR)" && bash scripts/with-test-policy.sh $(COMPACT_CARGO) cargo test --workspace --test '*_lint' --jobs $(BUILD_JOBS)
+	cd "$(INTENTD_DIR)" && bash scripts/with-test-policy.sh $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo test --workspace --test '*_lint' --jobs $(BUILD_JOBS)
 
 # Deprecated aliases of lint-sources, kept for one release so existing local
 # scripts keep working; each now runs the full source-lint set.
@@ -1016,7 +1025,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.10+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_shared_build_dir scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1552,9 +1561,17 @@ dev-daemon: ensure-intentd-submodule ## Dev seat: intentd on isolated data dir, 
 	# INTENTD_LEGACY_IMPORT_ROOTS="" disables the legacy import hook: the dev
 	# seat starts with a fresh $(DEV_DATA_DIR) DB, so first boot would otherwise
 	# scan the shared ~/intent/workspaces root.
-	INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
-		INTENTD_LEGACY_IMPORT_ROOTS="" \
-		cargo run -p intentd --manifest-path $(INTENTD_DIR)/Cargo.toml -- serve --insecure
+	if [ -n "$(SHARED_BUILD_DIR_ACTIVE)" ]; then \
+		$(SHARED_BUILD_CARGO) cargo build -p intentd --manifest-path "$(INTENTD_DIR)/Cargo.toml" --jobs $(BUILD_JOBS) && \
+		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
+			INTENTD_LEGACY_IMPORT_ROOTS="" \
+			env -u CARGO_BUILD_BUILD_DIR -u INTENT_SHARED_BUILD_DIR -u INTENT_SHARED_BUILD_BASE -u RUSTC_WORKSPACE_WRAPPER \
+			"$(INTENTD_DIR)/target/debug/intentd" serve --insecure; \
+	else \
+		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
+			INTENTD_LEGACY_IMPORT_ROOTS="" \
+			cargo run -p intentd --manifest-path "$(INTENTD_DIR)/Cargo.toml" -- serve --insecure; \
+	fi
 
 release-daemon: ensure-intentd-submodule ## Release-state debug seat: intentd on real data dir, UDS-always, no --insecure
 	# Runs intentd against its DEFAULT data dir (no dev override): Config::resolve picks

@@ -558,12 +558,21 @@ def build_intentd(args: argparse.Namespace) -> Path:
         not build_env.get("CI")
         and not build_env.get("GITHUB_ACTIONS")
         and build_env.get("SHARED_BUILD_DIR", "1") != "0"
-        and not build_env.get("CARGO_BUILD_BUILD_DIR")
-        and not os.environ.get("INTENTD_TARGET_DIR")
-        and not os.environ.get("CARGO_TARGET_DIR")
+        and (
+            build_env.get("INTENT_SHARED_BUILD_DIR") == "1"
+            or (
+                not build_env.get("CARGO_BUILD_BUILD_DIR")
+                and not os.environ.get("INTENTD_TARGET_DIR")
+                and not os.environ.get("CARGO_TARGET_DIR")
+                and not os.environ.get("CARGO_BUILD_TARGET_DIR")
+            )
+        )
     ):
-        cache_base = build_env.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-        build_env["CARGO_BUILD_BUILD_DIR"] = str(Path(cache_base) / "intent" / "cargo-build-dir")
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import shared_build_dir
+        build_env = shared_build_dir.prepare_env(build_env, source, force=True)
     built = subprocess.run(
         ["cargo", "build", "-p", "intentd", "--manifest-path", str(source / "Cargo.toml"),
          "--jobs", str(args.build_jobs), *flags],

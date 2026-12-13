@@ -17,10 +17,11 @@ class LocalCache(unittest.TestCase):
             for name, script in {
                 'cargo': '#!/bin/sh\nprintf "wrapper=%s\\nendpoint=%s\\n" "$RUSTC_WRAPPER" "$SCCACHE_WEBDAV_ENDPOINT"\n',
                 'bash': '#!/bin/sh\nexec /bin/bash "$@"\n',
+                'python3': f'#!/bin/sh\nexec "{sys.executable}" "$@"\n',
                 **({'sccache': '#!/bin/sh\nexit 0\n'} if binary else {}),
             }.items():
                 p=root/name;p.write_text(script);p.chmod(0o755)
-            env=fixture_env(PATH=temp)
+            env=fixture_env(PATH=temp,XDG_CACHE_HOME=str(root/'cache'))
             if configured:env.update(SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com',SCCACHE_WEBDAV_TOKEN='fixture-secret')
             if wrapper is not None:env['RUSTC_WRAPPER']=wrapper
             if disabled:env['INTENT_SCCACHE_DISABLED']='1'

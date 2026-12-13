@@ -85,7 +85,7 @@ class CheckChangedFixture(unittest.TestCase):
         (self.intentd / "scripts").mkdir(parents=True)
 
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
-        for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py", "resumable_nextest.py"):
+        for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py", "resumable_nextest.py", "shared_build_dir.py"):
             shutil.copy(ROOT / "scripts" / name, self.root / "scripts" / name)
         shutil.copytree(
             ROOT / "scripts" / "_vendor",
