@@ -159,6 +159,18 @@ capability, independently of numeric version.
 contract in [§5.5b](./agent-workers.md), not process liveness or exit evidence.
 Provider-session support is reported independently; older daemons omit this flag.
 
+**Single-RPC workspace creation.** Exact integer
+`server.capabilities.workspaceCreateAtomic: 1`, also returned by
+`system.capabilities`, advertises the complete single-RPC
+[`workspace.create`](./workspace.md#51-workspace) contract:
+`initialAgent.attachments` (inline `data`, host-local `sourcePath`, or
+pre-uploaded `uploadId` from `file.attachmentUpload.begin { purpose: "workspace-create" }`),
+`importSession` (with optional prompt, context references, and attachments,
+returning `importedSession`), `prNumber`, `pullSourceBranch`, and
+`error.data.workspace` / `error.data.initialAgent` on `launch-failed`. Clients
+use the single-RPC flow only when exact integer `1` is present; older daemons
+omit it and keep the legacy multi-step fallback.
+
 **Service readiness (prepared additive extension).**
 `server.capabilities.scriptReadiness: 1` advertises the complete persisted
 health/pattern readiness contract in
