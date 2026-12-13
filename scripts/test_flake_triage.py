@@ -491,20 +491,57 @@ class TestSourceFileTests(unittest.TestCase):
     def test_missing_or_escaping_paths_are_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
             outer = Path(directory)
-            (outer / "outside.rs").write_text("// outside\n")
+            (outer / "outside.rs").write_text("#[test]\nfn t() {}\n")
             repo = outer / "intentd"
             target = repo / "crates/a/src/lib.rs"
             target.parent.mkdir(parents=True)
             target.write_text('#[path = "../../../../outside.rs"]\nmod escaped;\n')
-            self.assertEqual(triage.test_source_file(repo, "a", "escaped::t"), "crates/a/src/lib.rs")
+            self.assertIsNone(triage.test_source_file(repo, "a", "escaped::t"))
             self.assertIsNone(triage.test_source_file(repo, "missing", "x::t"))
 
-    def test_source_files_fall_back_across_roots_and_deduplicate(self):
+    def test_include_macro_resolves_included_test_file(self):
+        files = {
+            "crates/intent-svc-runtime/src/lib.rs": "mod script_ops;\n",
+            "crates/intent-svc-runtime/src/script_ops.rs":
+                '#[cfg(test)]\nmod tests {\n    include!("script_ops/cwd_tests.rs");\n}\n',
+            "crates/intent-svc-runtime/src/script_ops/cwd_tests.rs": "#[test]\nfn inherits_cwd() {}\n",
+        }
+        self.assertEqual(
+            self.resolve(files, "intent-svc-runtime", "script_ops::tests::inherits_cwd"),
+            "crates/intent-svc-runtime/src/script_ops/cwd_tests.rs")
+
+    def test_source_files_resolve_across_revisions_without_stopping_at_unverified_ancestors(self):
         with tempfile.TemporaryDirectory() as directory:
             main_root, pr_root = Path(directory) / "main", Path(directory) / "pr"
-            for root, rel in ((main_root, "crates/a/tests/one.rs"), (pr_root, "crates/a/tests/two.rs")):
-                (root / rel).parent.mkdir(parents=True, exist_ok=True)
-                (root / rel).write_text("#[test]\nfn t() {}\n")
+            files = {
+                main_root: {
+                    "crates/a/src/lib.rs": "mod existing;\n",
+                    "crates/a/src/existing.rs": "mod tests { #[test] fn moved() {} }\n",
+                    "crates/a/tests/one.rs": "#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n",
+                },
+                pr_root: {
+                    "crates/a/src/lib.rs": "mod existing;\nmod added_in_pr;\n",
+                    "crates/a/src/existing.rs": "#[cfg(test)]\nmod tests;\n",
+                    "crates/a/src/existing/tests.rs": "#[test]\nfn moved() {}\n",
+                    "crates/a/src/added_in_pr.rs": "#[cfg(test)]\nmod tests { #[test] fn pr_only() {} }\n",
+                    "crates/a/tests/one.rs": "#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n",
+                    "crates/a/tests/two.rs": "#[test]\nfn t3() {}\n",
+                },
+            }
+            for root, tree in files.items():
+                for rel, text in tree.items():
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / rel).write_text(text)
+            # On main, crates/a/src/lib.rs exists but does not define added_in_pr; must not return lib.rs.
+            self.assertIsNone(triage.test_source_file(main_root, "a", "added_in_pr::tests::pr_only"))
+            self.assertEqual(
+                triage.test_source_files([main_root, pr_root], [("a", "added_in_pr::tests::pr_only")]),
+                ["crates/a/src/added_in_pr.rs"])
+            # A test moved from inline existing.rs on main to existing/tests.rs on PR collects both locations.
+            self.assertEqual(
+                triage.test_source_files([main_root, pr_root], [("a", "existing::tests::moved")]),
+                ["crates/a/src/existing.rs", "crates/a/src/existing/tests.rs"])
+            # Deduplication preserves first-seen order across roots.
             resolved = triage.test_source_files(
                 [main_root, pr_root],
                 [("a::one", "t1"), ("a::one", "t2"), ("a::two", "t3"), ("a::gone", "t4")])
@@ -1199,6 +1236,36 @@ wait
         self.assertEqual(len(warnings), 1, after_verdict)
         self.assertIn("rate limit exceeded", warnings[0])
         self.assertIn("https://github.com/intent-hq/intentd/pull/4360", after_verdict)
+
+    def test_overlapping_pr_found_for_module_present_only_on_pr_side(self):
+        pr_test = "intent-services new_mod::tests::new_flake"
+        main = self.commit({
+            "absent": "",
+            "crates/intent-services/src/lib.rs": "mod existing;\n",
+        }, "main without new_mod")
+        pr = self.commit({
+            "absent": None,
+            "flaky": f"{pr_test} 10\n",
+            "crates/intent-services/src/lib.rs": "mod existing;\nmod new_mod;\n",
+            "crates/intent-services/src/new_mod.rs": "#[cfg(test)]\nmod tests { #[test] fn new_flake() {} }\n",
+        }, "pr adds new_mod", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4420/head")
+        open_prs = self.tmp / "open_prs.json"
+        open_prs.write_text(json.dumps([
+            {"number": 4421, "title": "fix(new_mod): stabilize new_flake",
+             "url": "https://github.com/intent-hq/intentd/pull/4421", "state": "OPEN", "isDraft": False,
+             "headRefName": "fix/new-mod", "isCrossRepository": False, "mergedAt": None,
+             "files": [{"path": "crates/intent-services/src/new_mod.rs"}]},
+        ]))
+        result, _ = self.triage(
+            "--pr", "4420", "--filterset", "test(=new_flake)",
+            env={"STUB_OPEN_PRS": str(open_prs)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        after_verdict = result.stdout.split("[flake-triage] verdict: caused by this PR", 1)[1]
+        self.assertIn("https://github.com/intent-hq/intentd/pull/4421", after_verdict)
+        report, _ = self.report(result)
+        self.assertEqual(report["test_files"], ["crates/intent-services/src/new_mod.rs"])
+        self.assertEqual([item["number"] for item in report["overlapping_prs"]], [4421])
 
 
 class MakeTargetTests(unittest.TestCase):

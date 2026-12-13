@@ -249,6 +249,21 @@ def filterset_for(tests: list[tuple[str, str]]) -> str:
     return " | ".join(f"(binary_id(={binary}) & test(={test}))" for binary, test in tests)
 
 
+INCLUDE_RE = re.compile(r'\binclude!\s*\(\s*"([^"]+)"\s*\)')
+
+
+def _strip_line_comments(text: str) -> str:
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _has_inline_module(code: str, module: str) -> bool:
+    return bool(re.search(rf"\bmod\s+{re.escape(module)}\s*\{{", code))
+
+
+def _contains_ident(code: str, name: str) -> bool:
+    return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b", code))
+
+
 def _path_attr(text: str, module: str) -> str | None:
     pattern = re.compile(
         r'#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:(?:#\[[^\n]*\]|//[^\n]*)\s*)*'
@@ -296,8 +311,11 @@ def test_source_file(intentd: Path, binary: str, test: str) -> str | None:
             return None
         return resolved if resolved.is_file() and resolved.is_relative_to(root) else None
 
-    for seg in test.split("::")[:-1]:
+    parts = test.split("::")
+    module_segs, test_fn = parts[:-1], parts[-1]
+    for seg in module_segs:
         text = current.read_text(encoding="utf-8", errors="replace")
+        code = _strip_line_comments(text)
         if is_root or current.name == "mod.rs":
             base_dirs = [current.parent]
             if is_root and current.stem not in ("lib", "main"):
@@ -321,26 +339,39 @@ def test_source_file(intentd: Path, binary: str, test: str) -> str | None:
                 if nxt is not None:
                     break
         if nxt is None:
+            if not _has_inline_module(code, seg):
+                return None
             inline.append(seg)
         else:
             current = nxt
             is_root = False
             inline = []
+
     resolved = within_repo(current)
-    return resolved.relative_to(root).as_posix() if resolved is not None else None
+    if resolved is None:
+        return None
+    code = _strip_line_comments(resolved.read_text(encoding="utf-8", errors="replace"))
+    if _contains_ident(code, test_fn):
+        return resolved.relative_to(root).as_posix()
+    for rel in INCLUDE_RE.findall(code):
+        included = within_repo(resolved.parent / rel)
+        if included is None:
+            continue
+        inc_code = _strip_line_comments(included.read_text(encoding="utf-8", errors="replace"))
+        if _contains_ident(inc_code, test_fn):
+            return included.relative_to(root).as_posix()
+    return None
 
 
 def test_source_files(roots: list[Path], tests: list[tuple[str, str]]) -> list[str]:
-    """Unique repo-relative source files for `tests`, checking `roots` in priority order."""
+    """Unique repo-relative source files for `tests`, collecting verified locations across `roots`."""
     existing_roots = [root for root in roots if root.is_dir()]
     found: list[str] = []
     for binary, test in tests:
         for root in existing_roots:
             path = test_source_file(root, binary, test)
-            if path:
-                if path not in found:
-                    found.append(path)
-                break
+            if path and path not in found:
+                found.append(path)
     return found
 
 
@@ -1090,7 +1121,8 @@ def run_triage(
     say(f"verdict: {final}")
 
     target_pairs = failing_test_pairs(tests, names, list(run_tests))
-    test_files = test_source_files([root / role for role in ROLES] + [src], target_pairs)
+    worktree_roots = [root / role for role in ROLES]
+    test_files = test_source_files(worktree_roots, target_pairs) or test_source_files([src], target_pairs)
     if test_files:
         overlaps, overlap_warning = find_overlapping_prs(
             repo, test_files, own_pr=int(args.pr) if args.pr else None, own_branch=args.branch or None)
