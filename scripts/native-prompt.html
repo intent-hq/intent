@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next message preview</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.55 system-ui; }
+  body { margin: 0; background: light-dark(#fafafa,#18191b); color: light-dark(#222,#ededee); }
+  main { max-width: 660px; margin: 7vh auto; padding: 0 24px; }
+  header, footer { display:flex; align-items:center; gap:10px; font-size:14px; }
+  header { justify-content:space-between; }
+  small, footer, textarea::placeholder { color: light-dark(#65656b,#a4a5ac); opacity:1; }
+  #answer { font: 13px/1.6 monospace; }
+  p { margin: 32px 0; overflow-wrap:anywhere; white-space:pre-wrap; }
+  #prompt { margin-left:auto; width:fit-content; padding:12px 18px; border-radius:18px; background:#8882; }
+  section { padding:16px; border:1px solid #8887; border-radius:16px; background:light-dark(white,#242528); }
+  textarea { width:100%; font:inherit; background:none; border:none; padding:0; outline:none; field-sizing:content; resize:none; }
+  section:focus-within { border-color:#888; }
+  footer { margin-top:18px; min-height:28px; flex-wrap:wrap; }
+  button { font:inherit; color:inherit; border:0; background:none; cursor:pointer; }
+  button:hover { color:CanvasText; }
+  kbd { border:1px solid #8886; padding:1px 5px; border-radius:5px; }
+  #reset { margin-left:auto; }
+</style>
+<main>
+  <header><strong id="provider"></strong><small>Next message preview</small></header>
+  <p id="prompt"></p>
+  <p id="answer"></p>
+  <section>
+    <textarea aria-label="Message draft" autofocus></textarea>
+    <footer>
+      <span id="actions">
+        <button id="accept"><kbd>Tab</kbd> Accept</button>
+        <button id="dismiss"><kbd>Esc</kbd> Dismiss</button>
+      </span>
+      <button id="reset">Replay</button>
+    </footer>
+  </section>
+</main>
+<script>
+  const data = /*DATA*/null;
+  const get = id => document.getElementById(id);
+  const draft = document.querySelector('textarea');
+  for (const key of ['provider','prompt','answer']) get(key).textContent = data?.[key] ?? '';
+  get('provider').textContent = data?.provider === 'claude' ? 'Claude Code' : 'Codex';
+  get('answer').textContent = get('answer').textContent.replace(/^`{3}\w*\n|\n`{3}$/g, '');
+  let dismissed = false;
+  function render() {
+    const visible = !!data?.suggestion && !dismissed && !draft.value;
+    draft.placeholder = visible ? data.suggestion : 'Write a message…';
+    get('actions').hidden = !visible;
+  }
+  function choose(accept) {
+    if (get('actions').hidden || draft.value) return;
+    if (accept) draft.value = data.suggestion;
+    dismissed = true;
+    render();
+    draft.focus();
+  }
+  draft.oninput = render;
+  draft.onkeydown = event => {
+    if (event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+        get('actions').hidden || !['Tab','Escape'].includes(event.key)) return;
+    event.preventDefault();
+    choose(event.key === 'Tab');
+  };
+  get('accept').onclick = () => choose(true);
+  get('dismiss').onclick = () => choose(false);
+  get('reset').onclick = () => {
+    dismissed = false;
+    draft.value = '';
+    render();
+    draft.focus();
+  };
+  render();
+</script>
