@@ -1536,6 +1536,17 @@ No field, method, event or error code changes, and there is no public protocol
 version bump; clients read the result on the `updateDefault` reply and the next
 `providers.profiles.list`.
 
+**Remote compatibility requires a `set` environment variable (behaviour change, no capability).**
+[Remote compatibility](./methods/provider-profiles.md#remote-compatibility) now
+requires at least one `kind: "set"` entry in `env` for both profiles and Default
+configurations. `RemoteIncompatibility.reason` (already an open enum) gains
+`no-env`, and `create`, `update` and `updateDefault` reject
+`remoteCompatible: true` without a `set` entry with field error `remote-no-env`.
+Removing the last `set` entry unmarks the configuration in the same commit, and
+startup migration clears any stale `true` choice on a configuration with no
+`set` entry. No methods, events or numeric codes change, and there is no public
+protocol version bump.
+
 **Daemon-link traffic capture — capability `remoteLinkTraffic: 1` (additive).**
 [Link traffic capture](./methods/nodes.md#link-traffic-capture) lets the owner
 record a daemon's executor-link frames in both directions. It adds three

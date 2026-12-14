@@ -1096,15 +1096,15 @@ providers each machine offers follows
 | Selected | Marked | Result on a remote machine |
 | --- | --- | --- |
 | A profile | Yes | Its environment is sent as `profileEnv`. The provider's CLI must be installed there. |
-| A profile | No | Refused: `profile-not-remote-compatible`, reason `not-marked` (or `account-folder` when it sets one). |
-| The Default | Yes | Its overrides are sent. With none, nothing is sent and the machine's own sign-in runs it, as in the next row. |
+| A profile | No | Refused: `profile-not-remote-compatible`, reason `not-marked` (or `account-folder` when it sets one, or `no-env` when it sets no environment variables). |
+| The Default | Yes | Its overrides are sent (a marked Default always has at least one `set` entry). |
 | The Default | No | Nothing is sent. The machine's own sign-in runs it, if the provider is detected and not disabled there. A machine whose sign-in is `unknown` is still tried. On a `signed-out` or `auth-failed` one, admission [auto-picks](./provider-profiles.md#remote-auto-pick) the first marked profile of that provider; with none it is refused with `machine-not-signed-in`. |
 | A provider without profiles (for example Unsloth) | — | Allowed. Nothing is sent. The model must be on that machine's own list (`model-unavailable` otherwise). |
-| Anything, on a [cloud machine](#placement-on-e2b) (E2B, Northflank, Agent37 or Vercel) | — | Must send a `profileEnv` (`cloud-profile-required` otherwise, as today), and a profile or Default must also be marked. The machine's own sign-in never applies, because a cloud machine has no sign-in. A plain Default that cannot run there [auto-picks](./provider-profiles.md#remote-auto-pick) the first marked profile that sends a set variable. |
+| Anything, on a [cloud machine](#placement-on-e2b) (E2B, Northflank, Agent37 or Vercel) | — | Must send a `profileEnv` (`cloud-profile-required` otherwise, as today), and a profile or Default must also be marked (which requires at least one `set` entry). The machine's own sign-in never applies, because a cloud machine has no sign-in. A plain Default that cannot run there [auto-picks](./provider-profiles.md#remote-auto-pick) the first marked profile. |
 
-A **machine sign-in launch** is a launch of the bare `codex` or `claude-code`
-reference that sends nothing: an unmarked Default, or a marked Default with no
-overrides. Only these launches get `machine-not-signed-in`.
+A **machine sign-in launch** is a launch of a bare provider Default reference that
+sends nothing (any Default that is not marked `remoteCompatible: true`). Only
+these launches get `machine-not-signed-in`.
 
 The same rules apply to every route that starts or switches a remote agent's
 provider: `agent.create`, `agent.delegate` (single and [batch](#batch-placement)),
@@ -2871,12 +2871,13 @@ when a new site is added without the gate. Stdio MCP servers are not provider
 runs: agents' MCP servers already run on their machine
 ([user MCP servers](../node-link.md#user-mcp-servers-nodeprotocol-11)).
 
-**Profiles.** On an orchestrator every profile, and every Default with
-overrides, counts as
-[remote-compatible](./provider-profiles.md#remote-compatibility) without the
-mark; reason `not-marked` never fires. Account-folder configurations stay
-refused with reason `account-folder`. The stored `remoteCompatible` values are
-not changed, so switching back to `regular` restores them.
+**Profiles.** On an orchestrator every profile and Default with at least one
+`set` entry and no [account folder](./provider-profiles.md#account-folders)
+counts as [remote-compatible](./provider-profiles.md#remote-compatibility)
+without the mark; reason `not-marked` never fires. Account-folder configurations
+stay refused with reason `account-folder`, and configurations with no `set`
+entry read `no-env`. The stored `remoteCompatible` values are not changed, so
+switching back to `regular` restores them.
 
 **Not changed.** Hooks, scripts started by the app, PR and review monitors,
 the workspace worktree and git (used to prepare remote checkouts) stay on the
@@ -3444,8 +3445,8 @@ interface ProfileNotRemoteCompatibleData {
   code: "profile-not-remote-compatible";
   providerRef: string;               // the reference as given (a profile ref or a bare base id)
   name: string;                      // the configuration's display name, for example "Work" or "Default"
-  reason: "account-folder" | "not-marked" | string; // open enum, as on RemoteIncompatibility
-  keys: string[];                    // account-folder: variable names only, never values; not-marked: []
+  reason: "account-folder" | "no-env" | "not-marked" | string; // open enum, as on RemoteIncompatibility
+  keys: string[];                    // account-folder: variable names only, never values; no-env / not-marked: []
 }
 ```
 
@@ -3456,8 +3457,10 @@ must change first. The messages are:
 | Case | Message |
 | --- | --- |
 | Profile, `not-marked` | "Work isn't marked for remote machines. Turn on Use on remote machines for it in Settings → Providers → Claude Code, or pick a configuration that is marked." |
+| Profile, `no-env` | "Work has no environment variables to send to a remote machine; add an API key or token in Settings → Providers → Claude Code, or pick a remote-ready configuration." |
 | Profile, `account-folder` | "Work uses an account folder (CLAUDE_CONFIG_DIR) that only exists on this backend, so it can't run on another machine; pick a configuration that uses an API key or token and is marked for remote machines." |
 | Default, `not-marked`, on a cloud machine | "Default isn't marked for remote machines, and a cloud machine has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
+| Default, `no-env`, on a cloud machine | "Default has no environment variables to send, and a cloud machine has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
 | Default, `account-folder`, on a cloud machine | "Default uses an account folder (CLAUDE_CONFIG_DIR) that only exists on this backend, and a cloud machine has no sign-in of its own; pick a profile with an API key or token that is marked for remote machines." |
 
 `machine-not-signed-in` is `-32602`, raised before any write by placement and by
