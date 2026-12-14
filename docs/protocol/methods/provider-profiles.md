@@ -185,7 +185,8 @@ redaction applies. Deleting the file removes every profile.
   metadata is inert, and the daemon prunes it on its next write of this file. It
   holds no secrets. If it is malformed or has an unknown `version`, the daemon leaves
   it untouched, reads every configuration as `not-marked` (an account folder still
-  reads as `account-folder`), and refuses `remoteCompatible` writes with `-32603`
+  reads as `account-folder`, and a configuration with no `set` entry still reads
+  as `no-env`), and refuses `remoteCompatible` writes with `-32603`
   `provider-profiles-unreadable`.
 - **Downgrade.** An older daemon ignores `backup` and keeps the array order. It drops
   `backup` when it next rewrites the file, after any create, update or delete, so the
@@ -295,8 +296,8 @@ interface ProviderProfile {
   remoteIncompatibility?: RemoteIncompatibility; // present exactly when remoteCompatible is false
 }
 interface RemoteIncompatibility {
-  reason: "account-folder" | "not-marked" | string; // open enum
-  keys: string[];  // account-folder: the variable names, as saved; not-marked: []; never values
+  reason: "account-folder" | "no-env" | "not-marked" | string; // open enum
+  keys: string[];  // account-folder: the variable names, as saved; no-env / not-marked: []; never values
 }
 type EnvEntryRead =
   | { key: string; kind: "set"; value: string } // "********" (masked) or "" (saved empty string); account folders: the stored value
@@ -381,44 +382,47 @@ interface ProfileActivation {
   `list` (profiles and `defaults`), the `profile` in `create` and `update` results,
   the `profiles` in `reorder` results, and the `defaultConfig` in `updateDefault`
   results. `create`, `update` and `updateDefault` write it.
-  - **Can't be marked.** A configuration that **sets** an
-    [account folder](#account-folders) is never remote-compatible. The folder is signed in on this
-    backend; another machine may lack it or hold a different account under the same
-    path. A write that sends `remoteCompatible: true` for a configuration whose
-    saved `env` would set an account folder fails with the `remote-account-folder`
-    field error on `remoteCompatible`, and nothing is saved. A write that adds an
-    account folder and omits `remoteCompatible` unmarks the configuration in the
-    same commit.
+  - **Can't be marked.** Two kinds of configuration are never remote-compatible:
+    1. One that **sets** an [account folder](#account-folders). The folder is signed
+       in on this backend; another machine may lack it or hold a different account
+       under the same path. Sending `remoteCompatible: true` fails with the
+       `remote-account-folder` field error on `remoteCompatible`, and nothing is
+       saved.
+    2. One with **no `kind: "set"` entry** (an empty environment or only `unset`
+       entries). Nothing is sent to a remote machine, so it is not remote-ready.
+       Sending `remoteCompatible: true` fails with the `remote-no-env` field error
+       on `remoteCompatible`, and nothing is saved.
+    A write that introduces an account folder or removes the last `set` entry and
+    omits `remoteCompatible` unmarks the configuration in the same commit.
   - **Reads.** `remoteCompatible: true` has no `remoteIncompatibility`.
     `remoteCompatible: false` has one, with the first matching reason:
     1. `{ reason: "account-folder", keys }` when an account folder is set; `keys`
        lists those variable names as saved. Clients show the toggle as unavailable
        and say why.
-    2. `{ reason: "not-marked", keys: [] }` otherwise. Clients show the toggle off.
+    2. `{ reason: "no-env", keys: [] }` when no `kind: "set"` entry is saved.
+       Clients show the toggle as unavailable and say why.
+    3. `{ reason: "not-marked", keys: [] }` otherwise. Clients show the toggle off.
   - **Default.** For the Default configuration the choice decides whether its
-    overrides are sent. A marked Default sends its overrides; with none, it sends
-    nothing. An unmarked Default sends nothing and runs through the machine's own
-    sign-in ([which providers a machine offers](#which-providers-a-machine-offers)).
+    overrides are sent. A marked Default always has at least one `set` entry and
+    sends its overrides. An unmarked Default (including one with no `set` entries)
+    sends nothing and runs through the machine's own sign-in
+    ([which providers a machine offers](#which-providers-a-machine-offers)).
     `DefaultConfig.remoteLaunch` gives the result.
   - **Create default.** When `create` omits `remoteCompatible`, the daemon applies
-    the profile migration rule below to the new `env`, so an older client keeps
-    today's behaviour. Clients that know the field always send it.
-    `updateDefault` and `update` keep the saved value when it is omitted.
+    the migration rule below to the new `env`, so an older client keeps today's
+    behaviour. Clients that know the field always send it.
+    `updateDefault` and `update` keep the saved value when it is omitted, unless an
+    account folder is added or the last `set` entry is removed (which unmarks it).
   - **Migration.** A profile, or a Default of a base provider that advertises
     `supportsProfiles`, with no entry in the
     [choices file](#storage) keeps today's behaviour: the daemon adds its entry at
     startup from the rule below and writes the file once, before it serves any
-    request.
-    - A profile is marked unless it sets an account folder. So API key and token
-      profiles start marked, Different login profiles (an account folder) start
-      unmarked, and Advanced profiles follow the same rule.
-    - A Default with at least one saved entry and no account folder starts marked.
-      Every other Default starts unmarked and keeps working on remote machines
-      through the machine's own sign-in. This includes a Default that sets an
-      account folder: today it is refused, and after migration it runs with the
-      machine's own sign-in and sends nothing, as the
-      [launch rules](./nodes.md#placement-across-machines) say for any unmarked
-      Default. Its folder never leaves the backend.
+    request. It also unmarks any previously saved `true` entry whose configuration
+    sets an account folder or has no `set` entry.
+    - A profile or Default is marked when it has at least one `kind: "set"` entry
+      and sets no account folder. Every other configuration starts unmarked (a
+      Default then keeps working on remote machines through the machine's own
+      sign-in).
     After migration the value changes only through an explicit write, the
     unmarking above, or a Default's [credential auto-mark](#default-credential-auto-mark);
     no other `env` change marks a configuration.
@@ -453,6 +457,7 @@ interface ProfileActivation {
 | `env[i].value` | `env-value-placeholder` | A `set` value of `********` is rejected. Use `kind: "keep"`. |
 | `env[i].kind` | `env-keep-missing` | `keep` names a key with no saved entry, or appears on create. |
 | `remoteCompatible` | `remote-account-folder` | `remoteCompatible: true` is sent while the saved `env` would set an account folder (see [Remote compatibility](#remote-compatibility)). The message names the variables and says to turn off "Use on remote machines" or remove the folder. |
+| `remoteCompatible` | `remote-no-env` | `remoteCompatible: true` is sent while the saved `env` has no `kind: "set"` entry (see [Remote compatibility](#remote-compatibility)). |
 | `profileIds[i]` | `profile-order-duplicate` | Reorder only. The id appears more than once. |
 | `profileIds[i]` | `profile-order-unknown` | Reorder only. The id is not a saved profile of `baseProviderId`. |
 | `profileIds` | `profile-order-incomplete` | Reorder only. A saved profile of `baseProviderId` is missing from the list. |
@@ -956,8 +961,8 @@ interface DefaultConfig {
   remoteLaunch?: DefaultRemoteLaunch;        // what a remote launch of the bare reference does
 }
 type DefaultRemoteLaunch =
-  | "send"             // marked: its overrides are sent (none saved: nothing is sent)
-  | "machine-sign-in"  // not marked: nothing is sent; the machine's own sign-in runs it (refused on cloud machines)
+  | "send"             // marked with at least one set override: its overrides are sent
+  | "machine-sign-in"  // not marked, or no set override: nothing is sent; the machine's own sign-in runs it (refused on cloud machines)
   | "refused";         // its saved environment cannot be read: launches fail closed
 ```
 
@@ -984,10 +989,11 @@ type DefaultRemoteLaunch =
   key with a saved Default entry. An empty list removes every override.
 - **Remote compatible.** `remoteCompatible` is the Default's "Use on remote
   machines" choice, with the [profile rules](#remote-compatibility) (including
-  `remote-account-folder`). Omitting it keeps the saved value, except for the
-  credential auto-mark below. A Default may be marked with no overrides; a remote
-  launch then sends nothing. Removing every override does not unmark it.
-  `remoteLaunch` is recomputed on every read from this choice.
+  `remote-account-folder` and `remote-no-env`). Omitting it keeps the saved value,
+  except for the credential auto-mark below and automatic unmarking when an account
+  folder is added or the last `set` entry is removed. A Default with no `set`
+  overrides cannot be marked (`remote-no-env`). `remoteLaunch` is recomputed on
+  every read from this choice.
 - <a id="default-credential-auto-mark"></a>**Credential auto-mark.** An
   `updateDefault` that **adds a credential** marks the Default in the same commit,
   so the credential is used on remote machines without a second step. A
@@ -998,7 +1004,8 @@ type DefaultRemoteLaunch =
   key that is already set, or `keep`, adds nothing.
   - An explicit `remoteCompatible` in the same write wins.
   - A Default whose saved result sets an account folder stays unmarked.
-  - Removing the credential later never unmarks it.
+  - Removing the credential later keeps the mark only while another `set` entry
+    remains; removing the last `set` entry unmarks it.
   - A write that adds no credential (a rename, other keys, an `unset`) keeps the
     saved choice.
   - The daemon applies it for every client, so an older client that saves an API
@@ -1116,12 +1123,13 @@ runs a provider CLI, so it never checks one:
 - **No Test button.** `host.providerTestPrompt` is refused with `-32003`
   `data.code: "orchestrator-mode"` and spawns nothing. Clients hide the profile
   **Test** button on an orchestrator.
-- **Remote compatibility is implied.** Every profile, and every Default with
-  overrides, counts as remote-compatible without the mark; reason
-  `not-marked` never fires. A configuration that sets an
-  [account folder](#account-folders) stays refused with reason
-  `account-folder`. `ProviderProfile` and `DefaultConfig` reads keep the stored
-  `remoteCompatible` (so switching back to `regular` restores it); the catalog's
+- **Remote compatibility is implied.** Every profile and Default with at least
+  one `set` entry and no [account folder](#account-folders) counts as
+  remote-compatible without the mark; reason `not-marked` never fires. A
+  configuration that sets an [account folder](#account-folders) stays refused with
+  reason `account-folder`, and one with no `set` entry reads `no-env`.
+  `ProviderProfile` and `DefaultConfig` reads keep the stored `remoteCompatible`
+  (so switching back to `regular` restores it); the catalog's
   `profiles[].remoteCompatible` and `defaultRemoteLaunch` report the effective
   value. Clients hide the "Use on remote machines" control.
 - **Editing.** Profiles and Default overrides are created, edited, ordered and
