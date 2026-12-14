@@ -208,8 +208,6 @@ resolve_active_sccache() {
     fi
   elif [[ -n ${CARGO_BUILD_RUSTC_WRAPPER+x} ]]; then
     wrapper=$CARGO_BUILD_RUSTC_WRAPPER
-  elif [[ -n ${SCCACHE_WEBDAV_ENDPOINT:-} ]]; then
-    wrapper=sccache
   else
     wrapper=$(cargo_config_rustc_wrapper "$probe_cwd" || true)
     if [[ -z $wrapper ]]; then
@@ -265,21 +263,82 @@ ensure_sccache_server() {
   host_tmp=$(resolve_host_tmpdir) || return 0
 
   if command -v python3 >/dev/null 2>&1; then
-    python3 -S -B - "$sccache_bin" "$host_tmp" <<'PY' || true
+    python3 -S -B - "$sccache_bin" "$host_tmp" "$probe_cwd" <<'PY' || true
+import contextlib
+import hashlib
 import os
 import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 sccache_bin = sys.argv[1]
 host_tmp = sys.argv[2]
+probe_cwd = sys.argv[3] if len(sys.argv) > 3 else ""
 uds = os.environ.get("SCCACHE_SERVER_UDS", "").strip()
 port_str = os.environ.get("SCCACHE_SERVER_PORT", "").strip() or "4226"
+
+
+@contextlib.contextmanager
+def endpoint_lock():
+    if fcntl is None:
+        yield True
+        return
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    lock_dir = os.path.join(host_tmp, f".intent-sccache-locks-{uid}")
+    fd = None
+    timed_out = False
+    try:
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        st = os.lstat(lock_dir)
+        if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != uid):
+            yield True
+            return
+        endpoint_id = f"uds:{os.path.realpath(uds)}" if uds else f"tcp:{port_str}"
+        digest = hashlib.sha256(endpoint_id.encode("utf-8")).hexdigest()[:16]
+        lock_path = os.path.join(lock_dir, f"{digest}.lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        deadline = time.monotonic() + 20.0
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    fd = None
+                    timed_out = True
+                    break
+                time.sleep(0.05)
+    except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+    try:
+        yield not timed_out
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def is_listening():
@@ -475,9 +534,10 @@ def probe_compile_health():
     rustc = shutil.which("rustc")
     if not rustc:
         return True, ""
-    probe_env = dict(os.environ)
+    probe_env = server_env()
     probe_env.pop("RUSTC_WRAPPER", None)
     probe_env["CARGO_INCREMENTAL"] = "0"
+    probe_run_cwd = probe_cwd if probe_cwd and os.path.isdir(probe_cwd) else None
     try:
         with tempfile.TemporaryDirectory(prefix="intent-sccache-probe-", dir=host_tmp) as work:
             src = os.path.join(work, "probe.rs")
@@ -494,6 +554,7 @@ def probe_compile_health():
                     "--out-dir",
                     work,
                 ],
+                cwd=probe_run_cwd,
                 env=probe_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -521,24 +582,27 @@ def restart(reason, pids):
     start_server()
 
 
-if not is_listening():
-    if start_server() or not is_listening():
+with endpoint_lock() as lock_ok:
+    if not lock_ok:
+        sys.exit(0)
+    if not is_listening():
+        if start_server() or not is_listening():
+            sys.exit(0)
+
+    status, reason, pids = inspect_proc_env()
+    if not stats_ok():
+        restart("server did not answer --show-stats", pids)
         sys.exit(0)
 
-status, reason, pids = inspect_proc_env()
-if not stats_ok():
-    restart("server did not answer --show-stats", pids)
-    sys.exit(0)
+    if os.environ.get("INTENT_SCCACHE_FORCE_PROBE") == "1":
+        status = "unknown"
 
-if os.environ.get("INTENT_SCCACHE_FORCE_PROBE") == "1":
-    status = "unknown"
-
-if status == "stale":
-    restart(reason, pids)
-elif status == "unknown":
-    ok, probe_reason = probe_compile_health()
-    if not ok:
-        restart(probe_reason, pids)
+    if status == "stale":
+        restart(reason, pids)
+    elif status == "unknown":
+        ok, probe_reason = probe_compile_health()
+        if not ok:
+            restart(probe_reason, pids)
 PY
   else
     TMPDIR="$host_tmp" TMP="$host_tmp" TEMP="$host_tmp" \

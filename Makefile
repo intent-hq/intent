@@ -1437,6 +1437,7 @@ list-tests: ensure-intentd-submodule ## List nextest tests without a pager (ARGS
 		echo "[list-tests] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
 		exit 1; \
 	}
+	@$(SCCACHE_PREFLIGHT)
 	cd $(INTENTD_DIR) && cargo nextest list --no-pager $(ARGS)
 
 # Local reproduction of the CI coverage jobs (packages/intentd
