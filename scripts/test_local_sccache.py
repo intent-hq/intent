@@ -1,45 +1,772 @@
 #!/usr/bin/env python3
-"""Local make build opts into the configured compiler cache without changing wrappers."""
+"""Local make build and Rust gates configure sccache safely off worktree temp dirs."""
+import json
+import os
 from pathlib import Path
+import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from make_fixture_env import fixture_env  # noqa: E402
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+FAKE_SCCACHE = textwrap.dedent('''\
+    #!{python}
+    import json
+    import os
+    from pathlib import Path
+    import socket
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    PORT = int(os.environ.get("SCCACHE_SERVER_PORT", "4226"))
+    LOG = Path(os.environ["FAKE_SCCACHE_LOG"])
+    PID_FILE = Path(os.environ["FAKE_SCCACHE_PID_FILE"])
+    FAIL_STATS_FILE = Path(os.environ["FAKE_SCCACHE_FAIL_STATS_FILE"])
+
+    def log(event, **extra):
+        entry = {{"event": event, **extra}}
+        with LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\\n")
+
+    def request(cmd):
+        with socket.create_connection(("127.0.0.1", PORT), timeout=2.0) as conn:
+            conn.sendall((cmd + "\\n").encode("utf-8"))
+            data = b""
+            while not data.endswith(b"\\n"):
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            return data.decode("utf-8", "replace").strip()
+
+    def serve():
+        server_tmp = os.environ.get("TMPDIR") or "/tmp"
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(60.0)
+        sock.bind(("127.0.0.1", PORT))
+        sock.listen(16)
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        log(
+            "server_started",
+            pid=os.getpid(),
+            tmpdir=os.environ.get("TMPDIR"),
+            tmp=os.environ.get("TMP"),
+            temp=os.environ.get("TEMP"),
+        )
+        try:
+            while True:
+                try:
+                    conn, _ = sock.accept()
+                except socket.timeout:
+                    break
+                with conn:
+                    raw = b""
+                    while not raw.endswith(b"\\n"):
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        raw += chunk
+                    cmd = raw.decode("utf-8", "replace").strip()
+                    if cmd == "STATS":
+                        if FAIL_STATS_FILE.exists():
+                            conn.sendall(b"ERR stats failed\\n")
+                        else:
+                            conn.sendall(b"OK\\n")
+                    elif cmd == "STOP":
+                        stop_delay = float(os.environ.get("FAKE_SCCACHE_STOP_DELAY", "0") or "0")
+                        if stop_delay > 0:
+                            time.sleep(stop_delay)
+                        conn.sendall(b"OK\\n")
+                        break
+                    elif cmd == "COMPILE":
+                        if not (os.path.isdir(server_tmp) and os.access(server_tmp, os.W_OK | os.X_OK)):
+                            conn.sendall(
+                                f"ERR 254 sccache: error: Failed to create temp dir: No such file or directory (os error 2) at path \\"{{server_tmp}}/sccacheXXXXXX\\"\\n".encode("utf-8")
+                            )
+                        else:
+                            with tempfile.TemporaryDirectory(prefix="sccache", dir=server_tmp):
+                                pass
+                            conn.sendall(b"OK\\n")
+                    else:
+                        conn.sendall(b"OK\\n")
+        finally:
+            sock.close()
+            try:
+                if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    PID_FILE.unlink()
+            except OSError:
+                pass
+
+    def start_daemon():
+        try:
+            request("STATS")
+            sys.stderr.write("sccache: error: Server startup failed: Address in use\\n")
+            return 2
+        except OSError:
+            pass
+        child_env = dict(os.environ)
+        if child_env.get("FAKE_SCCACHE_HIDE_MARKER") == "1":
+            child_env.pop("SCCACHE_START_SERVER", None)
+        else:
+            child_env["SCCACHE_START_SERVER"] = "1"
+        subprocess.Popen(
+            [sys.executable, __file__, "--internal-serve"],
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", PORT), timeout=0.2):
+                    return 0
+            except OSError:
+                time.sleep(0.02)
+        sys.stderr.write("sccache: error: timed out waiting for fake server startup\\n")
+        return 2
+
+    def main():
+        args = sys.argv[1:]
+        if args == ["--internal-serve"]:
+            serve()
+            return 0
+        if args == ["--start-server"]:
+            return start_daemon()
+        if args == ["--stop-server"]:
+            try:
+                resp = request("STOP")
+            except OSError:
+                sys.stderr.write("sccache: error: couldn't connect to server\\n")
+                return 2
+            log("server_stopped", response=resp)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", PORT), timeout=0.1):
+                        time.sleep(0.02)
+                except OSError:
+                    break
+            return 0
+        if args[:1] == ["--show-stats"]:
+            try:
+                resp = request("STATS")
+            except OSError:
+                sys.stdout.write("Compile requests                      0\\n")
+                return 0
+            if resp == "OK":
+                sys.stdout.write("Compile requests                      0\\n")
+                return 0
+            sys.stderr.write(f"sccache: error: {{resp}}\\n")
+            return 2
+        # Compiler invocation: auto-start with caller TMPDIR if not running.
+        try:
+            resp = request("COMPILE")
+        except OSError:
+            rc = start_daemon()
+            if rc != 0:
+                return rc
+            resp = request("COMPILE")
+        log("compile", response=resp, cwd=os.getcwd(), tmpdir=os.environ.get("TMPDIR"))
+        if resp == "OK":
+            return 0
+        parts = resp.split(" ", 2)
+        code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 254
+        msg = parts[2] if len(parts) >= 3 else resp
+        sys.stderr.write(msg + "\\n")
+        return code
+
+    if __name__ == "__main__":
+        raise SystemExit(main())
+''')
+
 
 class LocalCache(unittest.TestCase):
     def run_build(self, configured=False, binary=True, wrapper=None, disabled=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root/'Cargo.toml').write_text('')
+            (root / 'Cargo.toml').write_text('')
             for name, script in {
                 'cargo': '#!/bin/sh\nprintf "wrapper=%s\\nendpoint=%s\\n" "$RUSTC_WRAPPER" "$SCCACHE_WEBDAV_ENDPOINT"\n',
                 'bash': '#!/bin/sh\nexec /bin/bash "$@"\n',
                 'python3': f'#!/bin/sh\nexec "{sys.executable}" "$@"\n',
                 **({'sccache': '#!/bin/sh\nexit 0\n'} if binary else {}),
             }.items():
-                p=root/name;p.write_text(script);p.chmod(0o755)
-            env=fixture_env(PATH=temp,XDG_CACHE_HOME=str(root/'cache'))
-            if configured:env.update(SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com',SCCACHE_WEBDAV_TOKEN='fixture-secret')
-            if wrapper is not None:env['RUSTC_WRAPPER']=wrapper
-            if disabled:env['INTENT_SCCACHE_DISABLED']='1'
+                p = root / name
+                p.write_text(script)
+                p.chmod(0o755)
+            env = fixture_env(
+                PATH=temp,
+                XDG_CACHE_HOME=str(root / 'cache'),
+                SCCACHE_SERVER_PORT=str(free_port()),
+            )
+            if configured:
+                env.update(SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com', SCCACHE_WEBDAV_TOKEN='fixture-secret')
+            if wrapper is not None:
+                env['RUSTC_WRAPPER'] = wrapper
+            if disabled:
+                env['INTENT_SCCACHE_DISABLED'] = '1'
             # Use the real recipe with the preflight overridden by a test-only makefile.
-            fixture=root/'fixture.mk';fixture.write_text(f'include {ROOT}/Makefile\nensure-intentd-submodule: ;\n')
-            result=subprocess.run(['/usr/bin/make','-s','-f',str(fixture),'build',f'INTENTD_DIR={root}',f'PATH={temp}'],env=env,cwd=ROOT,capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertNotIn('fixture-secret',result.stdout+result.stderr)
+            fixture = root / 'fixture.mk'
+            fixture.write_text(f'include {ROOT}/Makefile\nensure-intentd-submodule: ;\n')
+            result = subprocess.run(
+                ['/usr/bin/make', '-s', '-f', str(fixture), 'build', f'INTENTD_DIR={root}', f'PATH={temp}'],
+                env=env, cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('fixture-secret', result.stdout + result.stderr)
             return result.stdout
 
-    def test_configured(self):self.assertIn('wrapper=sccache',self.run_build(configured=True))
-    def test_unconfigured(self):self.assertIn('wrapper=\n',self.run_build())
-    def test_missing_tool(self):self.assertIn('wrapper=\n',self.run_build(configured=True,binary=False))
-    def test_explicit_wrapper(self):self.assertIn('wrapper=custom',self.run_build(configured=True,wrapper='custom'))
-    def test_explicit_disabled_wrapper(self):self.assertIn('wrapper=\n',self.run_build(configured=True,wrapper=''))
+    def test_configured(self):
+        self.assertIn('wrapper=sccache', self.run_build(configured=True))
+
+    def test_unconfigured(self):
+        self.assertIn('wrapper=\n', self.run_build())
+
+    def test_missing_tool(self):
+        self.assertIn('wrapper=\n', self.run_build(configured=True, binary=False))
+
+    def test_explicit_wrapper(self):
+        self.assertIn('wrapper=custom', self.run_build(configured=True, wrapper='custom'))
+
+    def test_explicit_disabled_wrapper(self):
+        self.assertIn('wrapper=\n', self.run_build(configured=True, wrapper=''))
+
     # setup-sccache.py leaves the WebDAV values but no RUSTC_WRAPPER when the
     # job's server cannot start; re-wrapping would hit sccache's 10 s startup
     # timeout again (intent-hq/intent#8802), so its marker keeps the build uncached.
-    def test_ci_fallback_marker(self):self.assertIn('wrapper=\n',self.run_build(configured=True,disabled=True))
+    def test_ci_fallback_marker(self):
+        self.assertIn('wrapper=\n', self.run_build(configured=True, disabled=True))
 
-if __name__=='__main__':unittest.main()
+
+class SccacheTempDirSafety(unittest.TestCase):
+    """Shared sccache server stays off worktree TMPDIRs and recovers if poisoned."""
+
+    def setUp(self):
+        # Place the test root under /tmp when writable so host $HOME/.cargo/config.toml
+        # is never an ancestor of self.root when the caller's TMPDIR lives under $HOME.
+        tmp_parent = '/tmp' if (os.path.isdir('/tmp') and os.access('/tmp', os.W_OK | os.X_OK)) else None
+        self.temp_obj = tempfile.TemporaryDirectory(prefix='test-local-sccache-', dir=tmp_parent)
+        self.root = Path(self.temp_obj.name)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.durable_tmp = self.root / 'durable-tmp'
+        self.durable_tmp.mkdir()
+        self.port = free_port()
+        self.log = self.root / 'fake-sccache.jsonl'
+        self.pid_file = self.root / 'fake-sccache.pid'
+        self.fail_stats_file = self.root / 'fail-stats'
+
+        self.sccache = self.bin / 'sccache'
+        self.sccache.write_text(FAKE_SCCACHE.format(python=sys.executable), encoding='utf-8')
+        self.sccache.chmod(0o755)
+        self.rustc = self.bin / 'rustc'
+        self.rustc.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        self.rustc.chmod(0o755)
+
+        # unittest runs addCleanup in LIFO order: stop the fake server before deleting temp_obj.
+        self.addCleanup(self.temp_obj.cleanup)
+        self.addCleanup(self._cleanup_server)
+
+    def _cleanup_server(self):
+        if self.pid_file.exists():
+            try:
+                pid = int(self.pid_file.read_text(encoding='utf-8').strip())
+                os.kill(pid, signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+        try:
+            subprocess.run(
+                [str(self.sccache), '--stop-server'],
+                env=self.base_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def base_env(self, worktree_tmp=None, **overrides):
+        env = fixture_env(
+            HOME=str(self.home),
+            PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
+            SCCACHE_SERVER_PORT=str(self.port),
+            INTENT_SCCACHE_TMPDIR=str(self.durable_tmp),
+            FAKE_SCCACHE_LOG=str(self.log),
+            FAKE_SCCACHE_PID_FILE=str(self.pid_file),
+            FAKE_SCCACHE_FAIL_STATS_FILE=str(self.fail_stats_file),
+        )
+        if worktree_tmp is not None:
+            env['TMPDIR'] = str(worktree_tmp)
+            env['TEMP'] = str(worktree_tmp)
+            env['TMP'] = str(worktree_tmp)
+        env.update(overrides)
+        return env
+
+    def read_events(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+    def write_cargo_config(self, directory, content):
+        cfg_dir = directory / '.cargo'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / 'config.toml').write_text(content, encoding='utf-8')
+
+    def test_starts_server_with_durable_tmpdir_and_preserves_child_tmpdir(self):
+        wt_tmp = self.root / 'worktree-1' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        env = self.base_env(worktree_tmp=wt_tmp, RUSTC_WRAPPER='sccache')
+        result = subprocess.run(
+            [
+                'bash', str(ROOT / 'scripts/with-sccache.sh'),
+                'bash', '-c',
+                'printf "child_tmpdir=%s\\nchild_temp=%s\\nchild_tmp=%s\\n" "$TMPDIR" "$TEMP" "$TMP" && sccache rustc --emit=dep-info',
+            ],
+            env=env, cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'child_tmpdir={wt_tmp}\n', result.stdout)
+        self.assertIn(f'child_temp={wt_tmp}\n', result.stdout)
+        self.assertIn(f'child_tmp={wt_tmp}\n', result.stdout)
+
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 1, starts)
+        self.assertEqual(starts[0]['tmpdir'], str(self.durable_tmp))
+        self.assertEqual(starts[0]['temp'], str(self.durable_tmp))
+        self.assertEqual(starts[0]['tmp'], str(self.durable_tmp))
+
+        # Deleting the worktree TMPDIR must not break subsequent builds against the shared server.
+        shutil.rmtree(wt_tmp)
+        wt2_tmp = self.root / 'worktree-2' / 'tmp'
+        wt2_tmp.mkdir(parents=True)
+        follow = subprocess.run(
+            [str(self.sccache), 'rustc', '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=wt2_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(follow.returncode, 0, follow.stderr)
+
+    def test_restarts_existing_server_pointing_at_deleted_worktree_tmpdir(self):
+        # Simulate an old worktree starting sccache directly with its own TMPDIR, then being deleted.
+        old_tmp = self.root / 'deleted-worktree' / 'tmp'
+        old_tmp.mkdir(parents=True)
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=old_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        shutil.rmtree(old_tmp)
+
+        # Confirm the poisoned server actually fails compiles before recovery.
+        broken = subprocess.run(
+            [str(self.sccache), 'rustc', '--emit=dep-info'],
+            env=self.base_env(),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(broken.returncode, 254)
+        self.assertIn('Failed to create temp dir', broken.stderr)
+
+        # Running with-sccache.sh detects the deleted server TMPDIR and restarts it on durable_tmp.
+        new_tmp = self.root / 'active-worktree' / 'tmp'
+        new_tmp.mkdir(parents=True)
+        recovered = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), str(self.sccache), 'rustc', '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=new_tmp, RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertIn('restarting sccache server', recovered.stderr)
+        self.assertEqual(recovered.stdout, '')
+
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 2, starts)
+        self.assertEqual(starts[0]['tmpdir'], str(old_tmp))
+        self.assertEqual(starts[1]['tmpdir'], str(self.durable_tmp))
+
+        # Deleting the second worktree TMPDIR also leaves the recovered server working.
+        shutil.rmtree(new_tmp)
+        follow = subprocess.run(
+            [str(self.sccache), 'rustc', '--emit=dep-info'],
+            env=self.base_env(),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(follow.returncode, 0, follow.stderr)
+
+    def test_restarts_server_via_health_probe_when_proc_env_unavailable(self):
+        # Hide SCCACHE_START_SERVER so process-env inspection returns unknown (as on restricted hosts/macOS),
+        # exercising the compile health-probe recovery path.
+        old_tmp = self.root / 'deleted-no-proc' / 'tmp'
+        old_tmp.mkdir(parents=True)
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=old_tmp, FAKE_SCCACHE_HIDE_MARKER='1'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        shutil.rmtree(old_tmp)
+
+        new_tmp = self.root / 'next-worktree' / 'tmp'
+        new_tmp.mkdir(parents=True)
+        recovered = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), str(self.sccache), 'rustc', '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=new_tmp, RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertIn('restarting sccache server', recovered.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 2, starts)
+        self.assertEqual(starts[1]['tmpdir'], str(self.durable_tmp))
+
+    def test_restarts_server_when_show_stats_fails(self):
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        self.fail_stats_file.write_text('1', encoding='utf-8')
+        try:
+            recovered = subprocess.run(
+                ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+                env=self.base_env(RUSTC_WRAPPER='sccache'),
+                cwd=self.root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertIn('restarting sccache server', recovered.stderr)
+            starts = [e for e in self.read_events() if e['event'] == 'server_started']
+            self.assertEqual(len(starts), 2, starts)
+        finally:
+            self.fail_stats_file.unlink(missing_ok=True)
+
+    def test_healthy_running_server_is_not_restarted(self):
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        wt_tmp = self.root / 'other-worktree' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        run = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(worktree_tmp=wt_tmp, RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, '')
+        self.assertEqual(run.stderr, '')
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        stops = [e for e in self.read_events() if e['event'] == 'server_stopped']
+        self.assertEqual(len(starts), 1, starts)
+        self.assertEqual(len(stops), 0, stops)
+
+    def test_cargo_config_activates_preflight_without_exporting_rustc_wrapper(self):
+        self.write_cargo_config(self.home, '[build]\nrustc-wrapper = "sccache"\n')
+        wt_tmp = self.root / 'cfg-worktree' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        run = subprocess.run(
+            [
+                'bash', str(ROOT / 'scripts/with-sccache.sh'),
+                'bash', '-c', 'printf "wrapper=%s\\n" "${RUSTC_WRAPPER-unset}"',
+            ],
+            env=self.base_env(worktree_tmp=wt_tmp),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, 'wrapper=unset\n')
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 1, starts)
+        self.assertEqual(starts[0]['tmpdir'], str(self.durable_tmp))
+
+        # Explicit disables (RUSTC_WRAPPER="", custom wrapper, INTENT_SCCACHE_DISABLED=1) skip sccache.
+        self._cleanup_server()
+        self.log.unlink(missing_ok=True)
+        for overrides in (
+            {'RUSTC_WRAPPER': ''},
+            {'RUSTC_WRAPPER': 'custom-wrapper'},
+            {'INTENT_SCCACHE_DISABLED': '1'},
+        ):
+            with self.subTest(overrides=overrides):
+                skipped = subprocess.run(
+                    ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+                    env=self.base_env(worktree_tmp=wt_tmp, **overrides),
+                    cwd=self.root, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(skipped.returncode, 0, skipped.stderr)
+                self.assertEqual(self.read_events(), [])
+
+    def test_makefile_rust_gates_recover_poisoned_sccache_and_skip_dry_run(self):
+        self.write_cargo_config(self.home, '[build]\nrustc-wrapper = "sccache"\n')
+        intentd = self.root / 'intentd'
+        intentd.mkdir()
+        (intentd / 'Cargo.toml').write_text('[workspace]\n', encoding='utf-8')
+        cargo = self.bin / 'cargo'
+        cargo.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "clippy" ]; then exec sccache rustc --emit=dep-info; fi\n'
+            'exit 0\n',
+            encoding='utf-8',
+        )
+        cargo.chmod(0o755)
+        fixture = self.root / 'fixture.mk'
+        fixture.write_text(
+            f'include {ROOT}/Makefile\n'
+            'ensure-intentd-submodule: ;\n'
+            'intentd-tree-preflight: ;\n',
+            encoding='utf-8',
+        )
+
+        # Poison the server with a deleted worktree TMPDIR, then run `make clippy`.
+        old_tmp = self.root / 'dead-wt' / 'tmp'
+        old_tmp.mkdir(parents=True)
+        self.assertEqual(
+            subprocess.run([str(self.sccache), '--start-server'], env=self.base_env(worktree_tmp=old_tmp),
+                           capture_output=True, text=True, check=False).returncode,
+            0,
+        )
+        shutil.rmtree(old_tmp)
+
+        wt_tmp = self.root / 'live-wt' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        clippy = subprocess.run(
+            ['/usr/bin/make', '-s', '-f', str(fixture), 'clippy',
+             f'INTENTD_DIR={intentd}', 'SHARED_BUILD_DIR=0', 'COMPACT=0'],
+            env=self.base_env(worktree_tmp=wt_tmp),
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(clippy.returncode, 0, clippy.stdout + clippy.stderr)
+        self.assertIn('restarting sccache server', clippy.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 2, starts)
+        self.assertEqual(starts[1]['tmpdir'], str(self.durable_tmp))
+
+        # DRY_RUN=1 on test-changed must not start or touch sccache.
+        self._cleanup_server()
+        self.log.unlink(missing_ok=True)
+        (intentd / 'scripts').mkdir()
+        changed = intentd / 'scripts' / 'changed-tests.sh'
+        changed.write_text('#!/bin/sh\necho dry-run-plan\n', encoding='utf-8')
+        changed.chmod(0o755)
+        dry = subprocess.run(
+            ['/usr/bin/make', '-s', '-f', str(fixture), 'test-changed',
+             f'INTENTD_DIR={intentd}', 'DRY_RUN=1', 'HERMETIC=0'],
+            env=self.base_env(worktree_tmp=wt_tmp),
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertEqual(self.read_events(), [])
+
+    def test_concurrent_recovery_restarts_poisoned_server_once(self):
+        old_tmp = self.root / 'concurrent-dead-wt' / 'tmp'
+        old_tmp.mkdir(parents=True)
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=old_tmp, FAKE_SCCACHE_STOP_DELAY='0.2'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        shutil.rmtree(old_tmp)
+
+        new_tmp = self.root / 'concurrent-live-wt' / 'tmp'
+        new_tmp.mkdir(parents=True)
+        env = self.base_env(worktree_tmp=new_tmp, RUSTC_WRAPPER='sccache')
+        procs = [
+            subprocess.Popen(
+                ['bash', str(ROOT / 'scripts/with-sccache.sh'), str(self.sccache), 'rustc', '--emit=dep-info'],
+                env=env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for _ in range(4)
+        ]
+        results = [(*p.communicate(timeout=30), p.returncode) for p in procs]
+        for out, err, rc in results:
+            self.assertEqual(rc, 0, f'out={out!r} err={err!r}')
+
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        stops = [e for e in self.read_events() if e['event'] == 'server_stopped']
+        self.assertEqual(len(starts), 2, starts)
+        self.assertEqual(len(stops), 1, stops)
+        self.assertEqual(starts[1]['tmpdir'], str(self.durable_tmp))
+
+    def test_ensure_server_ignores_webdav_endpoint_and_supports_cargo_env_and_parallel(self):
+        wt_tmp = self.root / 'env-wt' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        # --ensure-server does not export RUSTC_WRAPPER, so WebDAV endpoint alone must not start a daemon,
+        # nor shadow an explicit project-level rustc-wrapper = "".
+        idle = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(worktree_tmp=wt_tmp, SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(idle.returncode, 0, idle.stderr)
+        self.assertEqual(self.read_events(), [])
+
+        disabled_proj = self.root / 'disabled-proj'
+        disabled_proj.mkdir()
+        self.write_cargo_config(disabled_proj, '[build]\nrustc-wrapper = ""\n')
+        self.write_cargo_config(self.home, '[build]\nrustc-wrapper = "sccache"\n')
+        shadow = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server', '--cwd', str(disabled_proj)],
+            env=self.base_env(worktree_tmp=wt_tmp, SCCACHE_WEBDAV_ENDPOINT='https://cache.example.com'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(shadow.returncode, 0, shadow.stderr)
+        self.assertEqual(self.read_events(), [])
+        (self.home / '.cargo' / 'config.toml').unlink()
+
+        # CARGO_BUILD_RUSTC_WRAPPER=sccache activates preflight.
+        via_cargo_env = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(worktree_tmp=wt_tmp, CARGO_BUILD_RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(via_cargo_env.returncode, 0, via_cargo_env.stderr)
+        self.assertEqual(len([e for e in self.read_events() if e['event'] == 'server_started']), 1)
+
+        # PARALLEL=1 (rustc-parallel.sh + INTENT_PARALLEL_INNER_WRAPPER=sccache) activates preflight too.
+        self._cleanup_server()
+        self.log.unlink(missing_ok=True)
+        via_parallel = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(
+                worktree_tmp=wt_tmp,
+                RUSTC_WRAPPER=str(ROOT / 'scripts/rustc-parallel.sh'),
+                INTENT_PARALLEL_INNER_WRAPPER='sccache',
+            ),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(via_parallel.returncode, 0, via_parallel.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 1, starts)
+        self.assertEqual(starts[0]['tmpdir'], str(self.durable_tmp))
+
+    def test_health_probe_uses_durable_tmpdir_and_probe_cwd(self):
+        probe_dir = self.root / 'intentd-subdir'
+        probe_dir.mkdir()
+        wt_tmp = self.root / 'probe-wt' / 'tmp'
+        wt_tmp.mkdir(parents=True)
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp, FAKE_SCCACHE_HIDE_MARKER='1'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        run = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server', '--cwd', str(probe_dir)],
+            env=self.base_env(worktree_tmp=wt_tmp, RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        compiles = [e for e in self.read_events() if e['event'] == 'compile']
+        self.assertEqual(len(compiles), 1, compiles)
+        self.assertEqual(compiles[0]['tmpdir'], str(self.durable_tmp))
+        self.assertEqual(Path(compiles[0]['cwd']).resolve(), probe_dir.resolve())
+
+    @unittest.skipUnless(
+        shutil.which('sccache') and shutil.which('rustc'),
+        'real sccache and rustc are required for the live daemon regression test',
+    )
+    def test_real_sccache_recovers_from_deleted_worktree_tmpdir(self):
+        real_sccache = shutil.which('sccache')
+        real_port = free_port()
+        # Keep paths short so sccache's `<TMPDIR>/sccacheXXXXXX/sock` startup socket
+        # stays well below Linux (108) / macOS (104) SUN_LEN even under long agent TMPDIRs.
+        short_parent = '/tmp' if (os.path.isdir('/tmp') and os.access('/tmp', os.W_OK | os.X_OK)) else None
+        short_temp = tempfile.TemporaryDirectory(prefix='sc-', dir=short_parent)
+        short_root = Path(short_temp.name)
+        old_tmp = short_root / 'o'
+        old_tmp.mkdir()
+        new_tmp = short_root / 'n'
+        new_tmp.mkdir()
+        durable_tmp = short_root / 'd'
+        durable_tmp.mkdir()
+        out_dir = short_root / 'out'
+        out_dir.mkdir()
+        src = short_root / 'p.rs'
+        src.write_text('pub fn answer() -> i32 { 42 }\n', encoding='utf-8')
+
+        def real_env(tmpdir):
+            env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith(('SCCACHE_', 'INTENT_SCCACHE_'))
+            }
+            env.update(
+                SCCACHE_SERVER_PORT=str(real_port),
+                SCCACHE_IDLE_TIMEOUT='30',
+                SCCACHE_DIR=str(short_root / 'c'),
+                INTENT_SCCACHE_TMPDIR=str(durable_tmp),
+                TMPDIR=str(tmpdir),
+                TEMP=str(tmpdir),
+                TMP=str(tmpdir),
+                RUSTC_WRAPPER=real_sccache,
+            )
+            return env
+
+        compile_cmd = [
+            real_sccache, 'rustc', '--crate-name', 'sccache_tmp_repro',
+            '--crate-type=lib', '--emit=dep-info,metadata', str(src), '--out-dir', str(out_dir),
+        ]
+        try:
+            start = subprocess.run(
+                [real_sccache, '--start-server'],
+                env=real_env(old_tmp), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(start.returncode, 0, start.stdout + start.stderr)
+            shutil.rmtree(old_tmp)
+
+            broken = subprocess.run(
+                compile_cmd, env=real_env(new_tmp), capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(broken.returncode, 0)
+            self.assertIn('Failed to create temp dir', broken.stderr)
+
+            recovered = subprocess.run(
+                ['bash', str(ROOT / 'scripts/with-sccache.sh'), *compile_cmd],
+                env=real_env(new_tmp), cwd=short_root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+            self.assertIn('restarting sccache server', recovered.stderr)
+
+            # Deleting new_tmp too proves the restarted server uses durable_tmp, not new_tmp.
+            shutil.rmtree(new_tmp)
+            after_delete = subprocess.run(
+                compile_cmd, env=real_env(durable_tmp), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(after_delete.returncode, 0, after_delete.stdout + after_delete.stderr)
+        finally:
+            subprocess.run(
+                [real_sccache, '--stop-server'],
+                env=real_env(durable_tmp),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+            short_temp.cleanup()
+
+
+if __name__ == '__main__':
+    unittest.main()

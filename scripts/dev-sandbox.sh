@@ -687,6 +687,9 @@ elif [[ "$mode" == stack ]]; then
       && [[ ${INTENT_SHARED_BUILD_DIR:-} == 1 || ( -z ${CARGO_BUILD_BUILD_DIR:-} && -z ${INTENTD_TARGET_DIR:-} && -z ${CARGO_TARGET_DIR:-} && -z ${CARGO_BUILD_TARGET_DIR:-} && -n ${XDG_CACHE_HOME:-${HOME:-}} ) ]]; then
       cargo_cmd=(python3 -S -B "$repo_root/scripts/shared_build_dir.py" --intentd-dir "$intentd_dir" -- "${cargo_cmd[@]}")
     fi
+    if [[ -f "$repo_root/scripts/with-sccache.sh" ]]; then
+      bash "$repo_root/scripts/with-sccache.sh" --ensure-server --cwd "$intentd_dir" || true
+    fi
     echo "[dev-sandbox-stack] Building intentd ($intentd_profile profile, BUILD_JOBS=$build_jobs)..."
     "${cargo_cmd[@]}" || exit $?
   fi
