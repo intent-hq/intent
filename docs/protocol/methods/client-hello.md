@@ -229,7 +229,8 @@ returning only project-tier (`source: "project"`) specialists and project-tier
 `resolvedModel`/`resolvedProvider`, and pagination preserved. Clients use `projectOnly: true`
 with a connection-cached global user+bundled catalog only for exact integer `1`; missing,
 malformed, or unknown values fall back to `includeProject: true`. Read this flag per connection
-and discard it on reconnect or connection change until hello completes.
+and discard it on reconnect or connection change until hello completes. It is support discovery,
+not caller authority: workspace membership and guest project-path checks still apply.
 
 **Workspace labels (additive).** Exactly integer `server.capabilities.workspaceLabels: 1`,
 also returned by `system.capabilities`, advertises the

@@ -33,8 +33,11 @@ credentials. Preserve redaction, setting revisions, membership/role checks and
 existing provider-discovery self-healing. An agent permission snapshot still uses
 its existing optional `agentId` filter; routing context does not add a filter.
 Project specialist writes still require their explicit scope and path under the
-existing contract. `specialist.list` still resolves user and bundled definitions;
-it must not infer a project path from routing context.
+existing contract. `specialist.list` with routing-only `workspaceId` still
+resolves user and bundled definitions and must not infer a project path from
+routing context; explicit `includeProject: true` or `projectOnly: true` makes
+`workspaceId` a required semantic workspace selector resolving the stored
+project root (`projectOnly: true` returns project-tier rows only).
 
 Existing semantic fields take precedence over generic injection:
 
@@ -86,7 +89,7 @@ into wire methods.
 | --- | --- | --- | --- |
 | `models.list`, `agent.getModels`, `providers.catalog` | Add | `workspaceId` | Workspace model/provider catalogs, including legacy model reads and refreshes; preserve provider selection and cache behavior. |
 | `host.providerDiscovery`, `host.providerAuthStatus` | Add | `workspaceId` | Workspace readiness reads; preserve existing discovery side effects, auth verdicts and filters. |
-| `specialist.list`, `specialist.get` | Add | `workspaceId` | Workspace resolution reads; preserve provider context and explicit `workspacePath` on get; list remains user/bundled. |
+| `specialist.list`, `specialist.get` | Add | `workspaceId` | Workspace resolution reads; preserve provider context and explicit `workspacePath` on get; routing-only `specialist.list` remains user/bundled (`includeProject: true` and `projectOnly: true` opt into semantic workspace project resolution). |
 | `specialist.create`, `specialist.edit`, `specialist.delete` | Add | `workspaceId` | Explicit `scope: "project"` only; preserve `workspacePath`, validation and project file writes. |
 | `settings.list`, `settings.get`, `mcp.servers.getStatus` | Add | `workspaceId` | Workspace configuration reads; storage, redaction, access checks and server-ID meaning remain unchanged. |
 | `system.capabilities`, `host.executionContext`, `host.status`, `host.env`, `host.toolAvailability`, `host.findBinary`, `host.checkGit`, `host.checkNode`, `host.checkGh`, `host.checkAuggie`, `client.list` | Add | `workspaceId` | Host/tool information used by a workspace. Results still describe the contacted daemon, including its entire connected-client registry. |

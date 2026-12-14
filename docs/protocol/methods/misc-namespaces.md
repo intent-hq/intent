@@ -163,32 +163,47 @@ response to project-tier definitions (`source: "project"`) and project-tier
 `importDiagnostics` (`source: "project"`, omitted when empty) for the given
 `workspaceId`, so clients can cache the global user+bundled catalog once per
 connection and fetch only per-workspace project overrides on cold workspace
-mounts. It requires a valid `workspaceId` (missing or unknown workspace →
-`-32602`), resolves the workspace's stored root the same way as
+mounts. It requires a valid `workspaceId` (missing, unknown, or non-member
+workspace → `-32602`), resolves the workspace's stored root the same way as
 `includeProject: true`, ignores caller-supplied `workspacePath`, and returns
-`{ specialists: [], nextToken: null }` when the workspace has no root. Absent,
-`null`, or `false` `projectOnly` preserves existing behavior; non-boolean values
-and the conflicting combination `projectOnly: true` with `includeProject: false`
-return `-32602` (`projectOnly: true` with `includeProject: true`, `null`, or
-omitted is accepted). Returned project definitions still fold inherited fields
-from bundled/user tiers, carry `bundled` baselines and
-`resolvedModel`/`resolvedProvider` preview fields, exclude the retired `ralph`,
-and exclude project Claude imports shadowed by any bundled/user/project native
-specialist or native alias (emitting project-tier `shadowed` diagnostics).
-Existing `limit` / `nextToken` pagination and byte budgets apply unchanged.
-Older daemons without `specialistProjectOnly: 1` ignore `projectOnly`, so
-clients must fall back to `includeProject: true`.
+`{ specialists: [], nextToken: null }` when the workspace has no root (parameter
+validation — including unknown `provider` and invalid/mismatched `nextToken` —
+still runs and returns `-32602`). Absent, `null`, or `false` `projectOnly`
+preserves existing behavior; non-boolean values and the conflicting combination
+`projectOnly: true` with `includeProject: false` return `-32602`
+(`projectOnly: true` with `includeProject: true`, `null`, or omitted is
+accepted). Returned project definitions still fold inherited fields from
+bundled/user tiers, carry `bundled` baselines and
+`resolvedModel`/`resolvedProvider` preview fields, evaluate `missingSkills` on
+project Claude imports against the workspace's full skill scope (user + project
+skills), exclude the retired `ralph`, and exclude project Claude imports
+shadowed by any bundled/user/project native specialist or native alias (emitting
+project-tier `shadowed` diagnostics). Because output is restricted to
+`source: "project"` rows and diagnostics, `projectOnly: true` omits
+`source: "user"` `shadowed` diagnostics when a project specialist, project
+native alias, or project Claude import shadows a user Claude import — clients
+merging a cached global catalog with `projectOnly: true` apply
+`project > user > bundled` precedence and native-alias shadowing locally. It
+likewise omits user-tier rows whose workspace-scoped resolution differs from the
+global catalog (for example, a user Claude import un-shadowed by a project
+override clearing a lower-tier alias, or whose `missingSkills` is satisfied by a
+project skill); callers needing exact full-catalog parity for those cases use
+`includeProject: true`. Existing `limit` / `nextToken` pagination and byte
+budgets apply unchanged. Older daemons without `specialistProjectOnly: 1` ignore
+`projectOnly`, so clients must fall back to `includeProject: true`.
 
 `create`/`edit` take a full `spec` body. Malformed params → `-32602`; deleting a
 non-existent or `bundled` definition → `-32602`.
 
 For a guest, a project path passed to `specialist.get` (or directly to the list
-service) must match a checkout or registered git root of a currently admitted
-workspace; unrelated paths are refused with `-32003` before loading definitions.
-The check uses the existing repository-path membership rules, including canonical
-path comparison. Host members retain their existing host execution authority.
-Omitting the path preserves the global user/bundled catalog. Specialist mutations
-remain administrator-only at both the transport and direct service boundaries.
+service, including `projectOnly: true`) must match a checkout or registered git
+root of a currently admitted workspace; unrelated paths are refused with `-32003`
+before loading definitions. The check uses the existing repository-path
+membership rules, including canonical path comparison. Host members retain their
+existing host execution authority. Omitting the path preserves the global
+user/bundled catalog for standard `list`/`get`, and returns an empty list for
+`projectOnly: true`. Specialist mutations remain administrator-only at both the
+transport and direct service boundaries.
 
 
 **Base-tier replacement mode (`INTENTD_SPECIALISTS_DIR` / `intentd serve --specialists-dir`).**
