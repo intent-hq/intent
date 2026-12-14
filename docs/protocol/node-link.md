@@ -2102,7 +2102,8 @@ and sends neither journal body, and the backend sends no `workerStop`.
 **nodeProtocol 27** is protocol 26 plus [steering a remote agent](#steering-a-remote-agent-nodeprotocol-27):
 the `steering` journal body and the `steer` / `steerReply` control frames. A
 machine that negotiates 27 reports whether each agent's provider session takes a
-steer, and answers `steer` with `_session/steering`. A daemon that implements it
+steer, and answers `steer` with `_session/steering` (or a concurrent
+`session/prompt` handoff for Google Antigravity). A daemon that implements it
 offers `{ min: 7, max: 27 }` on both sides. On a link below 27 the machine sends
 no `steering` record, so the backend never marks a remote agent `steerable` and
 sends no `steer`.
@@ -5545,18 +5546,24 @@ local agent ([PROTOCOL §5.5](./07-agent-streaming.md), `priority: "steer"`):
 
 - Once the agent's provider session is ready (after `started`), the machine
   appends a `steering` record: `supported` is true when the adapter's
-  `initialize` result advertised `_meta.steering.supported: true`.
+  `initialize` result advertised `_meta.steering.supported: true`, or when the
+  base provider is `antigravity` (older runners report `false` for Antigravity).
 - When a restarted backend connects (`headSession` changes) on **nodeProtocol 27**
   or later, the machine re-emits each ready agent's `steering` record before
   journal replay finishes.
 - The backend marks the agent `steerable` (`agent:updated { steerable }`) from
   that record, and clears it when the agent's runtime stops or an `exited`
   record arrives.
-- To steer, the backend sends `steer` (`requestId`, `agentId`, `prompt`). The
-  machine sends `_session/steering` to the live provider session and replies
-  with `steerReply` (`requestId`, `injected`, optional `error`). It replies
+- To steer, the backend sends `steer` (`requestId`, `agentId`, `prompt`). For an
+  adapter that advertised `_session/steering`, the machine sends `_session/steering`
+  to the live provider session and replies with `steerReply` (`requestId`,
+  `injected`, optional `error`). For Antigravity (which does not advertise it),
+  the machine arms a handoff on the running turn, sends a concurrent
+  `session/prompt` on the live session, keeps the turn open until the last
+  handoff prompt resolves, and replies `injected: true`. It replies
   `injected: false` when the agent is not running or still starting, the
-  adapter takes no steer, no turn runs, or the adapter answered anything but
+  adapter takes no steer, no turn is open (or the turn was cancelled), the
+  provider connection closed, or `_session/steering` answered anything but
   `injected`. On `injected: false` the backend delivers the message as an
   ordinary queued send.
 - A link drop or no reply within 20 seconds leaves the outcome unknown: the
