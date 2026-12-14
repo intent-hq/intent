@@ -221,6 +221,16 @@ fields, `agentId` on `skills:changed`, and the `skill_unavailable` system notice
 `agent.importableSessions.list` and `agent.importSession`. Clients offer the import option only
 for exact integer `1`; older daemons omit it and return `-32601` for both methods.
 
+**Project-only specialist list (additive).** Exact integer
+`server.capabilities.specialistProjectOnly: 1`, also returned by `system.capabilities`, advertises
+the `projectOnly: true` option on [§5.11 `specialist.list`](./misc-namespaces.md#511-crossworkspace-primitive-specialist-repo):
+returning only project-tier (`source: "project"`) specialists and project-tier
+`importDiagnostics` for a `workspaceId`, with full 3-tier inheritance, `bundled` baselines,
+`resolvedModel`/`resolvedProvider`, and pagination preserved. Clients use `projectOnly: true`
+with a connection-cached global user+bundled catalog only for exact integer `1`; missing,
+malformed, or unknown values fall back to `includeProject: true`. Read this flag per connection
+and discard it on reconnect or connection change until hello completes.
+
 **Workspace labels (additive).** Exactly integer `server.capabilities.workspaceLabels: 1`,
 also returned by `system.capabilities`, advertises the
 [§5.1 workspace label contract](./workspace.md#workspace-labels): the optional
