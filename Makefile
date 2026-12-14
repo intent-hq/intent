@@ -47,6 +47,9 @@ endif
 endif
 # Expand only for compact compiler recipes; ordinary invocations stay identical.
 COMPACT_CARGO = $(if $(filter 1,$(COMPACT)),python3 "$(CURDIR)/scripts/resumable_nextest.py" --compact-cargo)
+# Keep a configured shared sccache daemon on a durable host temp dir and restart
+# it automatically if an existing daemon points at a deleted or broken folder.
+SCCACHE_PREFLIGHT = { [ ! -f "$(CURDIR)/scripts/with-sccache.sh" ] || bash "$(CURDIR)/scripts/with-sccache.sh" --ensure-server --cwd "$(INTENTD_DIR)"; }
 
 # The intentd tree every Rust target uses. The environment form
 # (`INTENTD_DIR=<worktree> make test-stress`) chooses it like the make-argument
@@ -804,6 +807,7 @@ fmt: ensure-intentd-submodule ## cargo fmt --check
 # The second pass mirrors intentd CI's Clippy step: default-feature clippy never
 # compiles intentd tests behind repository-test-fixtures (intentd#3846).
 clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, plus intentd tests with repository-test-fixtures
+	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy --workspace --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd --tests --features repository-test-fixtures --jobs $(BUILD_JOBS) -- -D warnings
 
@@ -818,6 +822,7 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # --no-deps as CI does, since the workspace pass lints the other members in
 # their shipped feature set.
 clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
+	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
@@ -849,6 +854,7 @@ check-windows: ensure-intentd-submodule ## cargo check + clippy for Windows (x86
 		exit 2; }
 	@cd "$(INTENTD_DIR)" && RUSTUP_AUTO_INSTALL=0 rustup which cargo >/dev/null 2>&1 || { echo "make check-windows: the rustup toolchain pinned in $(INTENTD_DIR)/rust-toolchain.toml is not installed (run make bootstrap-dev-host)" >&2; exit 2; }
 	@cd "$(INTENTD_DIR)" && { RUSTUP_AUTO_INSTALL=0 rustup target list --installed | grep -qx '$(WINDOWS_LINT_TARGET)' || RUSTUP_AUTO_INSTALL=0 rustup target add $(WINDOWS_LINT_TARGET); } || { echo "make check-windows: could not add the $(WINDOWS_LINT_TARGET) rustup target to the pinned toolchain (offline?); run: cd $(INTENTD_DIR) && rustup target add $(WINDOWS_LINT_TARGET)" >&2; exit 2; }
+	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo check --workspace --target $(WINDOWS_LINT_TARGET) --jobs $(BUILD_JOBS)
 	cd "$(INTENTD_DIR)" && $(COMPACT_CARGO) cargo clippy --workspace --all-targets --target $(WINDOWS_LINT_TARGET) --jobs $(BUILD_JOBS) -- -D warnings
 
@@ -870,6 +876,7 @@ check-macos: ensure-intentd-submodule ## cargo check + clippy for macOS (aarch64
 		echo "make check-macos: $(INTENTD_DIR)/scripts/macos-lint-cc.sh is missing; update the intentd submodule (git submodule update --init $(INTENTD_DIR))" >&2; exit 2; fi
 	@if [ "$$(uname -s)" != Darwin ]; then for tool in cc ar perl make; do command -v "$$tool" >/dev/null 2>&1 || { \
 		echo "make check-macos: $$tool not found; the stub compiler and openssl-src's build need it (run make bootstrap-dev-host)" >&2; exit 2; }; done; fi
+	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && if [ "$$(uname -s)" != Darwin ]; then export CC_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" CXX_$(subst -,_,$(MACOS_LINT_TARGET))="$(MACOS_LINT_CC)" AR_$(subst -,_,$(MACOS_LINT_TARGET))=ar DOCS_RS=1; fi; \
 		$(COMPACT_CARGO) cargo check --workspace --target $(MACOS_LINT_TARGET) --jobs $(BUILD_JOBS) && \
 		$(COMPACT_CARGO) cargo clippy --workspace --all-targets --target $(MACOS_LINT_TARGET) --jobs $(BUILD_JOBS) -- -D warnings
@@ -881,6 +888,7 @@ check-macos: ensure-intentd-submodule ## cargo check + clippy for macOS (aarch64
 # job so local gates match CI. Arm the shared test-only caller policy at the
 # child boundary, including compact mode; do not export it to build/dev targets.
 lint-sources: ensure-intentd-submodule ## Run every intentd source lint (tests/*_lint.rs in any intentd crate)
+	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && bash scripts/with-test-policy.sh $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo test --workspace --test '*_lint' --jobs $(BUILD_JOBS)
 
 # Deprecated aliases of lint-sources, kept for one release so existing local
@@ -1070,6 +1078,7 @@ test-intentd: ensure-intentd-submodule | check-transfer-fixture
 		exit 1; \
 	}
 	@$(HERMETIC_PREFLIGHT)
+	@$(SCCACHE_PREFLIGHT)
 	@$(RUST_TEST_RUNNER)
 
 # Pre-queue gate when the full suite is impractical: runs only the nextest
@@ -1103,6 +1112,7 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 			echo "[test-changed] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
 			exit 1; \
 		}; \
+		$(SCCACHE_PREFLIGHT); \
 	fi
 	@if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ] && [ "$(NO_FAIL_FAST)" = 1 ]; then \
 		echo "[test-changed] NO_FAIL_FAST=1: nextest runs with --no-fail-fast"; \
@@ -1274,6 +1284,7 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 		exit 1; \
 	}
 	@$(HERMETIC_PREFLIGHT)
+	@$(SCCACHE_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
 	@lints=; $(if $(filter 0,$(strip $(LINTS))),,lints=$$($(SOURCE_LINT_SELECTION)) || exit $$?;) \
 	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
@@ -1364,6 +1375,7 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 		exit 1; \
 	}
 	@$(HERMETIC_PREFLIGHT)
+	@$(SCCACHE_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
 	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-stress --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		--stress-count '$(COUNT)' --load '$(strip $(LOAD))'$(if $(strip $(LOAD_CPUS)), --load-cpus '$(strip $(LOAD_CPUS))')$(if $(strip $(LOAD_CORES)), --load-cores '$(strip $(LOAD_CORES))') \
@@ -1413,6 +1425,7 @@ coverage-changed: ensure-intentd-submodule ## Run only the Rust tests the intent
 			exit 1; \
 		}; \
 		$(call CALLBACK_FIXTURE_EXPORT,soft); \
+		$(SCCACHE_PREFLIGHT); \
 	fi; \
 	BASE="$(BASE)" DRY_RUN="$(DRY_RUN)" BUILD_JOBS="$(BUILD_JOBS)" TEST_THREADS="$(TEST_THREADS)" \
 		$(INTENTD_DIR)/scripts/changed-tests.sh --instrumented$(TEST_SELECT_FEATURES)
@@ -1459,6 +1472,7 @@ define COVERAGE_RECIPE
 	exit 0; \
 fi; \
 python3 scripts/check_watch_capacity.py --quiet || exit $$?; \
+$(SCCACHE_PREFLIGHT); \
 $(if $(filter coverage-all,$@),$(CALLBACK_FIXTURE_EXPORT); )\
 echo "cd $(INTENTD_DIR) && NEXTEST_TEST_THREADS=$(TEST_THREADS) CARGO_BUILD_JOBS=$(BUILD_JOBS) ./scripts/$@.sh $(COVERAGE_FLOOR)"; \
 cd $(INTENTD_DIR) && NEXTEST_TEST_THREADS=$(TEST_THREADS) CARGO_BUILD_JOBS=$(BUILD_JOBS) \
@@ -1551,6 +1565,7 @@ seed-dev-workspaces: ensure-intentd-submodule ## Seed workspace rows from packag
 	@mkdir -p "$(DEV_DATA_DIR)"
 	@if [ ! -f "$(DEV_DATA_DIR)/intentd.db" ]; then \
 		echo "[seed-dev-workspaces] initializing empty dev DB via intentd doctor..."; \
+		$(SCCACHE_PREFLIGHT); \
 		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" \
 			cargo run -q -p intentd --manifest-path $(INTENTD_DIR)/Cargo.toml -- doctor >/dev/null; \
 	fi
@@ -1571,6 +1586,7 @@ dev-daemon: ensure-intentd-submodule ## Dev seat: intentd on isolated data dir, 
 	# INTENTD_LEGACY_IMPORT_ROOTS="" disables the legacy import hook: the dev
 	# seat starts with a fresh $(DEV_DATA_DIR) DB, so first boot would otherwise
 	# scan the shared ~/intent/workspaces root.
+	@$(SCCACHE_PREFLIGHT)
 	if [ -n "$(SHARED_BUILD_DIR_ACTIVE)" ]; then \
 		$(SHARED_BUILD_CARGO) cargo build -p intentd --manifest-path "$(INTENTD_DIR)/Cargo.toml" --jobs $(BUILD_JOBS) && \
 		INTENTD_DATA_DIR="$(DEV_DATA_DIR)" INTENTD_TCP_PORT=$(DEV_TCP_PORT) \
@@ -1594,6 +1610,7 @@ release-daemon: ensure-intentd-submodule ## Release-state debug seat: intentd on
 	# toggle `server.wsApi.enabled` to retry. No `--insecure`: the WSS listener,
 	# when enabled, serves wss:// with TLS + bearer auth as the packaged app
 	# expects.
+	@$(SCCACHE_PREFLIGHT)
 	cargo run -p intentd --manifest-path $(INTENTD_DIR)/Cargo.toml -- serve
 
 run-intentd: ## DEPRECATED alias for release-daemon

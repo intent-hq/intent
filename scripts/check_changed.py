@@ -267,6 +267,15 @@ def main(argv: list[str] | None = None) -> int:
     env = shared_build_dir.prepare_env(dict(os.environ), intentd_dir)
     if compact:
         env["COMPACT"] = "1"
+    sccache_helper = repo_root / "scripts" / "with-sccache.sh"
+    if sccache_helper.is_file():
+        try:
+            subprocess.run(
+                ["bash", str(sccache_helper), "--ensure-server", "--cwd", str(intentd_dir)],
+                cwd=str(intentd_dir), env=env, check=False,
+            )
+        except OSError:
+            pass
     for clippy_cmd in clippy_cmds:
         if compact:
             exec_cmd = [

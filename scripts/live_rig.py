@@ -573,6 +573,15 @@ def build_intentd(args: argparse.Namespace) -> Path:
             sys.path.insert(0, script_dir)
         import shared_build_dir
         build_env = shared_build_dir.prepare_env(build_env, source, force=True)
+    sccache_helper = Path(__file__).resolve().parent / "with-sccache.sh"
+    if sccache_helper.is_file():
+        try:
+            subprocess.run(
+                ["bash", str(sccache_helper), "--ensure-server", "--cwd", str(source)],
+                env=build_env, check=False,
+            )
+        except OSError:
+            pass
     built = subprocess.run(
         ["cargo", "build", "-p", "intentd", "--manifest-path", str(source / "Cargo.toml"),
          "--jobs", str(args.build_jobs), *flags],
