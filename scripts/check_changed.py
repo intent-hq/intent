@@ -51,6 +51,7 @@ NON_LIB_TOP_DIRS = frozenset({"tests", "benches", "examples"})
 FEATURE_CLIPPY_PASSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("intentd", "repository-test-fixtures", ("--tests",)),
     ("intent-store", "postgres", ("--all-targets",)),
+    ("intentd-server", "postgres", ("--all-targets",)),
     ("intentd-orchestrator", "postgres", ("--all-targets",)),
 )
 

@@ -599,6 +599,17 @@ if is_test:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
                          [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-orchestrator']])
+        server_manifest = self.component / 'crates' / 'intentd-server' / 'Cargo.toml'
+        server_manifest.parent.mkdir(parents=True, exist_ok=True)
+        server_manifest.write_text('[package]\nname = "intentd-server"\n', encoding='utf-8')
+        try:
+            result, calls = self.make('clippy-postgres')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
+                             [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-server']])
+        finally:
+            server_manifest.unlink()
+            server_manifest.parent.rmdir()
 
     def test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks(self):
         for forwarded in (False, True):
