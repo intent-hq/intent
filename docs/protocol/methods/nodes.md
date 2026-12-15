@@ -520,6 +520,7 @@ interface MachineModels {
     status: "signed-in" | "signed-out" | "unknown" | "auth-failed" | "cli-missing" | "prerequisite-missing";
     models: string[];               // the full list from the report, never capped
     modelLabels?: Record<string, string>;  // display names by model id, when the machine named them
+    modelEffortLevels?: Record<string, string[]>;  // supported reasoning effort levels by model id, when the machine reported them
     modelsStale: boolean;
   }[];
   disabledProviders?: string[];
