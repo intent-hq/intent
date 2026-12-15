@@ -5269,6 +5269,7 @@ interface MachineCapabilities {
     status: "signed-in" | "signed-out" | "unknown" | "auth-failed" | "cli-missing" | "prerequisite-missing";
     models: string[];
     modelLabels?: Record<string, string>;  // display names by model id; absent from older machines and when no model has a distinct name
+    modelEffortLevels?: Record<string, string[]>;  // supported reasoning effort levels by model id; absent from older machines and when no model advertises effort levels
     modelsStale: boolean;
   }[];
   disabledProviders?: string[];  // provider ids turned off by the machine's own settings; absent from older machines
