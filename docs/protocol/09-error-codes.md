@@ -219,7 +219,7 @@ its own checkout) and the `-32602` `data.code` `isolated-conflict` (`isolated: t
 with `isolation`, `placement.target: "local"` or a shared `placement.checkout`).
 No new numeric error is introduced.
 
-An orchestrator started as a **replica** (`INTENTD_ORCHESTRATOR_REPLICA=1`; off by
+An orchestrator started as a **replica** (`INTENTD_SERVER_REPLICA=1`; off by
 default, test deployments only) serves a tenant whose lease another instance holds.
 It runs only the methods proven safe there and refuses every other method, router and
 fast path alike, before any handler runs, with `-32003` and

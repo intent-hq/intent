@@ -117,7 +117,7 @@ Keep the relevant checks green before opening a PR:
 runs `cargo fmt --check` and `cargo clippy --no-deps --all-targets -- -D warnings`
 for only the crates changed against `BASE` (default `origin/main`) and their
 dependents (plus the matching feature-gated clippy passes when `intentd`,
-`intent-store`, or `intentd-orchestrator` is selected), falling back to `make check`
+`intent-store`, or `intentd-server` is selected), falling back to `make check`
 on manifest, lockfile, toolchain, or build-script changes (`DRY_RUN=1` prints the plan;
 CI still runs the full check).
 `make test` runs tests only; `make test-changed` selects tests changed against `BASE`
@@ -133,7 +133,7 @@ error names `FEATURES`. Feature builds keep resume records of their own, so
 `PG=1` on `test-select`, `test-changed` or `test-stress` runs the Postgres tests
 that read `INTENT_STORE_TEST_PG_URL` against a throwaway server, with skipping
 off, and deletes it afterwards (the Neki tests still need `INTENT_STORE_NEKI_URL`):
-`make test-select PG=1 FEATURES=intentd-orchestrator/postgres E='binary(tenant_settings)'`.
+`make test-select PG=1 FEATURES=intentd-server/postgres E='binary(tenant_settings)'`.
 `scripts/scratch_postgres.py` makes a cluster in a temp folder (fsync off, a
 free `127.0.0.1` port, a random password; Postgres refuses to run as root,
 so `PG=1` fails in root sandboxes), sets `INTENT_STORE_TEST_PG_URL` and

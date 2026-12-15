@@ -1382,24 +1382,24 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Seam | intentd PR | Main files |
 |---|---|---|
 | Event fabric | [intentd#3783](https://github.com/intent-hq/intentd/pull/3783), [#4196](https://github.com/intent-hq/intentd/pull/4196), [#4224](https://github.com/intent-hq/intentd/pull/4224), [#4263](https://github.com/intent-hq/intentd/pull/4263) | `intent-services/src/events/bus/fabric.rs`, `events/bus.rs` (`event_lag.rs` retired in [#4276](https://github.com/intent-hq/intentd/pull/4276)) |
-| NATS event fabric (off by default) | [intentd#4358](https://github.com/intent-hq/intentd/pull/4358), [#4361](https://github.com/intent-hq/intentd/pull/4361), [#4357](https://github.com/intent-hq/intentd/pull/4357), [#4368](https://github.com/intent-hq/intentd/pull/4368), [#4379](https://github.com/intent-hq/intentd/pull/4379) | `intent-services/src/events/bus/sequencer.rs`, `bus/sequenced.rs`, `bus/nats/`, `intent-store` `postgres/events.rs` (`insert_events_linked`), `intentd-orchestrator/src/lib.rs` (`NATS_URL_ENV`) |
+| NATS event fabric (off by default) | [intentd#4358](https://github.com/intent-hq/intentd/pull/4358), [#4361](https://github.com/intent-hq/intentd/pull/4361), [#4357](https://github.com/intent-hq/intentd/pull/4357), [#4368](https://github.com/intent-hq/intentd/pull/4368), [#4379](https://github.com/intent-hq/intentd/pull/4379) | `intent-services/src/events/bus/sequencer.rs`, `bus/sequenced.rs`, `bus/nats/`, `intent-store` `postgres/events.rs` (`insert_events_linked`), `intentd-server/src/lib.rs` (`NATS_URL_ENV`) |
 | Event seq cursor | [intentd#3778](https://github.com/intent-hq/intentd/pull/3778) | `intent-store/src/event_repo.rs`, `postgres/events.rs` |
 | Process-local state snapshot | none (docs only) | [orchestrator-state-snapshot.md](./orchestrator-state-snapshot.md) |
 | Leases (replace work claims, [intentd#3779](https://github.com/intent-hq/intentd/pull/3779)) | [intentd#3793](https://github.com/intent-hq/intentd/pull/3793) | `intent-store/src/lease_repo.rs`, `lease_keeper.rs`, `postgres/leases.rs`, `intent-services/src/lease_keeper.rs` |
 | Machine link ownership on leases | [intentd#3794](https://github.com/intent-hq/intentd/pull/3794) | `intent-node-connections/src/ownership/leased.rs`, `intent-store/src/postgres/nodes.rs`, `intent-svc-remote/src/lib.rs` |
-| Tenant ownership as a lease | [intentd#3800](https://github.com/intent-hq/intentd/pull/3800) | `intent-store/src/postgres/lease.rs` (`TenantLeaseKeeper`), `lease_repo.rs`, `intentd-orchestrator/src/serve.rs` |
+| Tenant ownership as a lease | [intentd#3800](https://github.com/intent-hq/intentd/pull/3800) | `intent-store/src/postgres/lease.rs` (`TenantLeaseKeeper`), `lease_repo.rs`, `intentd-server/src/serve.rs` |
 | Delivery claims as leases | [intentd#3801](https://github.com/intent-hq/intentd/pull/3801) | `intent-store/src/completion_watch_repo.rs`, `postgres/completion_watches.rs`, `postgres/leases.rs` |
 | Lifecycle gates as leases | [intentd#3808](https://github.com/intent-hq/intentd/pull/3808) | `intent-store/src/lifecycle_leases.rs` |
 | Single-flight gates as leases | [intentd#3809](https://github.com/intent-hq/intentd/pull/3809) | `intent-store/src/lease_keeper.rs` (`guard_writes`), GitLab credential refresh in `intent-services` (PR refresh and PR monitor moved to job leases) |
 | Lease-guarded wake send | [intentd#3810](https://github.com/intent-hq/intentd/pull/3810) | `intent-services/src/agent_ops.rs`, `agent_subscriptions.rs` |
 | Fenced lifecycle work | [intentd#3835](https://github.com/intent-hq/intentd/pull/3835) | `intent-store/src/lifecycle_leases.rs`, retirement, archive and deletion paths in `intent-services` |
-| Tenant state | [intentd#3836](https://github.com/intent-hq/intentd/pull/3836) | `intent-store/src/tenant_state.rs`, `postgres/lease.rs`, `intentd-orchestrator/src/serve.rs` |
+| Tenant state | [intentd#3836](https://github.com/intent-hq/intentd/pull/3836) | `intent-store/src/tenant_state.rs`, `postgres/lease.rs`, `intentd-server/src/serve.rs` |
 | Settings and GitLab pair in the store | [intentd#3780](https://github.com/intent-hq/intentd/pull/3780) | `intent-services/src/settings_registry.rs`, `settings_store_follower.rs`, `intent-store/src/postgres/tenant_config.rs` |
 | Agent queues from the store | [intentd#3782](https://github.com/intent-hq/intentd/pull/3782) | `intent-store/src/agent_queue_merge.rs`, `agent_queue_repo.rs`, `intent-services/src/agent_ops.rs` |
 | Background jobs | [intentd#4078](https://github.com/intent-hq/intentd/pull/4078), [#4084](https://github.com/intent-hq/intentd/pull/4084), [#4089](https://github.com/intent-hq/intentd/pull/4089), [#4101](https://github.com/intent-hq/intentd/pull/4101), [#4141](https://github.com/intent-hq/intentd/pull/4141), [#4157](https://github.com/intent-hq/intentd/pull/4157), [#4159](https://github.com/intent-hq/intentd/pull/4159), [#4163](https://github.com/intent-hq/intentd/pull/4163), [#4171](https://github.com/intent-hq/intentd/pull/4171), [#4156](https://github.com/intent-hq/intentd/pull/4156), [#4181](https://github.com/intent-hq/intentd/pull/4181), [#4189](https://github.com/intent-hq/intentd/pull/4189), [#4194](https://github.com/intent-hq/intentd/pull/4194), [#4201](https://github.com/intent-hq/intentd/pull/4201), [#4205](https://github.com/intent-hq/intentd/pull/4205), [#4206](https://github.com/intent-hq/intentd/pull/4206), [#4219](https://github.com/intent-hq/intentd/pull/4219), [#4247](https://github.com/intent-hq/intentd/pull/4247), [#4251](https://github.com/intent-hq/intentd/pull/4251), [#4257](https://github.com/intent-hq/intentd/pull/4257), [#4260](https://github.com/intent-hq/intentd/pull/4260), [#4261](https://github.com/intent-hq/intentd/pull/4261), [#4262](https://github.com/intent-hq/intentd/pull/4262), [#4263](https://github.com/intent-hq/intentd/pull/4263), [#4274](https://github.com/intent-hq/intentd/pull/4274), [#4276](https://github.com/intent-hq/intentd/pull/4276), [#4283](https://github.com/intent-hq/intentd/pull/4283) | `intent-store/src/job_repo.rs`, `keyed_job_repo.rs`, `forge_budget_repo.rs`, `postgres/jobs.rs`, `postgres/keyed_jobs.rs`, `intent-services/src/jobs.rs`, `jobs/runner.rs`, `forge_budget.rs`, `retention.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `idle_pr_refresh.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `agent_resume_job.rs`, `push_relay.rs`, `intent-svc-runtime/src/hook_jobs.rs`, `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`) |
-| Graceful owner hand-off (off by default) | [intentd#4100](https://github.com/intent-hq/intentd/pull/4100) | `intentd-orchestrator/src/lib.rs` (`HANDOFF_ENV`, `StopMode`), `src/main.rs` (`stop_all`, `release`), `intent-app/src/tenant.rs` (`JobRunnerSlot`), `tests/owner_handoff.rs` |
-| Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-orchestrator/tests/request_write_scope.rs` |
-| Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064), [#4223](https://github.com/intent-hq/intentd/pull/4223), [#4229](https://github.com/intent-hq/intentd/pull/4229), [#4240](https://github.com/intent-hq/intentd/pull/4240) | `intentd-orchestrator/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`, `delivery_tasks.rs`), `intent-store/src/note_write_lock.rs` (`NoteWriteTx`), `intentd-orchestrator/tests/replica_two_process_e2e.rs` |
+| Graceful owner hand-off (off by default) | [intentd#4100](https://github.com/intent-hq/intentd/pull/4100) | `intentd-server/src/lib.rs` (`HANDOFF_ENV`, `StopMode`), `src/main.rs` (`stop_all`, `release`), `intent-app/src/tenant.rs` (`JobRunnerSlot`), `tests/owner_handoff.rs` |
+| Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-server/tests/request_write_scope.rs` |
+| Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064), [#4223](https://github.com/intent-hq/intentd/pull/4223), [#4229](https://github.com/intent-hq/intentd/pull/4229), [#4240](https://github.com/intent-hq/intentd/pull/4240) | `intentd-server/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`, `delivery_tasks.rs`), `intent-store/src/note_write_lock.rs` (`NoteWriteTx`), `intentd-server/tests/replica_two_process_e2e.rs` |
 
 ### Event fabric
 
@@ -1503,8 +1503,8 @@ its log driver), `bus/nats/` (connection, publisher, receiver, envelope).
    It is an error without `INTENTD_NATS_URL`.
 3. A server that is not on loopback must use `tls://` (event payloads carry
    user data). A `tls://` server makes the connection require TLS.
-4. `intentd-orchestrator` reads both once at start (`nats_from_env` in
-   `intentd-orchestrator/src/lib.rs`). An invalid value exits at start,
+4. `intentd-server` reads both once at start (`nats_from_env` in
+   `intentd-server/src/lib.rs`). An invalid value exits at start,
    before anything connects. A `.creds` file that cannot be read fails the
    NATS connect step, before any tenant is claimed.
 5. The code is behind the `nats` cargo feature of `intent-services`. The
@@ -1688,9 +1688,9 @@ and a log in memory (`sequencer_tests.rs`, `sequenced_tests.rs`). The NATS
 tests (`bus/nats/tests.rs`) run a real `nats-server` through
 `intentd-test-support::nats` (`NatsServer`, `FaultProxy`). They skip without
 the binary unless `INTENTD_REQUIRE_NATS=1`, which CI sets.
-`intentd-orchestrator/tests/nats_fabric.rs` runs two `EventBus::with_nats`
+`intentd-server/tests/nats_fabric.rs` runs two `EventBus::with_nats`
 buses on one Postgres and one NATS.
-`intentd-orchestrator/tests/replica_two_process_e2e/nats_events.rs` runs two
+`intentd-server/tests/replica_two_process_e2e/nats_events.rs` runs two
 orchestrator binaries on one Postgres and one NATS: each client sees every
 event once, in log order, a NATS cut loses and repeats no durable event, and
 neither log has a process-local gate line for `event_fanout`.
@@ -2258,7 +2258,7 @@ Limit: `postgres/lease.rs` still holds the tenant claim, the owner check
    tenant that already lost its lease skips them, so an error, a timeout or
    a lost lease can leave the tenant in another state.
 5. **Graceful hand-off** (intentd#4100, off by default): with
-   `INTENTD_ORCHESTRATOR_HANDOFF` set to `1` or `true`, a Ctrl-C or SIGTERM
+   `INTENTD_SERVER_HANDOFF` set to `1` or `true`, a Ctrl-C or SIGTERM
    hands each cleanly stopped tenant off instead of closing it. The
    orchestrator reads the switch once at start; `0`, `false` or unset
    closes, and another value is a startup error that claims nothing. The
@@ -2362,7 +2362,7 @@ Limits:
    ([intentd#4387](https://github.com/intent-hq/intentd/pull/4387)).
 4. `FileSecretStore::with_backend` puts the GitLab pair in `TenantSecrets`
    rows, not in `secrets.json`.
-5. `serve_tenant` (`intentd-orchestrator/src/serve.rs`) uses `TenantSettings`
+5. `serve_tenant` (`intentd-server/src/serve.rs`) uses `TenantSettings`
    and `TenantSecrets`. The follower stops on fence.
 
 Limits:
@@ -2375,7 +2375,7 @@ Limits:
 2. `ConfigWatcher` refuses a store-backed registry.
 
 Boot migrations still run for a store-backed registry: `recover_tenant`
-(`intentd-orchestrator/src/serve.rs`) calls `run_boot_settings_migrations`,
+(`intentd-server/src/serve.rs`) calls `run_boot_settings_migrations`,
 and `SettingsRegistry::strip_legacy` writes through the store backend
 (`write_document`).
 
@@ -2417,14 +2417,14 @@ Open items:
 only. The write role ([intentd#3859](https://github.com/intent-hq/intentd/pull/3859)),
 the gate conversions in the table below, the
 [request-write scope](#request-write-scope) and [replica mode](#replica-mode)
-are merged. With `INTENTD_ORCHESTRATOR_REQUEST_WRITES=1`, the orchestrator
+are merged. With `INTENTD_SERVER_REQUEST_WRITES=1`, the orchestrator
 runs 46 allow-listed RPCs inside the request-write scope. With
-`INTENTD_ORCHESTRATOR_REPLICA=1` as well, a process serves a tenant whose
+`INTENTD_SERVER_REPLICA=1` as well, a process serves a tenant whose
 lease another process holds, runs none of its owned work, and refuses what it
 cannot serve. Both switches are off by default, and then every RPC runs in
 the tenant owner. There is no router yet, so no client is sent to a replica
 in production. It applies only to the Postgres store
-(`intentd-orchestrator`). The desktop daemon (SQLite, one process per
+(`intentd-server`). The desktop daemon (SQLite, one process per
 database) does not change.
 
 Today one process owns a tenant. It holds the tenant lease (scope
@@ -2470,7 +2470,7 @@ moves off the lease only when it gets its own claim.
 | Job runner (`start_job_runner`) | `intent-app/src/tenant.rs` (`shared_jobs`, `seed_startup_jobs`); jobs in `intent-services/src/retention.rs`, `token_usage_scan.rs`, `auto_archive.rs`, `auto_retire.rs`, `git_root_maintenance.rs`, `tracked_changes_sweep.rs`, `auto_commit.rs`, `pr_refresh_job.rs`, `pr_monitor_job.rs`, `completion_jobs.rs`, `event_subscriptions.rs`, `agent_resume_job.rs`, `intent-svc-runtime/src/hook_jobs.rs` and others | Each job takes its own lease (and `RuntimeHost` kinds register only on runtime hosts), but only the process that started the tenant runtime runs the runner today; a replica refuses it. See [Background jobs](#background-jobs). |
 | Startup rehydration | `restore_registries` (`heal_event_subscriptions_on_startup`, `hydrate_scripts`, `hydrate_context_usages`) and `seed_startup_jobs` | They start live delivery tasks, populate local registries in this process, or seed one-shot startup jobs. (`reconcile_startup_completions` moved to `seed_startup_completion_jobs` + `completion.child` / `completion.group` jobs, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261).) |
 | Machine links (start only) | `resume_exposed_machines` | Each link holds its own lease (`LeaseLinkOwnership`), but connectors still start only in the owner. |
-| Git receive hooks | head's git hub, installed by `serve_tenant` (`intentd-orchestrator/src/serve.rs`; test `tests/node_git_hooks.rs`) | Hub repositories are on the owner's local disk. |
+| Git receive hooks | head's git hub, installed by `serve_tenant` (`intentd-server/src/serve.rs`; test `tests/node_git_hooks.rs`) | Hub repositories are on the owner's local disk. |
 | In-memory timers and runtimes (`owner` fields) | `hold_release_timers`, debouncers, `pending_workspace_deletes`, `pty`, `mcp_hub`, `event_bus` | State is only in this process memory. (`completion_delivery_retries` moved to `completion.child` / `completion.group` job retries, [intentd#4261](https://github.com/intent-hq/intentd/pull/4261).) |
 
 Rules:
@@ -2565,7 +2565,7 @@ role, so each one is proven safe before a replica serves it.
    `spawn_daemon_carrying_scope` (work that finishes the request's own write);
    a lint refuses a raw `tokio::spawn`.
 4. **Proof per method.** A method becomes `RequestSafe` only with a fixture
-   in `intentd-orchestrator/tests/request_write_scope.rs`
+   in `intentd-server/tests/request_write_scope.rs`
    (`request_safe_methods_touch_only_shared_gates`): no owner-only write, no
    tripwire hit, at least one write opened. A two-process probe checks that a
    held scoped write is refused with `NotOwner` after a takeover and the row
@@ -2648,9 +2648,9 @@ passthrough to `&SqliteStore` (desktop behavior unchanged).
 
 ### Replica mode
 
-An orchestrator started with `INTENTD_ORCHESTRATOR_REPLICA=1` (off by
+An orchestrator started with `INTENTD_SERVER_REPLICA=1` (off by
 default; test deployments only; a startup error without
-`INTENTD_ORCHESTRATOR_REQUEST_WRITES=1`) serves a tenant whose lease another
+`INTENTD_SERVER_REQUEST_WRITES=1`) serves a tenant whose lease another
 instance holds as a **replica**, instead of waiting for that lease. A free
 lease is still claimed at startup, so the first instance to start owns the
 tenant.
@@ -2685,7 +2685,7 @@ Every call a replica's router dispatches runs inside the request-write scope
 totals of its scopes (`ReplicaScopeTotals`: dispatches, writes opened,
 owner-only writes, process-local gate hits); on a replica an owner-only write
 or a process-local gate hit logs at ERROR every time. The TRACE target
-`intentd_orchestrator::replica_totals` logs these totals and the live tokio
+`intentd_server::replica_totals` logs these totals and the live tokio
 tasks on every watcher poll.
 
 **Method routing.** A replica runs only the methods
@@ -2800,11 +2800,11 @@ released therefore pairs with a state read taken after the release, which
 already shows `Closed`, so a released lease on a closed tenant is never
 reported free: a closed tenant stops its replicas,
 and the process exits 1 for its supervisor to restart it. With the
-[graceful hand-off](#tenant-state) on (`INTENTD_ORCHESTRATOR_HANDOFF`), the
+[graceful hand-off](#tenant-state) on (`INTENTD_SERVER_HANDOFF`), the
 owner releases the lease with the tenant still `Open`, and the watcher reads
 it as free on its next poll, with no wait for the TTL. Replicas therefore
 cover an owner crash or a lost lease, and a graceful owner restart only
-while the hand-off is on. `intentd-orchestrator/tests/owner_handoff.rs`
+while the hand-off is on. `intentd-server/tests/owner_handoff.rs`
 proves the hand-off with real binaries: replica B holds the lease before
 A's last lease would have lapsed, the tenant stays open, and A holds no
 tenant or job lease; with the switch off the tenant closes and the replica
@@ -2827,7 +2827,7 @@ times out on a stuck write or listener, its stuck tasks are aborted and
 logged, remaining steps still run within their reserved slice, and no task
 outlives the stopped replica.
 
-**Two-process proof.** `intentd-orchestrator/tests/replica_two_process_e2e.rs`
+**Two-process proof.** `intentd-server/tests/replica_two_process_e2e.rs`
 runs replica mode with real orchestrator binaries on one Postgres tenant, in
 the `store-postgres` CI job (about 25 s). `orch-a` claims the tenant and
 `orch-b` serves it as a replica. The test checks, in order:

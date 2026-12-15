@@ -5,7 +5,7 @@
                            [--features "F ..."] [--filterset E]
 
 The intent-store backend tests (tests/postgres_backend*, tests/postgres_neki.rs,
-src/postgres/) and the intentd-orchestrator crate build only with a `postgres`
+src/postgres/) and the intentd-server crate build only with a `postgres`
 feature, so without it they compile to empty binaries and a filtered run
 silently skips them: intentd#3672 lost a new parity test from a 365-test
 `make test-select` until FEATURES=intent-store/postgres was set. Called by
@@ -28,22 +28,18 @@ import sys
 
 STORE = "intent-store"
 SERVER = "intentd-server"
-ORCHESTRATOR = "intentd-orchestrator"
-SERVER_CRATES = (SERVER, ORCHESTRATOR)
 GATED = (
     (STORE, "crates/intent-store/src/postgres/"),
     (STORE, "crates/intent-store/tests/postgres_backend.rs"),
     (STORE, "crates/intent-store/tests/postgres_backend/"),
     (STORE, "crates/intent-store/tests/postgres_neki.rs"),
     (SERVER, "crates/intentd-server/"),
-    (ORCHESTRATOR, "crates/intentd-orchestrator/"),
 )
 # Filterset terms for gated tests; postgres_backend_lint and
 # postgres_tenant_schema_lint build without the feature.
 FILTERSET_NAMES = (
     (STORE, re.compile(r"postgres_backend(?!_lint)|postgres_neki|postgres::", re.IGNORECASE)),
     (SERVER, re.compile(r"intentd-server|intentd_server")),
-    (ORCHESTRATOR, re.compile(r"intentd-orchestrator|intentd_orchestrator")),
 )
 
 
@@ -76,11 +72,8 @@ def hint(label, intentd_dir, base, features, filterset):
     covered = set()
     # A bare `postgres` turns on every selected member's postgres feature
     # (test-select runs --workspace), the server crate's included.
-    if "postgres" in enabled:
-        covered |= {STORE, *SERVER_CRATES}
-    for pkg in SERVER_CRATES:
-        if f"{pkg}/postgres" in enabled:
-            covered |= {STORE, pkg}
+    if f"{SERVER}/postgres" in enabled or "postgres" in enabled:
+        covered |= {STORE, SERVER}
     if f"{STORE}/postgres" in enabled:
         covered.add(STORE)
     lines = []
@@ -89,7 +82,7 @@ def hint(label, intentd_dir, base, features, filterset):
     if missing:
         paths = [path for package in sorted(missing) for path in missing[package]]
         shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
-        feature = next((f"{pkg}/postgres" for pkg in SERVER_CRATES if pkg in missing), f"{STORE}/postgres")
+        feature = f"{SERVER}/postgres" if SERVER in missing else f"{STORE}/postgres"
         expression = " | ".join(f"package({package})" for package in sorted(missing))
         lines += [
             f"WARNING: this intentd branch changes Postgres-gated code ({shown}).",
@@ -100,7 +93,7 @@ def hint(label, intentd_dir, base, features, filterset):
         named = [package for package, pattern in FILTERSET_NAMES
                  if package not in covered and pattern.search(filterset)]
         if named:
-            feature = next((f"{pkg}/postgres" for pkg in SERVER_CRATES if pkg in named), f"{STORE}/postgres")
+            feature = f"{SERVER}/postgres" if SERVER in named else f"{STORE}/postgres"
             lines += [f"WARNING: E names Postgres tests, which build only with FEATURES={feature};"
                       " without it they are left out of this run."]
     if (STORE in covered and not os.environ.get("INTENT_STORE_TEST_PG_URL")

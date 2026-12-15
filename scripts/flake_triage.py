@@ -202,7 +202,7 @@ def failing_tests(log: str) -> list[tuple[str, str]]:
 
 # A test needs its crate's postgres feature to build when its file, its
 # module or its function sits behind #[cfg(... feature = "postgres" ...)];
-# mixed binaries such as intentd-orchestrator::status_extras hold both kinds.
+# mixed binaries such as intentd-server::status_extras hold both kinds.
 POSTGRES_CFG = re.compile(r'feature\s*=\s*"postgres"')
 FILE_GATE = re.compile(r'^#!\[cfg\([^\n]*feature\s*=\s*"postgres"', re.MULTILINE)
 
@@ -951,7 +951,7 @@ def database(args) -> None:
     knobs = dict(item.partition("=")[::2] for item in args.stress_arg)
     postgres = "postgres" in knobs.get("FEATURES", "")
     if knobs.get("PG") == "1" and not postgres:
-        raise TriageError("PG=1 needs a postgres FEATURES (intent-store/postgres or intentd-orchestrator/postgres)")
+        raise TriageError("PG=1 needs a postgres FEATURES (intent-store/postgres or intentd-server/postgres)")
     if postgres and "PG" not in knobs and not os.environ.get("INTENT_STORE_TEST_PG_URL"):
         args.stress_arg.append("PG=1")
         say("postgres FEATURES: each stress run gets a throwaway Postgres (PG=1; PG=0 opts out)")

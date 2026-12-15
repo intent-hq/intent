@@ -353,7 +353,7 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
                                                env={"RUSTFLAGS": "--cfg caller -C debuginfo=2"})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 # clippy (workspace, then intentd with repository-test-fixtures),
-                # then clippy-postgres (intent-store, then intentd-orchestrator,
+                # then clippy-postgres (intent-store, then intentd-server,
                 # under --features postgres).
                 self.assertEqual([call["args"][0] for call in calls], ["clippy"] * 4 + ["test"])
                 # Compact is the default; only an explicit COMPACT=0 opts out.
