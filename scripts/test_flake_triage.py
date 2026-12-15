@@ -411,13 +411,13 @@ TEST = "intentd::bin/intentd executor::scripts::tests::list_race"
 # in a binary that also holds a gated `mod postgres`.
 FAILED_POSTGRES_LOG = "\n".join([
     ci_line(colored("  TRY 2 FAIL", "intent-store::postgres_backend", "parity", "lists_match")),
-    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "postgres", "one_wins")),
-    ci_line(colored("  TRY 2 FAIL", "intentd-orchestrator::status_extras", "status", "reports_disk")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-server::status_extras", "postgres", "one_wins")),
+    ci_line(colored("  TRY 2 FAIL", "intentd-server::status_extras", "status", "reports_disk")),
 ]) + "\n"
 # Sources the RUN= feature inference reads in the intentd checkout.
 POSTGRES_SOURCES = {
     "crates/intent-store/tests/postgres_backend.rs": '#![cfg(feature = "postgres")]\nmod parity;\n',
-    "crates/intentd-orchestrator/tests/status_extras.rs":
+    "crates/intentd-server/tests/status_extras.rs":
         '#[tokio::test]\nasync fn reports_disk() {}\n\n#[cfg(feature = "postgres")]\nmod postgres {\n'
         '    #[tokio::test]\n    async fn one_wins() {}\n}\n',
 }
@@ -1089,7 +1089,7 @@ wait
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
         self.commit({"x": "1"}, "pr", branch="feature", parent=main)
         self.push("main", "feature")
-        postgres = ("--stress-arg", "FEATURES=intentd-orchestrator/postgres")
+        postgres = ("--stress-arg", "FEATURES=intentd-server/postgres")
         cases = (((), None, "PG=1", True),
                  (("--stress-arg", "PG=1"), None, "PG=1", False),
                  (("--stress-arg", "PG=0"), None, "PG=0", False),
@@ -1127,7 +1127,7 @@ wait
         stress = self.stress_calls(calls)
         self.assertTrue(stress)
         for call in stress:
-            self.assertIn("FEATURES=intent-store/postgres intentd-orchestrator/postgres", call["argv"])
+            self.assertIn("FEATURES=intent-store/postgres intentd-server/postgres", call["argv"])
             self.assertIn("PG=1", call["argv"])
         self.assertIn("throwaway Postgres", result.stdout)
         # An explicit FEATURES wins over the inferred one.

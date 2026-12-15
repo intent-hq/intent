@@ -673,8 +673,8 @@ class CallbackPreflightTests(unittest.TestCase):
                      [["-p", "intent-services", "--bins"]],
                      [["-p", "intent-services", "--bin", "helper"]],
                      # make test-changed FEATURES=... puts the features in the plan.
-                     [["-p", "intentd-orchestrator", "--test", "two_tenants",
-                       "--features", "intentd-orchestrator/postgres"]],
+                     [["-p", "intentd-server", "--test", "two_tenants",
+                       "--features", "intentd-server/postgres"]],
                      [["-p", "alpha", "--lib", "--features=alpha/x", "-F", "alpha/y"]]]
         affected += [[["-p", "intent-acp", "--features", "intent-acp/x"]]]
         for plans in affected:
@@ -4104,8 +4104,8 @@ class TransferFixtureSelectionTests(unittest.TestCase):
                      ["-p", "intent-services", "--test", "one"],
                      ["--package=intent-services", "--bins"],
                      ["--package", "intent-services", "--bin", "one"],
-                     ["-p", "intentd-orchestrator", "--test", "two_tenants",
-                      "--features", "intentd-orchestrator/postgres"],
+                     ["-p", "intentd-server", "--test", "two_tenants",
+                      "--features", "intentd-server/postgres"],
                      ["-p", "intent-services", "--test", "one", "--features=intent-store/postgres"],
                      ["-p", "alpha", "-F", "alpha/x", "--lib"]):
             with self.subTest(plan=plan):

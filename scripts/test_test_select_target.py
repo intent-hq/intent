@@ -183,7 +183,7 @@ class TestSelectTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue([call for call in calls if "--filterset" in call["runner"]], calls)
     def test_pg_runs_only_the_selection_inside_one_scratch_postgres(self):
-        result, calls = self.run_make("E=test(/one/)", "FEATURES=intentd-orchestrator/postgres", "PG=1")
+        result, calls = self.run_make("E=test(/one/)", "FEATURES=intentd-server/postgres", "PG=1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.selection_call(calls)["pg"], "1")
         self.assertEqual([call["pg"] for call in calls if "--filterset" not in call["runner"]],

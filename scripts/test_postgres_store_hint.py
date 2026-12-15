@@ -25,7 +25,7 @@ class PostgresStoreHintTests(unittest.TestCase):
         self.repo = Path(temporary.name) / "intent d's tree"
         for path in (PARITY, "crates/intent-store/src/postgres/mod.rs",
                      "crates/intent-store/src/lib.rs", "crates/intent-store/tests/postgres_backend_lint.rs",
-                     "crates/intentd-orchestrator/src/main.rs", "crates/intent-core/src/lib.rs"):
+                     "crates/intentd-server/src/main.rs", "crates/intent-core/src/lib.rs"):
             self.write(path, "// base\n")
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
@@ -82,15 +82,15 @@ class PostgresStoreHintTests(unittest.TestCase):
         self.assertEqual(self.hint(label="test-changed"), "")
 
     def test_orchestrator_changes_ask_for_its_feature(self):
-        self.commit("crates/intentd-orchestrator/src/main.rs")
+        self.commit("crates/intentd-server/src/main.rs")
         stderr = self.hint(label="test-changed")
         self.assertIn("[test-changed] WARNING", stderr)
-        self.assertIn("FEATURES=intentd-orchestrator/postgres E='package(intentd-orchestrator)'", stderr)
+        self.assertIn("FEATURES=intentd-server/postgres E='package(intentd-server)'", stderr)
         self.commit(PARITY)
-        self.assertIn("FEATURES=intentd-orchestrator/postgres E='package(intent-store) | package(intentd-orchestrator)'",
+        self.assertIn("FEATURES=intentd-server/postgres E='package(intent-store) | package(intentd-server)'",
                       self.hint())
-        # intentd-orchestrator/postgres turns intent-store/postgres on.
-        self.assertNotIn("WARNING", self.hint("intentd-orchestrator/postgres",
+        # intentd-server/postgres turns intent-store/postgres on.
+        self.assertNotIn("WARNING", self.hint("intentd-server/postgres",
                                               env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
         self.assertIn("WARNING", self.hint("intent-store/postgres",
                                            env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
@@ -126,24 +126,13 @@ class PostgresStoreHintTests(unittest.TestCase):
     def test_filterset_naming_the_orchestrator_needs_its_feature(self):
         for features in ("", "intent-store/postgres"):
             with self.subTest(features=features):
-                stderr = self.hint(features, filterset="package(intentd-orchestrator)",
+                stderr = self.hint(features, filterset="package(intentd-server)",
                                    env={"INTENT_STORE_TEST_PG_URL": "postgres://x"})
-                self.assertIn("FEATURES=intentd-orchestrator/postgres", stderr)
-        for features in ("intentd-orchestrator/postgres", "postgres"):
-            self.assertEqual(self.hint(features, filterset="package(intentd-orchestrator)",
+                self.assertIn("FEATURES=intentd-server/postgres", stderr)
+        for features in ("intentd-server/postgres", "postgres"):
+            self.assertEqual(self.hint(features, filterset="package(intentd-server)",
                                        env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}), "")
         self.assertIn("INTENT_STORE_TEST_PG_URL is unset", self.hint("postgres"))
-
-    def test_server_changes_and_filterset_ask_for_its_feature(self):
-        self.commit("crates/intentd-server/src/main.rs")
-        stderr = self.hint(label="test-changed")
-        self.assertIn("[test-changed] WARNING", stderr)
-        self.assertIn("FEATURES=intentd-server/postgres E='package(intentd-server)'", stderr)
-        self.assertNotIn("WARNING", self.hint("intentd-server/postgres",
-                                              env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
-        self.assertIn("FEATURES=intentd-server/postgres",
-                      self.hint("intent-store/postgres", filterset="package(intentd-server)",
-                                env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
 
     def test_bad_base_or_missing_checkout_never_fails_the_run(self):
         self.commit(PARITY)

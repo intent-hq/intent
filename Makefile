@@ -815,17 +815,16 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # workspace clippy builds intent-store without its `postgres` feature, so the
 # Postgres backend and its tests compile to nothing there: an unused doc
 # comment on a parity_test! call passed make check and failed that job
-# (intentd#3672). intentd-orchestrator builds only with that feature, so its
+# (intentd#3672). intentd-server builds only with that feature, so its
 # tests are invisible to the workspace lint too: one stopped compiling and
 # failed the merge queue after make check passed (intentd#3855). Separate
-# passes keep the feature out of the workspace lint; the orchestrator pass uses
+# passes keep the feature out of the workspace lint; the server pass uses
 # --no-deps as CI does, since the workspace pass lints the other members in
 # their shipped feature set.
-POSTGRES_SERVER_CRATE = $(if $(wildcard $(INTENTD_DIR)/crates/intentd-server/Cargo.toml),intentd-server,intentd-orchestrator)
-clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server/intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
+clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server with --features postgres (CI store-postgres's two Clippy steps)
 	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
-	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p $(POSTGRES_SERVER_CRATE) --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-server --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a
@@ -1198,7 +1197,7 @@ fe-verify-changed: ensure-fe-submodule ensure-fe-toolchain ## Run only the front
 # as --features: it joins the plans of the crates that have each feature, and a
 # plan whose targets all build empty without a feature that is off fails before
 # running, naming the FEATURES value to use
-# (FEATURES=intentd-orchestrator/postgres for the orchestrator's tests).
+# (FEATURES=intentd-server/postgres for the orchestrator's tests).
 TEST_SELECT_E = $(subst ','\'',$(value E))
 ifneq ($(findstring environment,$(origin FEATURES)),)
 FEATURES :=
@@ -1244,7 +1243,7 @@ endif
 endif
 ifneq ($(PG_ON),)
 ifeq ($(findstring postgres,$(FEATURES)),)
-$(error PG=1 starts Postgres for the postgres-feature tests, which build only with FEATURES=intent-store/postgres or FEATURES=intentd-orchestrator/postgres; add one)
+$(error PG=1 starts Postgres for the postgres-feature tests, which build only with FEATURES=intent-store/postgres or FEATURES=intentd-server/postgres; add one)
 endif
 endif
 endif
