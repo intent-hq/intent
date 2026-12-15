@@ -424,6 +424,29 @@ class CheckChangedTargetTests(CheckChangedFixture):
         self.assertEqual(len(cargo_calls), 3)
         self.assertIn("repository-test-fixtures", cargo_calls[2]["args"])
 
+    def test_feature_gated_pass_runs_for_intentd_server(self):
+        server_dir = self.intentd / "crates/intentd-server/src"
+        server_dir.mkdir(parents=True, exist_ok=True)
+        (self.intentd / "crates/intentd-server/Cargo.toml").write_text(
+            '[package]\nname = "intentd-server"\n[features]\npostgres = []\n'
+        )
+        (server_dir / "main.rs").write_text("fn main() {}\n")
+        self.git(self.intentd, "add", "crates/intentd-server")
+        self.git(self.intentd, "commit", "-q", "-m", "add intentd-server")
+        self.git(self.intentd, "branch", "-f", "origin/main")
+        (server_dir / "main.rs").write_text("fn main() { let _ = 1; }\n")
+        dry, cargo_calls, _, _ = self.run_make("DRY_RUN=1")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(cargo_calls, [])
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-server --all-targets --jobs -2 -- -D warnings",
+            dry.stdout,
+        )
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-server --all-targets --features postgres --jobs -2 -- -D warnings",
+            dry.stdout,
+        )
+
         # intentd test edit: runs repository-test-fixtures pass only, not postgres passes.
         self.git(self.intentd, "checkout", "--", ".")
         (self.intentd / "crates/intentd/tests/e2e_wss_gitlab_auth.rs").write_text("#[test] fn auth() { assert!(true); }\n")

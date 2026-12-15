@@ -821,10 +821,11 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # passes keep the feature out of the workspace lint; the orchestrator pass uses
 # --no-deps as CI does, since the workspace pass lints the other members in
 # their shipped feature set.
-clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
+POSTGRES_SERVER_CRATE = $(if $(wildcard $(INTENTD_DIR)/crates/intentd-server/Cargo.toml),intentd-server,intentd-orchestrator)
+clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server/intentd-orchestrator with --features postgres (CI store-postgres's two Clippy steps)
 	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
-	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-orchestrator --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p $(POSTGRES_SERVER_CRATE) --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a

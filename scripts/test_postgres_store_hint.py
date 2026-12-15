@@ -134,6 +134,17 @@ class PostgresStoreHintTests(unittest.TestCase):
                                        env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}), "")
         self.assertIn("INTENT_STORE_TEST_PG_URL is unset", self.hint("postgres"))
 
+    def test_server_changes_and_filterset_ask_for_its_feature(self):
+        self.commit("crates/intentd-server/src/main.rs")
+        stderr = self.hint(label="test-changed")
+        self.assertIn("[test-changed] WARNING", stderr)
+        self.assertIn("FEATURES=intentd-server/postgres E='package(intentd-server)'", stderr)
+        self.assertNotIn("WARNING", self.hint("intentd-server/postgres",
+                                              env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
+        self.assertIn("FEATURES=intentd-server/postgres",
+                      self.hint("intent-store/postgres", filterset="package(intentd-server)",
+                                env={"INTENT_STORE_TEST_PG_URL": "postgres://x"}))
+
     def test_bad_base_or_missing_checkout_never_fails_the_run(self):
         self.commit(PARITY)
         self.assertEqual(self.hint(base="no-such-ref"), "")

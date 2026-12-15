@@ -210,14 +210,40 @@ export function extractCargoReferences(words) {
   return { subcommand, packages, tests, ...(workspace ? { workspace } : {}) };
 }
 
+const CONDITIONAL_PACKAGE_VAR =
+  /^([A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*\$\(if\s+\$\(wildcard\s+(?:[^()]|\$\([^)]*\))+\)\s*,\s*([^,)\s]+)\s*,\s*([^,)\s]+)\s*\)\s*$/;
+
+export function parseConditionalPackageVars(text) {
+  const vars = new Map();
+  for (const { text: logical } of joinContinuations(text)) {
+    const match = CONDITIONAL_PACKAGE_VAR.exec(logical.trim());
+    if (match) vars.set(`$(${match[1]})`, [match[2], match[3]]);
+  }
+  return vars;
+}
+
 export function parseMakefile(text) {
+  const conditionalVars = parseConditionalPackageVars(text);
   const invocations = [];
   for (const { line, text: logical } of joinContinuations(text)) {
     const commands = recipeCommands(logical);
     if (commands === null || !commands.some(isIntentdRootedCommand)) continue;
     for (const words of commands) {
       const references = extractCargoReferences(words);
-      if (references) invocations.push({ line, ...references });
+      if (!references) continue;
+      const packages = [];
+      const packageAlternatives = [];
+      for (const name of references.packages) {
+        const alts = conditionalVars.get(name);
+        if (alts) packageAlternatives.push(alts);
+        else packages.push(name);
+      }
+      invocations.push({
+        line,
+        ...references,
+        packages,
+        ...(packageAlternatives.length > 0 ? { packageAlternatives } : {}),
+      });
     }
   }
   return invocations;
@@ -425,7 +451,7 @@ export function verifyInvocations(invocations, crates, reader, { makefile = 'Mak
   const sha7 = reader.sha.slice(0, 7);
   const failures = [];
   let checked = 0;
-  for (const { line, packages, tests, workspace = false } of invocations) {
+  for (const { line, packages, packageAlternatives = [], tests, workspace = false } of invocations) {
     const resolved = [];
     for (const name of packages) {
       checked += 1;
@@ -434,6 +460,17 @@ export function verifyInvocations(invocations, crates, reader, { makefile = 'Mak
       else {
         failures.push(
           `${makefile}:${line}: error: cargo package '${name}' is unknown at pinned intentd gitlink ${sha7}: no crates/*/Cargo.toml declares [package] name = "${name}"`,
+        );
+      }
+    }
+    for (const alts of packageAlternatives) {
+      checked += 1;
+      const matched = alts.map((name) => crates.get(name)).filter(Boolean);
+      if (matched.length > 0) resolved.push(...matched);
+      else {
+        const quoted = alts.map((name) => `'${name}'`).join(' or ');
+        failures.push(
+          `${makefile}:${line}: error: none of cargo packages ${quoted} exist at pinned intentd gitlink ${sha7}`,
         );
       }
     }

@@ -128,6 +128,30 @@ test('records --workspace / --all selection alongside packages and tests', () =>
   ]);
 });
 
+test('resolves wildcard conditional package variables and requires at least one candidate to exist', () => {
+  const makefile = [
+    'SERVER_CRATE = $(if $(wildcard $(INTENTD_DIR)/crates/intentd-server/Cargo.toml),intentd-server,intentd)',
+    'clippy-server:',
+    '\tcd "$(INTENTD_DIR)" && cargo clippy -p $(SERVER_CRATE) --features postgres -- -D warnings',
+    '',
+  ].join('\n');
+  const invocations = parseMakefile(makefile);
+  assert.deepEqual(invocations, [
+    { line: 3, subcommand: 'clippy', packages: [], packageAlternatives: [['intentd-server', 'intentd']], tests: [] },
+  ]);
+  const ok = verifyInvocations(invocations, crates, fakeReader([]));
+  assert.deepEqual(ok.failures, []);
+  assert.equal(ok.checked, 1);
+
+  const missing = verifyInvocations(
+    [{ line: 3, subcommand: 'clippy', packages: [], packageAlternatives: [['missing-a', 'missing-b']], tests: [] }],
+    crates,
+    fakeReader([]),
+  );
+  assert.equal(missing.failures.length, 1);
+  assert.match(missing.failures[0], /none of cargo packages 'missing-a' or 'missing-b' exist/);
+});
+
 test('treats a --test value with glob metacharacters as a pattern', () => {
   assert.equal(isTestGlob('*_lint'), true);
   assert.equal(isTestGlob('lint_?'), true);
