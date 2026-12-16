@@ -719,12 +719,23 @@ test('fast desktop control extensions remain additive on desktopControl v1 with 
     }
   }
   for (const c of fast.coordScalingCases) {
-    const ox = c.cropOffset?.x ?? 0;
-    const oy = c.cropOffset?.y ?? 0;
-    const cw = c.cropWidth ?? c.nativeWidth;
-    const ch = c.cropHeight ?? c.nativeHeight;
-    const mappedX = ox + (c.x * cw) / c.imageWidth;
-    const mappedY = oy + (c.y * ch) / c.imageHeight;
+    assert.ok(doc.includes('`cropWidth`') && doc.includes('`cropHeight`'));
+    const { display, capture, action } = c;
+    assert.equal(action.imageWidth, capture.imageWidth, c.id);
+    assert.equal(action.imageHeight, capture.imageHeight, c.id);
+    if (capture.cropOffset) {
+      assert.deepEqual(action.cropOffset, capture.cropOffset, c.id);
+      assert.equal(action.cropWidth, capture.cropWidth, c.id);
+      assert.equal(action.cropHeight, capture.cropHeight, c.id);
+      assert.ok(action.cropOffset.x + action.cropWidth <= display.width, c.id);
+      assert.ok(action.cropOffset.y + action.cropHeight <= display.height, c.id);
+    }
+    const ox = action.cropOffset?.x ?? 0;
+    const oy = action.cropOffset?.y ?? 0;
+    const srcW = action.cropOffset ? action.cropWidth : display.width;
+    const srcH = action.cropOffset ? action.cropHeight : display.height;
+    const mappedX = ox + (action.x * srcW) / action.imageWidth;
+    const mappedY = oy + (action.y * srcH) / action.imageHeight;
     assert.ok(Math.abs(mappedX - c.expectNativeX) < 0.1, c.id);
     assert.ok(Math.abs(mappedY - c.expectNativeY) < 0.1, c.id);
   }

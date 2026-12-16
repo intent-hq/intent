@@ -3447,26 +3447,39 @@
       "coordScalingCases": [
         {
           "id": "downscaled-retina-click",
-          "nativeWidth": 3456,
-          "nativeHeight": 2234,
-          "imageWidth": 1280,
-          "imageHeight": 827,
-          "x": 640,
-          "y": 413,
+          "display": { "width": 3456, "height": 2234 },
+          "capture": {
+            "imageWidth": 1280,
+            "imageHeight": 827
+          },
+          "action": {
+            "x": 640,
+            "y": 413,
+            "imageWidth": 1280,
+            "imageHeight": 827
+          },
           "expectNativeX": 1728,
           "expectNativeY": 1115.65
         },
         {
           "id": "cropped-window-click",
-          "nativeWidth": 3456,
-          "nativeHeight": 2234,
-          "cropOffset": { "x": 400, "y": 200 },
-          "cropWidth": 1600,
-          "cropHeight": 1000,
-          "imageWidth": 800,
-          "imageHeight": 500,
-          "x": 200,
-          "y": 100,
+          "display": { "width": 3456, "height": 2234 },
+          "capture": {
+            "imageWidth": 800,
+            "imageHeight": 500,
+            "cropOffset": { "x": 400, "y": 200 },
+            "cropWidth": 1600,
+            "cropHeight": 1000
+          },
+          "action": {
+            "x": 200,
+            "y": 100,
+            "imageWidth": 800,
+            "imageHeight": 500,
+            "cropOffset": { "x": 400, "y": 200 },
+            "cropWidth": 1600,
+            "cropHeight": 1000
+          },
           "expectNativeX": 800,
           "expectNativeY": 400
         }

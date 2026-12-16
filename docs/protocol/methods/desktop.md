@@ -947,14 +947,28 @@ daemon default `1280`), `format` (`"jpeg" | "png"`, daemon default `"jpeg"`),
 bounds), and `region` (`{ x, y, width, height }` in display image pixels).
 
 When `inline` is true, `DisplayCapture` carries `imageWidth`, `imageHeight`,
-optional `cropOffset: { x, y }`, `mimeType: "image/jpeg" | "image/png"`, and
-inline base64 `data` (omitting `assetId`/`url` unless `saveAsset: true`). The
-MCP binding strips `data` from the JSON text block and emits a native MCP image
-content item alongside the metadata JSON in one tool call. Coordinate actions
-(`move`, `click`, `scroll`, `drag`) accept optional `imageWidth`, `imageHeight`
-and `cropOffset` so models can pass coordinates directly in the returned
-screenshot's pixel space; the executor maps them back into native display
-coordinates and enforces display bounds before input.
+optional crop metadata (`cropOffset: { x, y }`, `cropWidth`, `cropHeight`, all
+three present together when cropped and satisfying `cropOffset.x + cropWidth <=
+width` and `cropOffset.y + cropHeight <= height` in native display image
+pixels), `mimeType: "image/jpeg" | "image/png"`, and inline base64 `data`
+(omitting `assetId`/`url` unless `saveAsset: true`). The MCP binding strips
+`data` from the JSON text block and emits a native MCP image content item
+alongside the metadata JSON in one tool call.
+
+Coordinate actions (`move`, `click`, `scroll`, `drag`) accept optional
+`imageWidth`, `imageHeight`, `cropOffset`, `cropWidth`, and `cropHeight` so
+models can pass coordinates directly in the returned screenshot's pixel space.
+Validation rules: `imageWidth` and `imageHeight` must be paired finite numbers
+`> 0`; `cropWidth` and `cropHeight` must be paired finite numbers `> 0` and
+require `cropOffset`; whenever `cropOffset` is passed alongside `imageWidth` /
+`imageHeight`, `cropWidth` and `cropHeight` are required so cropped downscaled
+images never scale against full-display dimensions; and the source crop bounds
+must lie within the selected display (`cropOffset.x + cropWidth <= width`,
+`cropOffset.y + cropHeight <= height`). The executor maps points back into
+native display pixels (`cropOffset.x + x * cropWidth / imageWidth` when cropped
+and scaled, `cropOffset.x + x` when cropped without scaling, or
+`x * width / imageWidth` when uncropped and scaled) and enforces display bounds
+before input.
 
 #### Atomic `batch` execution
 
