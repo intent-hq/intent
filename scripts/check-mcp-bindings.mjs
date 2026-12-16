@@ -49,6 +49,11 @@ export const PREPARED_BINDINGS = [
   'ws.agent.machineModels(nodeId?, { provider?, model? }?) → { machines }',
   'ws.file.publish({ path, originalName?, mimeType? }) → { assetId, url, originalName, mimeType, size, markdownLink }',
   'ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }',
+  'ws.desktop.batch({ steps, layoutId?, displayId?, windowId?, captureAfter?, settleMs?, captureOptions? }) → { ok, completedSteps, screenshot?, telemetry? }',
+  'ws.desktop.uiTree({ windowId?, maxDepth?, maxNodes?, interactiveOnly?, query? }?) → { windowId, appName, title?, capturedAt, nodes, truncated, telemetry? }',
+  'ws.desktop.clickElement({ elementId, windowId? }) → { ok, method }',
+  'ws.desktop.setValue({ elementId, value, windowId? }) → { ok }',
+  'ws.desktop.pressMenu({ path, windowId? }) → { ok }',
 ];
 
 const IDENT_SRC = '[A-Za-z_$][A-Za-z0-9_$]*';

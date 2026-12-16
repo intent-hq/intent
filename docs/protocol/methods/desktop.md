@@ -163,6 +163,11 @@ ws.desktop.keypress(args)
 ws.desktop.scroll(args)
 ws.desktop.drag(args)
 ws.desktop.focusWindow(args)
+ws.desktop.batch(args)
+ws.desktop.uiTree(args?)
+ws.desktop.clickElement(args)
+ws.desktop.setValue(args)
+ws.desktop.pressMenu(args)
 ```
 
 | Binding | Arguments | Result |
@@ -170,14 +175,19 @@ ws.desktop.focusWindow(args)
 | `startControl()` | none | `StartResult` below |
 | `endControl()` | none | `{ ended: boolean, withdrawn: boolean }` |
 | `listDisplay()` | none | `DisplayListResult` below (metadata only) |
-| `screenshot(args?)` | `displayId?: string, layoutId?: string` | `ScreenshotResult` below (one selected display) |
-| `move(args)` | `displayId?: string, layoutId, x, y, windowId?: string` | `{ ok: true }` |
-| `click(args)` | `displayId?: string, layoutId, x, y, button?: "left" \| "right", clickCount?: 1 \| 2, windowId?: string` | `{ ok: true }` |
+| `screenshot(args?)` | `displayId?: string, layoutId?: string, maxEdge?: number, format?: "jpeg" \| "png", quality?: number, inline?: boolean, saveAsset?: boolean, cropWindowId?: string, region?: { x, y, width, height }` | `ScreenshotResult` below (one selected display; returns inline MCP image block when `inline` is enabled) |
+| `move(args)` | `displayId?: string, layoutId, x, y, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
+| `click(args)` | `displayId?: string, layoutId, x, y, button?: "left" \| "right", clickCount?: 1 \| 2, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
 | `type(args)` | `text: string, windowId?: string` | `{ ok: true }` |
 | `keypress(args)` | `key: string, modifiers?: ("Shift" \| "Control" \| "Alt" \| "Meta")[], windowId?: string` | `{ ok: true }` |
-| `scroll(args)` | `displayId?: string, layoutId, x, y, deltaX, deltaY, windowId?: string` | `{ ok: true }` |
-| `drag(args)` | `displayId?: string, layoutId, from: { x, y }, to: { x, y }, windowId?: string` | `{ ok: true }` |
+| `scroll(args)` | `displayId?: string, layoutId, x, y, deltaX, deltaY, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
+| `drag(args)` | `displayId?: string, layoutId, from: { x, y }, to: { x, y }, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
 | `focusWindow(args)` | `windowId: string` | `{ ok: true }` |
+| `batch(args)` | `steps: BatchStep[], layoutId?: string, displayId?: string, windowId?: string, captureAfter?: boolean, settleMs?: number, captureOptions?: ScreenshotOptions` | `{ ok: true, completedSteps: number, screenshot?: ScreenshotResult, telemetry?: DesktopTelemetry }` |
+| `uiTree(args?)` | `windowId?: string, maxDepth?: number, maxNodes?: number, interactiveOnly?: boolean, query?: string` | `UiTreeResult` below |
+| `clickElement(args)` | `elementId: string, windowId?: string` | `{ ok: true, method: "ax" \| "coordinate" }` |
+| `setValue(args)` | `elementId: string, value: string, windowId?: string` | `{ ok: true }` |
+| `pressMenu(args)` | `path: string[], windowId?: string` | `{ ok: true }` |
 
 `windowId` and `focusWindow` are described in
 [Window metadata and targeted actions](#window-metadata-and-targeted-actions).
@@ -510,19 +520,20 @@ All fields are required, trusted daemon-generated strings. Each operation adds:
 
 | Operation | Additional params | Result |
 | --- | --- | --- |
-| `prepare` | none | `{ computerId, computerName, platform: "macos" \| "windows" }` |
+| `prepare` | none | `{ computerId, computerName, platform: "macos" \| "windows", capabilities?: ExecutorCapabilities }` |
 | `startControl` | `computerId, sessionId, agentName, leaseMs: 15000, stopReportToken` | `{ ready: true, sessionId, computerId }` |
 | `renew` | `computerId, sessionId, leaseMs: 15000` | `{ renewed: true, sessionId }` |
 | `endControl` | `computerId, sessionId` | `{ ended: boolean, sessionId }` |
 | `prepareCommand` | `computerId, sessionId, commandId, sequence, action` | `{ commandId, sequence, deadlineId, expiresInMs: 10000 }` |
 | `execute` | `computerId, sessionId, commandId, sequence, deadlineId` | `{ commandId, sequence, result }` |
+| `executeCommand` | `computerId, sessionId, commandId, sequence, ttlMs, action` | `{ commandId, sequence, result, telemetry?: DesktopTelemetry }` |
 
-`action` is `{ kind: "listDisplay" }`, `{ kind: "screenshot", displayId?, layoutId? }`
+`action` is `{ kind: "listDisplay" }`, `{ kind: "screenshot", ... }`, `{ kind: "batch", ... }`, `{ kind: "uiTree", ... }`, `{ kind: "clickElement" | "setValue" | "pressMenu", ... }`,
 or the matching input name (`move`, `click`, `type`, `keypress`, `scroll`, `drag`,
 `focusWindow`) plus that binding's arguments, including an optional `windowId`. `listDisplay` execution returns `DisplayListResult`; screenshot
 returns `ScreenshotResult`; input returns `{ ok: true }`. Listing uses the same
 command ticket and session gates, never an unauthenticated discovery operation.
-No arrays, arbitrary scripts, shell commands or raw native function names are accepted. The executor
+No arbitrary scripts, shell commands or raw native function names are accepted; only bounded typed `batch.steps` (at most 32 validated desktop steps) are permitted. The executor
 validates every field and operation. `startControl` grants no authority unless
 received on the prepared, authenticated backend connection after daemon consent.
 
@@ -892,6 +903,119 @@ router method or capability version. Older executors reject an unknown
 `windowId` field or `focusWindow` action as invalid params without input. The
 daemon must never strip `windowId` and resend an untargeted action, emulate
 `focusWindow` with other input, or retry automatically.
+
+### Fast execution, inline capture, batching and accessibility actions
+
+Executors that support fast desktop control advertise additive boolean flags in
+the `prepare` response under `capabilities`:
+
+```ts
+type ExecutorCapabilities = {
+  executeCommand?: boolean;   // 1-RTT single-shot command execution
+  batch?: boolean;            // multi-step atomic batch execution
+  inlineScreenshot?: boolean; // inline JPEG/PNG + downscale + window/region crop
+  uiTree?: boolean;           // AX/UIA accessibility tree inspection
+  semanticActions?: boolean;  // clickElement, setValue, pressMenu
+  warmCapture?: boolean;      // warm SCStream / DXGI buffer + waitForChange
+};
+```
+
+`client.hello.capabilities.desktopControl` remains `1`. Older executors omit
+`prepare.capabilities`; the daemon falls back to two-phase `prepareCommand` +
+`execute` and asset-backed PNG screenshots.
+
+#### Single-RTT `executeCommand`
+
+When `prepare.capabilities.executeCommand` is `true`, the daemon dispatches each
+action in one reverse request (`operation: "executeCommand"`) carrying
+`{ commandId, sequence, ttlMs, action }` (`ttlMs` is `10000` for single actions
+and up to `30000` for `batch`). On receipt the executor validates the binding,
+sequence monotonicity, command ID uniqueness and concurrency gate, starts its
+local monotonic deadline `M0 + ttlMs`, validates layout/display/bounds before
+native work, and checks the same deadline before every continuation step.
+No synchronized peer clocks are used. Transport loss or timeout on
+`executeCommand` is classified as `execution: "unknown"`, never `"not_started"`,
+and never retried automatically.
+
+#### Fast inline, downscaled and cropped screenshots
+
+When `prepare.capabilities.inlineScreenshot` is `true`, `screenshot` accepts
+optional `maxEdge` (positive integer long-edge cap in pixels, or `0` for native;
+daemon default `1280`), `format` (`"jpeg" | "png"`, daemon default `"jpeg"`),
+`quality` (`1..100`, default `78`), `inline` (default `true`), `saveAsset`
+(default `false` when inline), `cropWindowId` (crop to that window's visible
+bounds), and `region` (`{ x, y, width, height }` in display image pixels).
+
+When `inline` is true, `DisplayCapture` carries `imageWidth`, `imageHeight`,
+optional `cropOffset: { x, y }`, `mimeType: "image/jpeg" | "image/png"`, and
+inline base64 `data` (omitting `assetId`/`url` unless `saveAsset: true`). The
+MCP binding strips `data` from the JSON text block and emits a native MCP image
+content item alongside the metadata JSON in one tool call. Coordinate actions
+(`move`, `click`, `scroll`, `drag`) accept optional `imageWidth`, `imageHeight`
+and `cropOffset` so models can pass coordinates directly in the returned
+screenshot's pixel space; the executor maps them back into native display
+coordinates and enforces display bounds before input.
+
+#### Atomic `batch` execution
+
+`ws.desktop.batch` executes up to 32 typed desktop steps (`move`, `click`,
+`type`, `keypress`, `scroll`, `drag`, `focusWindow`, `wait`, `waitForChange`,
+`clickElement`, `setValue`, `pressMenu`, `screenshot`) under one command ticket.
+Top-level `layoutId`, `displayId` and `windowId` provide defaults for steps that
+omit them. `wait` sleeps `10..5000` ms (interruptible by Stop/deadline).
+`waitForChange` waits up to `timeoutMs` (default `2000`, max `5000`) for a
+screen frame change followed by `settleMs` (default `120`, max `2000`) of
+stability using the warm capture buffer. Before every step the executor rechecks
+session authority, Stop abort, lease, deadline and `windowId` targeting; a
+mid-batch failure stops immediately, releases held input, and returns
+`execution: "partial"` (when at least one step ran) or `"not_started"`. When
+`captureAfter: true`, the executor captures an inline screenshot after the final
+step and returns it in the same tool result.
+
+#### Accessibility tree and semantic actions
+
+`ws.desktop.uiTree` inspects the frontmost or targeted `windowId` via
+native accessibility APIs (macOS `AXUIElement`, Windows UI Automation) under
+active control, returning a bounded list of interactive nodes (`maxDepth`
+default `6`, `maxNodes` default `120`, `interactiveOnly` default `true`,
+optional case-insensitive substring `query`):
+
+```ts
+type UiTreeNode = {
+  elementId: string;
+  role: string;
+  title?: string;
+  label?: string;
+  value?: string;
+  enabled: boolean;
+  focused?: boolean;
+  bounds?: { x: number; y: number; width: number; height: number };
+  actions?: string[];
+  depth: number;
+};
+type UiTreeResult = {
+  windowId: string;
+  appName: string;
+  title?: string;
+  capturedAt: string;
+  nodes: UiTreeNode[];
+  truncated: boolean;
+  telemetry?: DesktopTelemetry;
+};
+```
+
+`elementId` is session-scoped and opaque. `ws.desktop.clickElement` invokes
+the element's native press action (`AXPress` / `InvokePattern`) and falls back
+to clicking its live bounds center (`method: "ax" | "coordinate"`).
+`ws.desktop.setValue` sets the element's value directly without synthetic
+keystrokes. `ws.desktop.pressMenu` traverses the target app's menu bar
+along `path` (e.g. `["File", "Export"]`) and triggers the item natively. Every
+semantic action enforces active control, Stop, lease, deadline and `windowId`
+ownership checks.
+
+#### Optional latency telemetry
+
+Fast operations may attach `telemetry: { totalMs, validateMs?, rpcMs?, captureMs?, encodeMs?, inputMs?, assetMs? }` (non-negative finite numbers) for performance measurement.
 
 ## Events and agent wakes
 

@@ -691,3 +691,41 @@ test('focusWindow raises without synthetic input and reports OS refusal truthful
   assert.equal(sameApp.expectExecution, 'partial');
   for (const c of f.cases.filter(c => !c.expectReason)) assert.equal(c.focusedWindowAfter, c.args.windowId, c.id);
 });
+
+test('fast desktop control extensions remain additive on desktopControl v1 with safe batch and scaling contracts', () => {
+  const fast = fixture.windowTargeting.fastControl;
+  assert.ok(doc.includes('### Fast execution, inline capture, batching and accessibility actions'));
+  assert.ok(doc.includes('| `executeCommand` |'));
+  assert.deepEqual(fixture.capability, { desktopControl: 1 });
+  for (const flag of ['executeCommand', 'batch', 'inlineScreenshot', 'uiTree', 'semanticActions', 'warmCapture']) {
+    assert.equal(fast.prepareCapabilities[flag], true, flag);
+  }
+  assert.equal(fast.executeCommandWire.params.operation, 'executeCommand');
+  assert.equal(fast.executeCommandWire.params.ttlMs, 10000);
+  assert.equal(fast.executeCommandWire.params.action.format, 'jpeg');
+  assert.equal(fast.executeCommandWire.params.action.inline, true);
+  assert.equal(fast.executeCommandWire.params.action.saveAsset, false);
+  for (const binding of fast.bindings) {
+    assert.ok(doc.includes(`${binding}(`), binding);
+  }
+  assert.equal(fast.maxBatchSteps, 32);
+  for (const c of fast.batchCases) {
+    if (c.expectError) {
+      assert.equal(c.expectHeldInputReleased, true, c.id);
+      assert.equal(c.expectExecution, c.failAtStep > 0 ? 'partial' : 'not_started', c.id);
+      assert.equal(c.expectCompletedSteps, c.failAtStep, c.id);
+    } else {
+      assert.equal(c.expectCompletedSteps, c.steps.length, c.id);
+    }
+  }
+  for (const c of fast.coordScalingCases) {
+    const ox = c.cropOffset?.x ?? 0;
+    const oy = c.cropOffset?.y ?? 0;
+    const cw = c.cropWidth ?? c.nativeWidth;
+    const ch = c.cropHeight ?? c.nativeHeight;
+    const mappedX = ox + (c.x * cw) / c.imageWidth;
+    const mappedY = oy + (c.y * ch) / c.imageHeight;
+    assert.ok(Math.abs(mappedX - c.expectNativeX) < 0.1, c.id);
+    assert.ok(Math.abs(mappedY - c.expectNativeY) < 0.1, c.id);
+  }
+});
