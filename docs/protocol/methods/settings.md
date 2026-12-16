@@ -524,6 +524,10 @@ settings writes to emulate connection setup.
   User-created agents are never blocked by it.
   Deliberately **no `0` = unlimited** escape hatch — the minimum is 1 and out-of-range values are rejected, following the `agents.maxConcurrentAdapters` precedent.
   Read live per call, so a `settings.update` applies to the next `ws.agent.create({ topLevel: true })` call)*,
+  `agents.maxDelegationDepth` *(number, default `2`, min `0`, max `10`, TOML-backed under `[agents]` — maximum sub-agent delegation depth: depth `0` = top-level (user-created or peer) agent, depth `1` = child, depth `2` = grandchild, etc.; a caller whose depth is `>=` this value is refused across `agent.create` (with `parentAgentId`), `agent.delegate`, `agent.wakeOrCreate`, and the corresponding MCP `ws.agent.create` / `ws.agent.wakeOrCreate` bindings.
+  Setting `0` disables sub-agent delegation completely while leaving top-level user-created and peer (`topLevel: true`) agents unaffected.
+  Out-of-range values are rejected with `-32602` (and fail `config.toml` validation at boot).
+  Read live per call, so a `settings.update` or `config.toml` reload applies immediately to the next delegation attempt without restarting the daemon)*,
   `agents.acpNodeMaxOldSpaceMb` *(number, default `8192`, min `1024`, max `65536`, TOML-backed under `[agents]` — the V8 `--max-old-space-size` cap in MB injected via `NODE_OPTIONS` into Node/Electron ACP provider processes (and npx-fallback spawns, which are always Node); native-runtime providers ignore it.
   Raises V8's ~1.7 GB default, which V8-OOMed long-lived coordinator sessions mid-turn with no error surfaced (STAB-50).
   Precedence: an inherited `NODE_OPTIONS` that already contains `--max-old-space-size` (the daemon never clobbers a parent cap; the child inherits it untouched) > the `INTENTD_ACP_NODE_MAX_OLD_SPACE_MB` env var > this setting > the default.
