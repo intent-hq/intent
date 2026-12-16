@@ -1400,6 +1400,7 @@ Nothing here runs more than one process per tenant yet. The desktop daemon
 | Graceful owner hand-off (off by default) | [intentd#4100](https://github.com/intent-hq/intentd/pull/4100) | `intentd-server/src/lib.rs` (`HANDOFF_ENV`, `StopMode`), `src/main.rs` (`stop_all`, `release`), `intent-app/src/tenant.rs` (`JobRunnerSlot`), `tests/owner_handoff.rs` |
 | Request-write scope and method labels (off by default) | [intentd#3920](https://github.com/intent-hq/intentd/pull/3920), [#3939](https://github.com/intent-hq/intentd/pull/3939), [#3944](https://github.com/intent-hq/intentd/pull/3944), [#3996](https://github.com/intent-hq/intentd/pull/3996), [#4009](https://github.com/intent-hq/intentd/pull/4009), [#4013](https://github.com/intent-hq/intentd/pull/4013), [#4016](https://github.com/intent-hq/intentd/pull/4016) | `intent-core/src/request_scope.rs`, `intent-transport/src/request_role.rs`, `intent-services/src/request_role_inventory.rs`, `intent-store/src/postgres/mod.rs` (`write_role`), `intentd-server/tests/request_write_scope.rs` |
 | Replica mode (off by default) | [intentd#4053](https://github.com/intent-hq/intentd/pull/4053), [#4060](https://github.com/intent-hq/intentd/pull/4060), [#4061](https://github.com/intent-hq/intentd/pull/4061), [#4051](https://github.com/intent-hq/intentd/pull/4051), [#4050](https://github.com/intent-hq/intentd/pull/4050), [#4056](https://github.com/intent-hq/intentd/pull/4056), [#4063](https://github.com/intent-hq/intentd/pull/4063), [#4064](https://github.com/intent-hq/intentd/pull/4064), [#4223](https://github.com/intent-hq/intentd/pull/4223), [#4229](https://github.com/intent-hq/intentd/pull/4229), [#4240](https://github.com/intent-hq/intentd/pull/4240) | `intentd-server/src/serve.rs` (`serve_replica`, `ServedReplica`), `intent-transport/src/replica_gate.rs`, `intent-services` (`Services::with_replica`, `reply_activity`, `delivery_tasks.rs`), `intent-store/src/note_write_lock.rs` (`NoteWriteTx`), `intentd-server/tests/replica_two_process_e2e.rs` |
+| Tenant router (phase 1, holder-sticky) | [intentd#4485](https://github.com/intent-hq/intentd/pull/4485), [#4486](https://github.com/intent-hq/intentd/pull/4486), [#4492](https://github.com/intent-hq/intentd/pull/4492), [#4497](https://github.com/intent-hq/intentd/pull/4497) | `intent-store/src/postgres/server_process.rs`, `postgres/tenant_tls_cert.rs`, `intent-transport/src/http_head.rs`, `intentd-server/src/listen/multi_tenant.rs`, `intentd-router/src/{config,certs,holder,proxy}.rs`, `intentd-server/tests/replica_two_process_e2e/router_takeover.rs` |
 
 ### Event fabric
 
@@ -1490,7 +1491,7 @@ its log driver), `bus/nats/` (connection, publisher, receiver, envelope).
    `Lost`) or the home-record tap to other processes. No process of a
    Postgres tenant has a `Monitor` or `HistoryChanged` recipient (see
    Limits, item 1, under [Stateless orchestrator groundwork](#stateless-orchestrator-groundwork)).
-3. It does not route clients. There is no router yet.
+3. It does not route clients; see [Tenant router (phase 1)](#tenant-router-phase-1).
 4. It changes no wire protocol and no `docs/protocol/` file. The NATS
    envelope is an internal format between orchestrator processes.
 
@@ -1670,7 +1671,10 @@ the next start's catch-up job replays from it.
    add no isolation today. Per-shard subject limits are planned for when
    tenants are split across process pools.
 5. NATS loss does not fail readiness. The process serves and polls the log.
-   This is to be revisited with the router.
+   Phase 1 of the [tenant router](#tenant-router-phase-1) keeps this behavior
+   (all clients of a tenant sit on the single lease holder, so failing
+   readiness on a global NATS outage would drop every client with no
+   replacement).
 6. The fence stays an in-process barrier: it does not wait for other
    processes' events that have not arrived. They come later as live events.
 7. Transient events lost during an outage are not replayed. Clients get
@@ -1694,6 +1698,236 @@ buses on one Postgres and one NATS.
 orchestrator binaries on one Postgres and one NATS: each client sees every
 event once, in log order, a NATS cut loses and repeats no durable event, and
 neither log has a process-local gate line for `event_fanout`.
+
+### Tenant router (phase 1)
+
+**Status:** on intentd `main` ([intentd#4485](https://github.com/intent-hq/intentd/pull/4485),
+[#4486](https://github.com/intent-hq/intentd/pull/4486),
+[#4492](https://github.com/intent-hq/intentd/pull/4492),
+[#4497](https://github.com/intent-hq/intentd/pull/4497)). Server-only:
+`intentd-router` lives in its own workspace crate (`crates/intentd-router`,
+`required-features = ["postgres"]`, `publish = false`, `dist = false`), built
+alongside `intentd-server` and never linked into the desktop `intentd` binary
+(enforced by `cargo tree -p intentd` in tests).
+
+**Architecture decisions.**
+
+1. **Per-resource lease holders are the target.** Making replicas serve more
+   methods locally is a nice-to-have; the horizontal-scaling path is spreading
+   connections across `intentd-server` processes and forwarding owner-required
+   work to the holder of the bound resource (phase 2 below).
+2. **Phase 1 is holder-sticky.** Clients connect to one stable address per
+   tenant (`<tenant>.<domain>:<port>`). `intentd-router` terminates TLS,
+   selects the tenant, looks up the tenant's live lease holder in Postgres, and
+   proxies raw WebSocket frames for `/ws`, `/tunnel`, and `/invite` to that
+   `intentd-server` over an internal mTLS hop. It does not parse JSON-RPC
+   frames and holds no tenant client credentials.
+3. **Public endpoints and `/node/*`.** The public listener serves `/ws`,
+   `/tunnel`, `/invite`, `GET /health`, and `GET /ready`. Every other path —
+   including `/node/*` (`intentd-server` dials outbound to execution machines;
+   machines never dial into the router) — returns `404 Not Found`. `GET /ready`
+   returns `200` when Postgres responds to `ping_pool` (within 2 s) and the
+   router is not draining, and `503` otherwise; NATS loss never fails `/ready`
+   in phase 1. The standalone `intentd-router` binary does not connect to NATS
+   and always reports `"nats": "not_used"` in `GET /health` (`"connected"` and
+   `"disconnected"` are emitted only when a library caller explicitly reports
+   NATS status via `RouterHandle::set_nats_health`).
+4. **No public wire protocol changes.** `/ws`, `/tunnel`, `/invite`, pairing and
+   invite links, certificate pinning, and WebSocket close code `1001` are
+   unchanged; no `docs/protocol/` or `cloudlands-fe` change is required for
+   phase 1.
+
+**Config.** `intentd-router` reads its configuration once at startup, calls
+`prctl(PR_SET_DUMPABLE, 0)` on Linux, and clears `INTENTD_POSTGRES_URL` and
+`INTENTD_SECRETS_KEY` from the process environment before spawning threads.
+Internal mTLS is required unless `--insecure-internal` (CLI flag) or
+`INTENTD_ROUTER_INSECURE_INTERNAL=1` is explicitly set.
+
+| Variable | Binary | Default | Purpose |
+|---|---|---|---|
+| `INTENTD_POSTGRES_URL` | router, server | *(required)* | Postgres connection URL (`postgres://...`; pool size 16) |
+| `INTENTD_SECRETS_KEYS_FILE` + `INTENTD_SECRETS_ACTIVE_KEY` (or `INTENTD_SECRETS_KEY` + `INTENTD_SECRETS_KEY_ID`) | router, server | *(required)* | Keyring for sealing/unsealing `tenant_tls_cert` private keys (keys file must be mode `0600` on Unix) |
+| `INTENTD_ROUTER_BIND` | router | `127.0.0.1` | Comma-separated public listener bind addresses |
+| `INTENTD_ROUTER_PORT` | router | `5191` | Public listener port |
+| `INTENTD_ROUTER_PUBLIC_DOMAIN` | router | *(unset)* | Public router domain (`<tenant>.<domain>`); unset in single-tenant dev mode |
+| `INTENTD_ROUTER_PUBLIC_HOSTS` | router | *(empty)* | Comma-separated extra bare public hostnames routed to `INTENTD_ROUTER_DEFAULT_TENANT` |
+| `INTENTD_ROUTER_DEFAULT_TENANT` | router | *(unset)* | Tenant selected on bare IP, `localhost`, bare domain, or `INTENTD_ROUTER_PUBLIC_HOSTS` |
+| `INTENTD_ROUTER_TLS_DIR` | router | *(unset)* | Directory holding `ws-cert.pem` / `ws-key.pem` for single-tenant dev mode when `INTENTD_ROUTER_PUBLIC_DOMAIN` is unset |
+| `INTENTD_ROUTER_INTERNAL_CERT` | router | *(required unless insecure-internal)* | PEM client certificate for the internal router → server mTLS hop |
+| `INTENTD_ROUTER_INTERNAL_KEY` | router | *(required unless insecure-internal)* | PEM client private key for the internal mTLS hop |
+| `INTENTD_ROUTER_INTERNAL_CA` | router | *(required unless insecure-internal)* | PEM cluster CA certificate used to verify `intentd-server` |
+| `INTENTD_ROUTER_INTERNAL_SERVER_NAME` | router | *(host part of `internal_addr`)* | Optional TLS SNI override when verifying `intentd-server`'s internal certificate |
+| `INTENTD_ROUTER_INSECURE` | router | `0` | Dev/test only: `1`/`true` accepts plain `ws://` on the public listener (loopback bind only) |
+| `INTENTD_ROUTER_INSECURE_INTERNAL` (or `--insecure-internal`) | router | `0` | Dev/test only: `1`/`true` uses plain TCP on the internal hop (loopback bind and loopback `internal_addr` only) |
+| `INTENTD_SERVER_INTERNAL_ADDR` | server | *(unset)* | Dialable `host:port` (or `[ipv6]:port`, non-zero port) advertised in `server_process`; unset skips registration |
+| `INTENTD_SERVER_PUBLIC_DOMAIN` | server | *(unset)* | Public router domain (`<tenant>.<domain>`) for tenant selection, origin allow-list, and pairing/invite links |
+| `INTENTD_SERVER_PUBLIC_PORT` | server | *(bound WSS port)* | Public router port advertised in pairing info and invite links |
+| `INTENTD_SERVER_DEFAULT_TENANT` | server | `default` when `INTENTD_POSTGRES_TENANTS` is unset, else *(unset)* | Fallback tenant on bare IP / `localhost` / bare domain requests to the server's public listener |
+| `INTENTD_SERVER_INTERNAL_BIND` | server | `127.0.0.1` | Comma-separated bind addresses for the internal router mTLS listener |
+| `INTENTD_SERVER_INTERNAL_PORT` | server | *(unset)* | Port for the internal mTLS listener (`0` for ephemeral); setting any internal mTLS var requires port, cert, key, and CA |
+| `INTENTD_SERVER_INTERNAL_CERT` | server | *(unset)* | PEM server certificate for the internal mTLS listener |
+| `INTENTD_SERVER_INTERNAL_KEY` | server | *(unset)* | PEM server private key for the internal mTLS listener |
+| `INTENTD_SERVER_INTERNAL_CA` | server | *(unset)* | PEM cluster CA certificate verifying `intentd-router` client certificates |
+
+**Dev-only insecure flags and loopback limits.** Both `INTENTD_ROUTER_INSECURE=1`
+(plain public WS) and `--insecure-internal` / `INTENTD_ROUTER_INSECURE_INTERNAL=1`
+(plain internal hop) are rejected at startup if any `INTENTD_ROUTER_BIND`
+address is non-loopback (`RouterConfig::validate`). In addition,
+`--insecure-internal` refuses to dial any `server_process.internal_addr` whose
+host is not loopback (`localhost`, `127.0.0.1`, `::1`). On `intentd-server`,
+`INTENTD_SERVER_INSECURE=1` disables TLS and bearer auth on the public listener
+for local development only, matching `intentd serve --insecure`.
+
+**Tenant selection and internal hop.**
+
+1. **Public listener (router and server):** tenant selection uses the hostname
+   (`<tenant>.<domain>`), not a URL path prefix, because `cloudlands-fe`
+   hardcodes `/ws`, `/invite`, and `/tunnel` and `intent://pair` /
+   `intent://invite` carry `host=` and `port=` without a path. Both TLS SNI and
+   the HTTP `Host` header (stripped of `:port`) are inspected: if both are
+   present and disagree, the listener returns `421 Misdirected Request`. Invalid
+   hostnames or tenants absent from Postgres (`tenant_exists`, cached in memory
+   on the router) return `404 Not Found`. Bare IP, `localhost`, the bare
+   configured domain, and `PUBLIC_HOSTS` select `DEFAULT_TENANT` when set.
+2. **Internal mTLS hop (`router → intentd-server`):** the router sets
+   `X-Intent-Tenant`, `X-Forwarded-For` (client peer IP), and
+   `X-Intent-Router-Protocol: 1` from its own state (never forwarded from client
+   headers), and forwards `Origin`, `Authorization`, `Sec-WebSocket-Protocol`,
+   `Cookie`, and binding headers. `intentd-server` honors `X-Intent-Tenant` and
+   `X-Forwarded-For` **only** on its authenticated mTLS internal listener
+   (`HopKind::RouterMtls`), never on its public listener (where those headers
+   are ignored). The server rejects a missing or mismatched
+   `X-Intent-Router-Protocol` with `426 Upgrade Required` and an unmounted
+   tenant with `421 Misdirected Request`.
+3. **Pairing and invite links:** `pairing.getInfo`, `pairing.getSelfInfo`,
+   `server.pairingInfo`, `workspace.invite.create`, and `host.invite.create`
+   advertise `<tenant>.<domain>`, `INTENTD_SERVER_PUBLIC_PORT` (or the bound
+   WSS port), and the tenant's router certificate fingerprint from
+   `tenant_tls_cert`.
+
+**Per-tenant TLS certificate.** `cloudlands-fe` pins the server's SHA-256
+certificate fingerprint (`rejectUnauthorized: false`) and keys saved connections
+and guest sessions by fingerprint. One shared router certificate would cause
+pairing a second tenant on the same router to overwrite the first tenant's saved
+connection, and a rotating CA certificate would trigger certificate-mismatch
+prompts. Instead, each tenant gets one self-signed EC P-256 certificate (SAN
+`[<tenant>.<domain>]`, or `[<tenant>]` without a domain) stored in the
+`tenant_tls_cert` table with its private key sealed by `SecretKeyring`
+(insert-if-absent + re-read so concurrent routers or servers never mint
+different fingerprints). `intentd-router` therefore holds the `SecretKeyring` to
+unseal tenant TLS private keys (it still holds no tenant client credentials).
+Incoming TLS handshakes resolve certificates asynchronously per `ClientHello`
+via `tokio_rustls::LazyConfigAcceptor` (`TenantCertManager`) and cache them in
+memory; unknown or invalid SNI names receive an ephemeral fallback certificate
+without writing to Postgres so the router can complete TLS and return `404` or
+`421` (and serve `/health` and `/ready` over HTTPS).
+
+**Holder discovery and startup compatibility.**
+
+1. **`server_process` table:** cluster-scoped table (no `tenant_id`, allowlisted
+   for Neki's default shard group) recording `instance_id`, `internal_addr`,
+   `router_protocol_version`, `build_commit`, `started_at`, and `expires_at`.
+   Each `intentd-server` with `INTENTD_SERVER_INTERNAL_ADDR` registers at start
+   (advancing `started_at` strictly monotonically on `instance_id` conflict so a
+   superseded process cannot renew or delete its successor), renews every 10 s
+   with a 30 s DB-clock TTL (`PROCESS_HEARTBEAT_INTERVAL` /
+   `PROCESS_HEARTBEAT_TTL`), and deletes its row on clean shutdown (1 s budget).
+2. **Two-step lookup (no cross-shard JOIN for Neki):** `HolderResolver` queries
+   (1) the tenant shard for the live tenant lease holder (`instance_id`), then
+   (2) the default shard group for `server_process WHERE instance_id = $1 AND
+   expires_at > clock_timestamp()`. Results are cached for 2 s
+   (`DEFAULT_ROUTE_CACHE_TTL`). If an upstream server answers `421 Misdirected
+   Request`, the router invalidates the cached route and retries once if a
+   different live `(instance_id, internal_addr)` exists.
+3. **Startup compatibility:** before binding listeners, `intentd-router` runs
+   `check_schema` and `incompatible_server_processes` — schema checksum
+   mismatches or any live `server_process` row with a different
+   `router_protocol_version` fail startup loudly. Differing `build_commit`
+   values with matching `router_protocol_version` log a `WARN` and continue
+   routing (safe rolling deploys).
+
+**Takeover behavior and timings.** A background poller checks active tenants
+every 1 s (`DEFAULT_HOLDER_POLL_INTERVAL`), polling **only** tenants with live
+proxied connections. When a tenant's live `(instance_id, internal_addr)` changes
+or disappears, or when the upstream TCP socket drops, the router invalidates the
+cached route and closes proxied client WebSockets with `1001 Going Away`
+(`"tenant holder changed"`). During a no-holder gap (or while draining / on
+protocol mismatch), the router refuses new upgrades with `HTTP 503 Service
+Unavailable` and `Retry-After: 1` (`Retry-After: 2` when Postgres is unreachable
+with no stale cache). Clients reconnect automatically and recover missed durable
+events via `events.lost` / `events_after`:
+
+- **Clean hand-off (`INTENTD_SERVER_HANDOFF=1`):** ~2–5 s (old owner drains,
+  closes with `1001`, releases lease; standby claims within 1 s; router closes
+  any remaining sockets with `1001`; client reconnects).
+- **Holder crash (`SIGKILL` / host loss):** ~32–35 s (bounded by 30 s
+  `LEASE_TTL` + 1 s standby claim poll + client retry).
+- **Router restart (`SIGTERM`):** ~1–3 s (`Router::stop` marks `/ready` `503`,
+  stops accepting, sends `1001` `"router shutting down"`, and drains in-flight
+  connection tasks up to 3 s).
+
+**Failure modes.**
+
+| Failure mode | Detection | Router action | Client experience | Recovery bound |
+|---|---|---|---|---|
+| **Holder crash** (`SIGKILL`, OOM, host loss) | Upstream TCP EOF/RST, relay send timeout (10 s), or 1 s holder poll sees lease/`server_process` expiry | Invalidate route; close tenant's proxied sockets with `1001`; answer `503 Retry-After: 1` until a new holder registers | Auto-reconnects; replays missed durable events via `events.lost` | `LEASE_TTL` (30 s) + 1 s poll + client retry (~32–35 s) |
+| **Clean hand-off** (`SIGTERM` with `INTENTD_SERVER_HANDOFF=1`) | Upstream closes with `1001` or returns `421`; 1 s poll sees new `(instance_id, internal_addr)` | Close remaining proxied sockets for that tenant with `1001`; retry once on `421`; route new upgrades to new holder | Auto-reconnects; zero lost durable events | ~2–5 s |
+| **Router restart** (rolling deploy or crash) | `SIGTERM` or process death | On `SIGTERM`: `/ready` → `503`, stop accepting, send `1001` `"router shutting down"`, drain up to 3 s. On crash: TCP reset. | Auto-reconnects to surviving/restarted router replica; same pinned cert | ~1–3 s |
+| **Postgres slow or briefly down** | Pool/query error (`StoreUnavailable`) or `/ready` 2 s `ping_pool` timeout | Keep existing proxied connections open; serve new upgrades from stale cached route if holder TCP is healthy, else `503 Retry-After: 2`; `/ready` → `503` | Live sessions stay up; new connects retry cleanly | Immediate once Postgres responds |
+| **NATS down** | `intentd-server` NATS client disconnects (standalone `intentd-router` does not connect to NATS; library callers may supply `NatsHealth::Disconnected` via `RouterHandle::set_nats_health`) | Phase 1: no route change; `/ready` stays `200`. Standalone binary keeps reporting `"nats": "not_used"` in `/health` (`"disconnected"` only when set via `RouterHandle::set_nats_health`) | None in phase 1 (holder delivers locally) | Automatic NATS reconnect + Postgres tail catch-up |
+
+**Known limits (phase 1).**
+
+1. **Temporary desktop `503` copy during failover.** `cloudlands-fe` maps any
+   `503` on WebSocket upgrade to `ConnectionLimitError` and retries after
+   `Retry-After` seconds. `Retry-After: 1` keeps failover retries fast, but the
+   desktop UI may briefly display "connection limit" wording during a no-holder
+   gap until a follow-up frontend change separates failover `503` copy.
+2. **Holder-sticky only.** Every client connection for a tenant lands on the
+   single lease holder; replicas act as warm standbys until phase 2.
+3. **Router holds the keyring.** Per-tenant SNI certs require `intentd-router`
+   to hold `SecretKeyring` to unseal `tenant_tls_cert` private keys (it holds no
+   client bearer credentials).
+4. **In-flight RPCs on crash.** Requests in flight when a holder crashes fail on
+   socket close; missed durable events replay on reconnect, transient events do
+   not.
+
+**Phase 2 outline (per-resource forwarding).** In phase 2 the router spreads
+client connections across all `intentd-server` processes serving a tenant. Each
+process serves replica-safe methods locally (94 of 581 methods in
+`intent-transport/tests/goldens/replica_methods.txt`) and forwards the remaining
+**487** refused methods (485 single-form plus 2 dual-form: `agent.subscribe`,
+`agent.unsubscribe`) to the holder of the bound resource over an internal mTLS
+channel carrying caller context (`tenant_id`, `Caller`, `client_id`, `is_tcp`,
+`wire_credential_id`, `desktop_connection`, `method`, `params`).
+
+| Bound resource | Refused methods | Share | Holder lease |
+|---|---:|---:|---|
+| `tenant` | 215 | 44.1% | Tenant lease (exists) |
+| `machine link` | 132 | 27.1% | Per-machine lease `LeaseLinkOwnership` (exists) |
+| `agent runtime` | 68 | 14.0% | Needs per-agent lease in phase 2 |
+| `other` (app sessions, browser/desktop reverse-RPC, debug, self-update) | 49 | 10.1% | Connection-affine / process-local (needs session registry or reverse routing) |
+| `script` | 16 | 3.3% | Needs per-script lease in phase 2 |
+| `terminal` | 7 | 1.4% | Needs per-terminal lease in phase 2 |
+| **Total** | **487** | **100%** | |
+
+By call shape, the 487 refused methods split into **479 unary** RPCs, **5
+channels** (`agent.subscribe`, `agent.workers.subscribe`, `chat.subscribe`,
+`workspace.subscribe`, `app.session.attach`), and **3 streams**
+(`host.execStream`, `terminal.create`, `remoteLinkTraffic.start`), plus
+`/tunnel` (binary WebSocket mux outside JSON-RPC). Phase 2 also updates NATS
+readiness to fail `/ready` on a NATS-partitioned replica only while at least one
+NATS-healthy process exists for the tenant (falling back to degraded Postgres
+tail-poll if NATS is down cluster-wide).
+
+**Tests.** `intentd-router/tests/router_e2e.rs` covers SNI/Host selection,
+per-tenant certs, mTLS, `421`/`426`/`503`, `/health`/`/ready`, and desktop
+dependency isolation (`cargo tree -p intentd`).
+`intentd-server/tests/replica_two_process_e2e/router_takeover.rs`
+([intentd#4497](https://github.com/intent-hq/intentd/pull/4497)) exercises real
+`intentd-router` + `intentd-server` binaries across holder crash, clean
+hand-off, durable event replay via `events.lost`, router restart, and two-tenant
+isolation.
 
 ### Event seq cursor
 
@@ -2422,8 +2656,9 @@ runs 46 allow-listed RPCs inside the request-write scope. With
 `INTENTD_SERVER_REPLICA=1` as well, a process serves a tenant whose
 lease another process holds, runs none of its owned work, and refuses what it
 cannot serve. Both switches are off by default, and then every RPC runs in
-the tenant owner. There is no router yet, so no client is sent to a replica
-in production. It applies only to the Postgres store
+the tenant owner. Phase 1 of the [tenant router](#tenant-router-phase-1) routes
+every client to the tenant's lease holder (replicas act as warm standbys);
+spreading clients across replicas waits for phase 2. It applies only to the Postgres store
 (`intentd-server`). The desktop daemon (SQLite, one process per
 database) does not change.
 
@@ -2880,8 +3115,10 @@ two daemons ([intentd#4312](https://github.com/intent-hq/intentd/pull/4312);
 
 **What is left before production replicas:**
 
-1. **A router** that sends a client to a replica, and forwarding of
-   `owner-required` calls to the lease holder.
+1. **Phase 2 routing** (spreading clients across replicas and forwarding
+   `owner-required` calls to per-resource lease holders; phase 1's
+   holder-sticky router is merged — see
+   [Tenant router (phase 1)](#tenant-router-phase-1)).
 2. **Event fabric follow-ups.** The [NATS event fabric](#nats-event-fabric)
    is merged and off by default. Left: the `Monitor` and `HistoryChanged`
    lanes across processes, and event appends inside the domain write.
