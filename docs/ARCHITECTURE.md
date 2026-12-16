@@ -1728,7 +1728,10 @@ alongside `intentd-server` and never linked into the desktop `intentd` binary
    machines never dial into the router) — returns `404 Not Found`. `GET /ready`
    returns `200` when Postgres responds to `ping_pool` (within 2 s) and the
    router is not draining, and `503` otherwise; NATS loss never fails `/ready`
-   in phase 1 (it is surfaced in `GET /health` as `"nats": "disconnected"`).
+   in phase 1. The standalone `intentd-router` binary does not connect to NATS
+   and always reports `"nats": "not_used"` in `GET /health` (`"connected"` and
+   `"disconnected"` are emitted only when a library caller explicitly reports
+   NATS status via `RouterHandle::set_nats_health`).
 4. **No public wire protocol changes.** `/ws`, `/tunnel`, `/invite`, pairing and
    invite links, certificate pinning, and WebSocket close code `1001` are
    unchanged; no `docs/protocol/` or `cloudlands-fe` change is required for
@@ -1871,7 +1874,7 @@ events via `events.lost` / `events_after`:
 | **Clean hand-off** (`SIGTERM` with `INTENTD_SERVER_HANDOFF=1`) | Upstream closes with `1001` or returns `421`; 1 s poll sees new `(instance_id, internal_addr)` | Close remaining proxied sockets for that tenant with `1001`; retry once on `421`; route new upgrades to new holder | Auto-reconnects; zero lost durable events | ~2–5 s |
 | **Router restart** (rolling deploy or crash) | `SIGTERM` or process death | On `SIGTERM`: `/ready` → `503`, stop accepting, send `1001` `"router shutting down"`, drain up to 3 s. On crash: TCP reset. | Auto-reconnects to surviving/restarted router replica; same pinned cert | ~1–3 s |
 | **Postgres slow or briefly down** | Pool/query error (`StoreUnavailable`) or `/ready` 2 s `ping_pool` timeout | Keep existing proxied connections open; serve new upgrades from stale cached route if holder TCP is healthy, else `503 Retry-After: 2`; `/ready` → `503` | Live sessions stay up; new connects retry cleanly | Immediate once Postgres responds |
-| **NATS down** | `NatsHealth::Disconnected` | Phase 1: no route change; `/ready` stays `200`, `/health` reports `"nats": "disconnected"` | None in phase 1 (holder delivers locally) | Automatic NATS reconnect + Postgres tail catch-up |
+| **NATS down** | `intentd-server` NATS client disconnects (standalone `intentd-router` does not connect to NATS; library callers may supply `NatsHealth::Disconnected` via `RouterHandle::set_nats_health`) | Phase 1: no route change; `/ready` stays `200`. Standalone binary keeps reporting `"nats": "not_used"` in `/health` (`"disconnected"` only when set via `RouterHandle::set_nats_health`) | None in phase 1 (holder delivers locally) | Automatic NATS reconnect + Postgres tail catch-up |
 
 **Known limits (phase 1).**
 
