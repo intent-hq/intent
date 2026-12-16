@@ -660,7 +660,7 @@ An `imageBlocks` entry of `agent.editAndRegenerate` may name a stored image bloc
 
 **`agent.wakeOrCreate` details.**
 
-- depth-guard rejects `delegationDepth >= MAX_DELEGATION_DEPTH` with `-32602` (`MAX_DELEGATION_DEPTH` cap = 2; caller depth is otherwise inherited from `callerAgentId`'s session metadata + 1).
+- depth-guard rejects `delegationDepth >= agents.maxDelegationDepth` with `-32602` (`agents.maxDelegationDepth` defaults to `2`, range `0..=10`, read live per call; caller depth is otherwise inherited from `callerAgentId`'s session metadata + 1).
   Both `model` params (top-level and `create.model`) must be **bare** model ids — a compound `provider:model` value is rejected with `-32602` naming the offending param ([intent-hq/intentd#1647](https://github.com/intent-hq/intentd/pull/1647)).
   Pre-widening 3-required-params callers stay wire-compatible; `create.*` is only consulted on the create branch and specialist/model from the newest assigned session takes precedence over `create.specialist`/`create.model` when a resumable candidate is found.
 - **Reasoning effort (additive, create branch only):** the top-level `reasoningEffort` wins over `create.reasoningEffort`, then the chosen specialist model option's effort, then the specialist's `reasoningEffort` frontmatter scalar, then the settings `model.defaultReasoningEffort` (§5.12) — which applies only when the child's model itself resolved from the settings default chain, never alongside a caller-supplied model or a specialist model pin — then unset.
