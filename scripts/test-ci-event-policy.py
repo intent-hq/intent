@@ -162,6 +162,65 @@ def _leading_env_assignments(tokens):
     return env, idx
 
 
+def _runs_unconditionally_on_merge_group(condition):
+    """True only when a job/step `if:` always runs on merge_group (rejects conditional gates)."""
+    if condition is None or condition is True:
+        return True
+    if condition is False or not isinstance(condition, str):
+        return False
+    text = condition.strip()
+    if text.startswith('${{') and text.endswith('}}'):
+        text = text[3:-2].strip()
+    normalized = re.sub(r'\s+', '', text).replace('"', "'")
+    return normalized in {
+        'true',
+        'success()',
+        'always()',
+        "github.event_name=='merge_group'",
+        "github.event_name=='merge_group'&&success()",
+        "success()&&github.event_name=='merge_group'",
+    }
+
+
+def _is_parallel_suites_invocation(prefix):
+    """Return `(True, inline_env)` only when `prefix` runs python/python3 on scripts/run_parallel_suites.py."""
+    try:
+        lexer = shlex.shlex(prefix, posix=True, punctuation_chars=';&|<>')
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False, {}
+    if not tokens or any(any(c in tok for c in ';&|<>') for tok in tokens):
+        return False, {}
+    inline_env, idx = _leading_env_assignments(tokens)
+    if idx >= len(tokens) or Path(tokens[idx]).name not in ('python', 'python3'):
+        return False, {}
+    idx += 1
+    while idx < len(tokens) and tokens[idx].startswith('-'):
+        tok = tokens[idx]
+        if tok in PYTHON_NOARG_FLAGS or (not tok.startswith('--') and len(tok) > 1
+                                         and all(f'-{c}' in PYTHON_NOARG_FLAGS for c in tok[1:])):
+            idx += 1
+        elif tok in PYTHON_ARG_FLAGS:
+            idx += 2
+        elif len(tok) > 2 and tok[:2] in PYTHON_ARG_FLAGS:
+            idx += 1
+        else:
+            return False, {}
+    if idx >= len(tokens) or tokens[idx].removeprefix('./') != 'scripts/run_parallel_suites.py':
+        return False, {}
+    idx += 1
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in ('-j', '--jobs') and idx + 1 < len(tokens):
+            idx += 2
+        elif tok.startswith('--jobs='):
+            idx += 1
+        else:
+            return False, {}
+    return True, inline_env
+
+
 def _command_lines_from_run(run_text, base_env):
     """Yield `(line, env, parallel)` for executable commands in a step's `run:` text.
 
@@ -181,18 +240,14 @@ def _command_lines_from_run(run_text, base_env):
             continue
         if not line or line.startswith('#'):
             continue
-        heredoc = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*$", line)
+        heredoc = re.search(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
         if heredoc:
             heredoc_tag = heredoc.group(2)
             prefix = line[:heredoc.start()].strip()
-            try:
-                prefix_tokens = shlex.split(prefix)
-            except ValueError:
-                prefix_tokens = []
-            inline_env, idx = _leading_env_assignments(prefix_tokens)
-            cmd_tokens = prefix_tokens[idx:]
-            if any(t.removeprefix('./') == 'scripts/run_parallel_suites.py' for t in cmd_tokens):
-                heredoc_env = _effective_env(base_env, inline_env)
+            trailing = line[heredoc.end():].strip()
+            if not trailing or trailing.startswith('#'):
+                ok, inline_env = _is_parallel_suites_invocation(prefix)
+                heredoc_env = _effective_env(base_env, inline_env) if ok else None
             else:
                 heredoc_env = None
             continue
@@ -279,14 +334,14 @@ def uncovered_queue_intentd_modules(doc=None, modules=None):
     if not modules:
         return {}
     job = doc.get('jobs', {}).get('shell-tests')
-    if not isinstance(job, dict) or job.get('continue-on-error') or not runs_on_merge_group(job.get('if')):
+    if not isinstance(job, dict) or job.get('continue-on-error') or not _runs_unconditionally_on_merge_group(job.get('if')):
         return {m: 'shell-tests job does not block merge_group' for m in modules}
     job_env = _effective_env(doc.get('env'), job.get('env'))
     checked_out = False
     ran_with_require = set()
     ran_without_require = set()
     for step in job.get('steps', []):
-        if step.get('continue-on-error') or not runs_on_merge_group(step.get('if')):
+        if step.get('continue-on-error') or not _runs_unconditionally_on_merge_group(step.get('if')):
             continue
         run = step.get('run')
         if not run:
@@ -957,6 +1012,29 @@ class EventPolicy(unittest.TestCase):
             if 'scripts/run_parallel_suites.py' in step.get('run', ''):
                 step['continue-on-error'] = True
         self.assertEqual(set(uncovered_queue_intentd_modules(non_blocking, modules)), set(modules))
+
+        for label, bad_header in (
+            ('heredoc trailing || true', "python3 -S -B scripts/run_parallel_suites.py <<'SUITES' || true"),
+            ('heredoc conditional prefix', "false && python3 -S -B scripts/run_parallel_suites.py <<'SUITES'"),
+            ('heredoc wrong executable', "cat scripts/run_parallel_suites.py <<'SUITES'"),
+            ('redirected non-suite heredoc', "cat <<'SUITES' > /tmp/fake"),
+        ):
+            with self.subTest(heredoc=label):
+                doc = copy.deepcopy(base)
+                for step in doc['jobs']['shell-tests']['steps']:
+                    if 'run' in step:
+                        step['run'] = step['run'].replace(
+                            "python3 -S -B scripts/run_parallel_suites.py <<'SUITES'", bad_header
+                        )
+                self.assertEqual(set(uncovered_queue_intentd_modules(doc, modules)), set(modules))
+
+        for bad_if in ("steps.select.outputs.selected == 'true'", 'failure()', 'false', '${{ false }}'):
+            with self.subTest(step_if=bad_if):
+                doc = copy.deepcopy(base)
+                for step in doc['jobs']['shell-tests']['steps']:
+                    if 'scripts/run_parallel_suites.py' in step.get('run', ''):
+                        step['if'] = bad_if
+                self.assertEqual(set(uncovered_queue_intentd_modules(doc, modules)), set(modules))
 
         synthetic = {
             'jobs': {
