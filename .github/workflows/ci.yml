@@ -378,12 +378,15 @@ jobs:
       - run: git submodule update --init --depth=1 packages/intentd
       # dev-sandbox.test.sh drives the sandbox's scripted agent (e2e/mock-acp-agent.js).
       - run: git submodule update --init --depth=1 packages/cloudlands-fe
-      - run: |
+      - env:
+          INTENT_REQUIRE_INTENTD: '1'
+        run: |
           echo "shell tests: host-specific daemon and pnpm behavior is stubbed"
           python3 -S -B scripts/run_parallel_suites.py <<'SUITES'
           python3 -S -B scripts/make_fixture_env.py --junk-run
           python3 -S -B scripts/test_rust_test_policy.py
           python3 -S -B scripts/test_check_changed.py
+          python3 -S -B scripts/test_resumable_nextest.py
           bash scripts/dev-sandbox.test.sh
           bash scripts/dev-status.test.sh
           bash scripts/shipped-in.test.sh

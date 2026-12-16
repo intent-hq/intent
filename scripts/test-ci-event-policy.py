@@ -2,6 +2,7 @@
 """Regression proof for the monorepo PR/queue boundary and bootstrap selection."""
 from pathlib import Path
 import ast
+import copy
 import functools
 import json
 import os
@@ -133,6 +134,186 @@ def intentd_test_modules():
     """make test-scripts modules with a scripts/intentd_checkout.py marked class."""
     return [m for m in test_scripts_modules()
             if re.search(r'^[ \t]*@skip_unless_intentd\(', (ROOT / 'scripts' / f'{m}.py').read_text(), re.M)]
+
+
+UNITTEST_NON_FILTER_FLAGS = {'-v', '--verbose', '-f', '--failfast', '-c', '--catch', '-b', '--buffer', '--locals'}
+PYTHON_NOARG_FLAGS = {'-S', '-B', '-I', '-E', '-s', '-u', '-O', '-OO', '-v', '-q', '-b', '-bb', '-d', '-P'}
+PYTHON_ARG_FLAGS = {'-W', '-X'}
+
+
+def _effective_env(base_env, override_env):
+    merged = dict(base_env) if isinstance(base_env, dict) else {}
+    if isinstance(override_env, dict):
+        merged.update(override_env)
+    return merged
+
+
+def _env_requires_intentd(env):
+    value = env.get('INTENT_REQUIRE_INTENTD') if isinstance(env, dict) else None
+    return not isinstance(value, bool) and str(value) == '1'
+
+
+def _leading_env_assignments(tokens):
+    env, idx = {}, 0
+    while idx < len(tokens) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', tokens[idx]):
+        key, value = tokens[idx].split('=', 1)
+        env[key] = value
+        idx += 1
+    return env, idx
+
+
+def _command_lines_from_run(run_text, base_env):
+    """Yield `(line, env, parallel)` for executable commands in a step's `run:` text.
+
+    Skips blank lines, `#` comments, and heredoc bodies except those fed to
+    `scripts/run_parallel_suites.py` (which run concurrently with `parallel=True`).
+    """
+    heredoc_tag = None
+    heredoc_env = None
+    for raw in run_text.splitlines():
+        line = raw.strip()
+        if heredoc_tag is not None:
+            if line == heredoc_tag:
+                heredoc_tag, heredoc_env = None, None
+                continue
+            if heredoc_env is not None and line and not line.startswith('#'):
+                yield line, heredoc_env, True
+            continue
+        if not line or line.startswith('#'):
+            continue
+        heredoc = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*$", line)
+        if heredoc:
+            heredoc_tag = heredoc.group(2)
+            prefix = line[:heredoc.start()].strip()
+            try:
+                prefix_tokens = shlex.split(prefix)
+            except ValueError:
+                prefix_tokens = []
+            inline_env, idx = _leading_env_assignments(prefix_tokens)
+            cmd_tokens = prefix_tokens[idx:]
+            if any(t.removeprefix('./') == 'scripts/run_parallel_suites.py' for t in cmd_tokens):
+                heredoc_env = _effective_env(base_env, inline_env)
+            else:
+                heredoc_env = None
+            continue
+        yield line, base_env, False
+
+
+def _line_checks_out_intentd(line):
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=';&|<>')
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if any(any(c in tok for c in ';&|<>') for tok in tokens):
+        return False
+    _, idx = _leading_env_assignments(tokens)
+    args = tokens[idx:]
+    return args[:3] == ['git', 'submodule', 'update'] and 'packages/intentd' in args[3:]
+
+
+def _full_python_test_modules(line, base_env):
+    """Return `(modules, requires_intentd)` when `line` runs full `scripts/test_*.py` module(s)."""
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=';&|<>')
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return set(), False
+    if not tokens or any(any(c in tok for c in ';&|<>') for tok in tokens):
+        return set(), False
+
+    inline_env, idx = _leading_env_assignments(tokens)
+    env = _effective_env(base_env, inline_env)
+    if idx >= len(tokens) or Path(tokens[idx]).name not in ('python', 'python3'):
+        return set(), False
+    idx += 1
+
+    while idx < len(tokens) and tokens[idx].startswith('-'):
+        tok = tokens[idx]
+        if tok == '-m':
+            idx += 1
+            if idx >= len(tokens) or tokens[idx] != 'unittest':
+                return set(), False
+            idx += 1
+            modules = set()
+            while idx < len(tokens):
+                arg = tokens[idx]
+                if arg in UNITTEST_NON_FILTER_FLAGS:
+                    idx += 1
+                    continue
+                match = re.fullmatch(r'scripts\.(test_\w+)', arg)
+                if not match:
+                    return set(), False
+                modules.add(match.group(1))
+                idx += 1
+            return modules, _env_requires_intentd(env)
+        if tok in PYTHON_NOARG_FLAGS or (not tok.startswith('--') and len(tok) > 1
+                                         and all(f'-{c}' in PYTHON_NOARG_FLAGS for c in tok[1:])):
+            idx += 1
+        elif tok in PYTHON_ARG_FLAGS:
+            idx += 2
+        elif len(tok) > 2 and tok[:2] in PYTHON_ARG_FLAGS:
+            idx += 1
+        else:
+            return set(), False
+
+    if idx >= len(tokens):
+        return set(), False
+    script = tokens[idx].removeprefix('./')
+    match = re.fullmatch(r'scripts/(test_\w+)\.py', script)
+    if not match:
+        return set(), False
+    if any(arg not in UNITTEST_NON_FILTER_FLAGS for arg in tokens[idx + 1:]):
+        return set(), False
+    return {match.group(1)}, _env_requires_intentd(env)
+
+
+def uncovered_queue_intentd_modules(doc=None, modules=None):
+    """intentd-marked modules not run in full by ci.yml's shell-tests job with
+    packages/intentd checked out and INTENT_REQUIRE_INTENTD=1: module -> reason."""
+    if doc is None:
+        doc = workflow('ci.yml')
+    modules = sorted(intentd_test_modules() if modules is None else modules)
+    if not modules:
+        return {}
+    job = doc.get('jobs', {}).get('shell-tests')
+    if not isinstance(job, dict) or job.get('continue-on-error') or not runs_on_merge_group(job.get('if')):
+        return {m: 'shell-tests job does not block merge_group' for m in modules}
+    job_env = _effective_env(doc.get('env'), job.get('env'))
+    checked_out = False
+    ran_with_require = set()
+    ran_without_require = set()
+    for step in job.get('steps', []):
+        if step.get('continue-on-error') or not runs_on_merge_group(step.get('if')):
+            continue
+        run = step.get('run')
+        if not run:
+            continue
+        step_env = _effective_env(job_env, step.get('env'))
+        for line, line_env, parallel in _command_lines_from_run(run, step_env):
+            if not parallel and _line_checks_out_intentd(line):
+                checked_out = True
+                continue
+            if not checked_out:
+                continue
+            found, required = _full_python_test_modules(line, line_env)
+            if required:
+                ran_with_require |= found
+            else:
+                ran_without_require |= found
+    if not checked_out:
+        return {m: 'shell-tests does not check out packages/intentd' for m in modules}
+    missing = {}
+    for module in modules:
+        if module in ran_with_require:
+            continue
+        if module in ran_without_require:
+            missing[module] = 'invoked in shell-tests without INTENT_REQUIRE_INTENTD=1'
+        else:
+            missing[module] = 'not invoked in full by shell-tests after packages/intentd checkout'
+    return missing
 
 
 PATH_CALLS = {'Path', 'PurePath', 'PosixPath', 'join', 'joinpath'}
@@ -687,7 +868,11 @@ class EventPolicy(unittest.TestCase):
     def test_python_tests_run_intentd_tests_with_the_checkout_required(self):
         # intent#10293: test_rust_test_policy skipped on the PR (no intentd) and
         # the queue ejected it for a stale clippy count.
-        steps = workflow('ci.yml')['jobs']['python-tests']['steps']
+        # intent#11598: test_check_changed had to be added to shell-tests by hand
+        # because this check only asserted test_rust_test_policy and did not
+        # require INTENT_REQUIRE_INTENTD=1 on shell-tests.
+        doc = workflow('ci.yml')
+        steps = doc['jobs']['python-tests']['steps']
         names = [s.get('name') or s.get('run') or s.get('uses') for s in steps]
         select = steps[names.index('Select intentd test changes')]
         self.assertEqual((select['id'], select['if']), ('intentd', "steps.select.outputs.selected == 'true'"))
@@ -696,11 +881,13 @@ class EventPolicy(unittest.TestCase):
         tests = steps[names.index('make test-scripts')]
         self.assertEqual(tests['env'], {'INTENT_REQUIRE_INTENTD':
                                         "${{ steps.intentd.outputs.selected == 'true' && '1' || '0' }}"})
-        queue = workflow('ci.yml')['jobs']['shell-tests']['steps']
-        queue_runs = [s.get('run', '') for s in queue]
-        self.assertIn('git submodule update --init --depth=1 packages/intentd', queue_runs,
-                      'python-tests leaves the queue run of these classes to shell-tests')
-        self.assertTrue(any('python3 -S -B scripts/test_rust_test_policy.py' in r for r in queue_runs))
+        modules = intentd_test_modules()
+        self.assertTrue(modules)
+        missing = uncovered_queue_intentd_modules(doc, modules)
+        if missing:
+            self.fail('every @skip_unless_intentd test module must run in full in ci.yml shell-tests '
+                      'with packages/intentd checked out and INTENT_REQUIRE_INTENTD=1:\n'
+                      + '\n'.join(f'  scripts/{m}.py: {reason}' for m, reason in missing.items()))
         self.assertLess(names.index('Select intentd test changes'), names.index('make test-scripts'))
         self.assertLess(names.index('git submodule update --init --depth=1 packages/intentd'),
                         names.index('make test-scripts'))
@@ -712,8 +899,82 @@ class EventPolicy(unittest.TestCase):
         self.assertEqual(intentd - files(python_tests_pathspec()), set(),
                          'the intentd step runs only when the Python selection already ran')
 
+    def test_queue_intentd_module_scan_rejects_omissions_and_missing_flag(self):
+        real_workflow = workflow
+        base = real_workflow('ci.yml')
+        modules = intentd_test_modules()
+        self.assertTrue({'test_rust_test_policy', 'test_resumable_nextest', 'test_check_changed'} <= set(modules))
+        self.assertEqual(uncovered_queue_intentd_modules(base, modules), {})
+
+        omitted = copy.deepcopy(base)
+        for step in omitted['jobs']['shell-tests']['steps']:
+            if 'run' in step:
+                step['run'] = '\n'.join(
+                    line for line in step['run'].splitlines()
+                    if 'scripts/test_resumable_nextest.py' not in line
+                )
+        self.assertIn('test_resumable_nextest', uncovered_queue_intentd_modules(omitted, modules))
+        with mock.patch.dict(globals(), workflow=lambda name: omitted if name == 'ci.yml' else real_workflow(name)):
+            with self.assertRaisesRegex(AssertionError, 'scripts/test_resumable_nextest.py'):
+                self.test_python_tests_run_intentd_tests_with_the_checkout_required()
+
+        for bad_env in (None, {}, {'INTENT_REQUIRE_INTENTD': '0'}, {'INTENT_REQUIRE_INTENTD': True}):
+            with self.subTest(bad_env=bad_env):
+                doc = copy.deepcopy(base)
+                for step in doc['jobs']['shell-tests']['steps']:
+                    if 'scripts/run_parallel_suites.py' in step.get('run', ''):
+                        if bad_env is None:
+                            step.pop('env', None)
+                        else:
+                            step['env'] = bad_env
+                missing = uncovered_queue_intentd_modules(doc, modules)
+                self.assertEqual(set(missing), set(modules))
+                for reason in missing.values():
+                    self.assertIn('INTENT_REQUIRE_INTENTD=1', reason)
+
+        for label, replacement in (
+            ('inline override', 'INTENT_REQUIRE_INTENTD=0 python3 -S -B scripts/test_check_changed.py'),
+            ('commented out', '# python3 -S -B scripts/test_check_changed.py'),
+            ('partial class filter', 'python3 -S -B scripts/test_check_changed.py RealIntentdEdgesTests'),
+            ('pattern filter', 'python3 -S -B scripts/test_check_changed.py -k parity'),
+            ('failure suppressed', 'python3 -S -B scripts/test_check_changed.py || true'),
+        ):
+            with self.subTest(case=label):
+                doc = copy.deepcopy(base)
+                for step in doc['jobs']['shell-tests']['steps']:
+                    if 'run' in step:
+                        step['run'] = step['run'].replace(
+                            'python3 -S -B scripts/test_check_changed.py', replacement
+                        )
+                self.assertIn('test_check_changed', uncovered_queue_intentd_modules(doc, modules))
+
+        reordered = copy.deepcopy(base)
+        reordered['jobs']['shell-tests']['steps'].reverse()
+        self.assertEqual(set(uncovered_queue_intentd_modules(reordered, modules)), set(modules))
+
+        non_blocking = copy.deepcopy(base)
+        for step in non_blocking['jobs']['shell-tests']['steps']:
+            if 'scripts/run_parallel_suites.py' in step.get('run', ''):
+                step['continue-on-error'] = True
+        self.assertEqual(set(uncovered_queue_intentd_modules(non_blocking, modules)), set(modules))
+
+        synthetic = {
+            'jobs': {
+                'shell-tests': {
+                    'if': "github.event_name == 'merge_group'",
+                    'steps': [
+                        {'run': 'git submodule update --init --depth=1 packages/intentd'},
+                        {'run': 'INTENT_REQUIRE_INTENTD=1 python3 -S -B scripts/test_alpha.py -v'},
+                        {'env': {'INTENT_REQUIRE_INTENTD': '1'},
+                         'run': 'python3 -S -B -m unittest -v scripts.test_beta'},
+                    ],
+                },
+            },
+        }
+        self.assertEqual(uncovered_queue_intentd_modules(synthetic, ['test_alpha', 'test_beta']), {})
+
     def test_intentd_test_selection_covers_every_file_a_marked_test_reads(self):
-        self.assertTrue({'test_rust_test_policy', 'test_resumable_nextest'} <= set(intentd_test_modules()))
+        self.assertTrue({'test_rust_test_policy', 'test_resumable_nextest', 'test_check_changed'} <= set(intentd_test_modules()))
         missing = uncovered_intentd_test_reads(python_tests_pathspec('Select intentd test changes'))
         if missing:
             self.fail('add these files to the python-tests "Select intentd test changes" pathspec in ci.yml:\n'
