@@ -7,8 +7,8 @@ Routing-only `workspaceId?` additions below are [prepared contract fields](../wo
 | Method | Params | Result |
 | --- | --- | --- |
 | crossWorkspace.listSiblings | workspaceId (req), includeRetired?: boolean (default false, protocol 15.2) | sibling workspaces of the given workspace; retired workspaces only with `includeRetired: true` ([Retired workspaces](./workspace.md#retired-workspaces)). Siblings are workspaces with the same non-empty GitHub `repositoryOwner`/`repositoryName` (case-insensitive, trailing `.git` tolerated) OR an identical non-empty source `repositoryPath`; a caller with neither errors as not associated with a repository |
-| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied). Bounded: see "Bounded `crossWorkspace.readNote`" below |
-| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling or [lineage relative](#lineage-access) workspace (same sibling rule as `listSiblings`, or a direct parent, child or lineage sibling; any other target is denied) |
+| crossWorkspace.readNote | targetWorkspaceId (req), noteId (req), startLine?: int, maxLines?: int, startOffset?: int *(bounded reads)* | `{ id, title, content, numberedContent, sourceWorkspaceId, sourceWorkspaceTitle, branch, lineCount }` for a note in a sibling, [lineage relative](#lineage-access), or (when `agentFeatures.crossWorkspaceSearch` is enabled and the caller workspace has no guest collaborators) any visible non-deleted, non-Assistant, non-home-record workspace; any other target is denied. Bounded: see "Bounded `crossWorkspace.readNote`" below |
+| crossWorkspace.listNotes | targetWorkspaceId (req) | notes in a sibling, [lineage relative](#lineage-access), or (when `agentFeatures.crossWorkspaceSearch` is enabled and the caller workspace has no guest collaborators) any visible non-deleted, non-Assistant, non-home-record workspace; any other target is denied |
 | primitive.addReference | noteId (req), semanticId (req), description (req), snapshot? | { ok, primitiveId, noteId } |
 | primitive.addCli | noteId (req), command (req), description (req), workingDirectory? | { ok, primitiveId, noteId } |
 | primitive.addPatch | noteId (req), filePath (req), diff (req), description (req) | { ok, primitiveId, noteId } |
@@ -62,7 +62,13 @@ agents); `send` accepts neither:
 
 A non-relative target (for `send`, a sibling too), an agent that is not in the target
 workspace, or a target the caller cannot see fails with a not-found error naming the
-lineage rule. `send` to a deleted
+lineage rule. When `agentFeatures.crossWorkspaceSearch` (§5.12, default `false`) is
+enabled and the caller's workspace has no guest collaborators, the read-only bindings
+(`search`, `listNotes`, `readNote`, `listAgents`, `readConversation`) also accept any
+membership-visible non-deleted, non-Assistant, non-home-record workspace in any
+repository (`search` adds `repository` and `repositoryPath` to match rows and works even
+without a caller repository identity), while `send` remains restricted to direct parent
+and child lineage relatives. `send` to a deleted
 agent, or from a caller that is not an active agent of this workspace, is an invalid-params
 error. `ws.workspace.details()`
 adds `parent` (`{ id, title, status, link, markdownLink }` or `null`), `children` (an

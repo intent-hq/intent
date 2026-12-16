@@ -115,7 +115,10 @@ test('agreeing synthetic components pass through the CLI', () => {
     const out = cli(dir);
     assert.equal(out.status, 0, out.stderr);
     assert.match(out.stdout, /3 agentFeatures\.\* settings have Settings toggles; 3 are documented in docs\/protocol\/methods\/settings\.md$/m);
-    assert.doesNotMatch(out.stdout, /::warning::/);
+    const nonExemptWarnings = out.stdout
+      .split('\n')
+      .filter((line) => line.startsWith('::warning::') && !line.includes('EXEMPT entry '));
+    assert.deepEqual(nonExemptWarnings, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -346,22 +349,22 @@ test('the docs list is the bullet text before "— booleans"', () => {
 test('a prepared-addition bullet documents a setting, and warns once the daemon registers it', () => {
   const daemon = [...BASE, 'agentFeatures.brandNew'];
   const l = lists({ daemon, fe: daemon });
-  const stale = compare({ ...l, docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.brandNew' }])) });
+  const stale = compare({ ...l, exempt: {}, docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.brandNew' }])) });
   assert.deepEqual(stale.errors, []);
   assert.equal(stale.documented, 4);
   assert.equal(stale.warnings.length, 1);
   assert.match(stale.warnings[0], /agentFeatures\.brandNew has a prepared-addition bullet .* "not implemented by the current pins", but intentd registers it/);
-  const unlisted = compare({ ...l, docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.brandNew', notImplemented: false }])) });
+  const unlisted = compare({ ...l, exempt: {}, docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.brandNew', notImplemented: false }])) });
   assert.deepEqual(unlisted.errors, []);
   assert.equal(unlisted.warnings.length, 1, 'warns without the "not implemented" phrase too');
   assert.match(unlisted.warnings[0], /agentFeatures\.brandNew is registered by intentd but documented only by a prepared-addition bullet/);
-  const listed = compare({ ...l, docs: parseDocsPaths(settingsMd(daemon, [{ path: 'agentFeatures.brandNew', notImplemented: false }])) });
+  const listed = compare({ ...l, exempt: {}, docs: parseDocsPaths(settingsMd(daemon, [{ path: 'agentFeatures.brandNew', notImplemented: false }])) });
   assert.deepEqual(listed.errors, []);
   assert.deepEqual(listed.warnings, []);
 });
 
 test('a docs-first prepared bullet for an unregistered setting is silent', () => {
-  const result = compare({ ...lists(), docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.docsFirst' }])) });
+  const result = compare({ ...lists(), exempt: {}, docs: parseDocsPaths(settingsMd(BASE, [{ path: 'agentFeatures.docsFirst' }])) });
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.warnings, []);
 });
