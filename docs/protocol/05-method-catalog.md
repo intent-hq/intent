@@ -172,9 +172,9 @@ adds two workspace-scoped read router methods (`agent.getCondensedTimeline`, `ag
 and the opt-in `chat.subscribe` `timeline: "condensed"` mode (`kind: "timeline_delta"` settlement
 patches), gated by `condensedTimeline: 1`.
 
-The documented surface reserves **576 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **577 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 520 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 521 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -195,7 +195,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (520 total)
+### Router methods by namespace (521 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -227,7 +227,7 @@ which desktop release contains the feature. All existing methods remain present.
 | metrics | 1 | getAgentStats |
 | models | 1 | list |
 | node | 4 | drain, list, register, remove — prepared node execution contract (§5.50) |
-| note | 19 | add, create, delete, edit, editLines, get, getVersion, lineAttribution.computeNow, lineAttribution.load, list, listTasks, listVersions, readAsset, readAssetChunk, restoreVersion, saveAsset, setContent, update, updateMetadata |
+| note | 20 | add, create, delete, edit, editLines, get, getVersion, lineAttribution.computeNow, lineAttribution.load, list, listTasks, listVersions, move, readAsset, readAssetChunk, restoreVersion, saveAsset, setContent, update, updateMetadata |
 | plugin | 5 | install, list, toggle, uninstall, update — app-wide Agent Plugins (§5.57; administrator-only, daemon-global; gated by `agentPlugins: 1`) |
 | pr | 1 | refresh — status was removed in v12.0; 11 other `pr.*` methods were removed in v5.0 (§5.7) |
 | prMonitor | 3 | list, cancel, flush — the FE surface over centralized PR monitors (§5.42; v6.1). No wire registration method: monitors are agent-owned via the MCP `ws.pr.monitor` binding only, per the §6.8 principle (like `hook.*` vs `ws.hook.schedule`) |
