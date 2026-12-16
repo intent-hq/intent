@@ -595,38 +595,44 @@ def extract_ci_postgres_clippy_crates(workflow_text: str) -> list[str]:
 
 def extract_makefile_postgres_clippy_crates(makefile_text: str) -> list[str]:
     lines = makefile_text.splitlines()
-    start = next(
-        (i for i, line in enumerate(lines) if re.match(r"^clippy-postgres\s*:", line)),
-        None,
-    )
-    if start is None:
-        raise AssertionError("clippy-postgres target not found in Makefile")
-
+    found_target = False
     recipe_lines: list[str] = []
-    current = ""
-    for line in lines[start + 1 :]:
-        if line.startswith("\t"):
-            body = line[1:]
-            if current:
-                body = body.lstrip()
-            if body.endswith("\\"):
-                current += body[:-1].rstrip() + " "
-            else:
-                recipe_lines.append(current + body)
-                current = ""
-        elif current:
-            body = line.lstrip()
-            if body.endswith("\\"):
-                current += body[:-1].rstrip() + " "
-            else:
-                recipe_lines.append(current + body)
-                current = ""
-        elif line.strip() == "" or line.lstrip().startswith("#"):
+    i = 0
+    while i < len(lines):
+        if not re.match(r"^clippy-postgres\s*:(?!=)", lines[i]):
+            i += 1
             continue
-        else:
-            break
-    if current:
-        recipe_lines.append(current)
+        found_target = True
+        i += 1
+        current = ""
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith("\t"):
+                body = line[1:]
+                if current:
+                    body = body.lstrip()
+                if body.endswith("\\"):
+                    current += body[:-1].rstrip() + " "
+                else:
+                    recipe_lines.append(current + body)
+                    current = ""
+                i += 1
+            elif current:
+                body = line.lstrip()
+                if body.endswith("\\"):
+                    current += body[:-1].rstrip() + " "
+                else:
+                    recipe_lines.append(current + body)
+                    current = ""
+                i += 1
+            elif line.strip() == "" or line.lstrip().startswith("#"):
+                i += 1
+            else:
+                break
+        if current:
+            recipe_lines.append(current)
+    if not found_target:
+        raise AssertionError("clippy-postgres target not found in Makefile")
 
     crates: list[str] = []
     for raw in recipe_lines:
@@ -708,6 +714,8 @@ class PostgresClippyParityParserTests(unittest.TestCase):
 
     SAMPLE_MAKEFILE = """clippy:
 \tcd "$(INTENTD_DIR)" && cargo clippy -p ignored --features postgres -- -D warnings
+
+clippy-postgres: export CARGO_TERM_PROGRESS_WHEN ?= never
 
 clippy-postgres: ensure-intentd-submodule ## help
 \t@$(SCCACHE_PREFLIGHT)
