@@ -383,6 +383,7 @@ jobs:
           python3 -S -B scripts/run_parallel_suites.py <<'SUITES'
           python3 -S -B scripts/make_fixture_env.py --junk-run
           python3 -S -B scripts/test_rust_test_policy.py
+          python3 -S -B scripts/test_check_changed.py
           bash scripts/dev-sandbox.test.sh
           bash scripts/dev-status.test.sh
           bash scripts/shipped-in.test.sh

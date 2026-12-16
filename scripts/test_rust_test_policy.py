@@ -567,16 +567,18 @@ if is_test:
         """The workspace Clippy builds intent-store without its postgres
         feature, so the Postgres store tests compile to empty binaries there;
         an unused doc comment on a parity_test! call passed make check and
-        failed CI store-postgres (intentd#3672). The orchestrator's tests
-        build only with that feature too: one stopped compiling and failed the
-        queue after make check passed (intentd#3855). make check runs both of
-        that job's Clippy steps in the component."""
+        failed CI store-postgres (intentd#3672). intentd-server and
+        intentd-router build only with that feature too: an orchestrator test
+        stopped compiling and failed the queue after make check passed
+        (intentd#3855), and intentd-router was missed locally during
+        intentd#4501. make check runs all three of store-postgres-clippy's
+        Clippy steps in the component."""
         for forwarded in (False, True):
             with self.subTest(forwarded=forwarded):
                 result, calls = self.make('check', forwarded=forwarded)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 clippy = [c for c in calls if c['args'][:1] == ['clippy']]
-                self.assertEqual(len(clippy), 4, calls)
+                self.assertEqual(len(clippy), 5, calls)
                 fixtures = clippy[1]['args']
                 self.assertEqual(fixtures[:5], ['clippy', '-p', 'intentd', '--tests', '--features'], fixtures)
                 self.assertEqual(fixtures[5], 'repository-test-fixtures', fixtures)
@@ -587,18 +589,19 @@ if is_test:
                 self.assertNotIn('--workspace', postgres)
                 self.assertEqual(postgres[postgres.index('--') + 1:], ['-D', 'warnings'])
                 self.assertEqual(Path(clippy[2]['cwd']).resolve(), self.component.resolve())
-                orchestrator = clippy[3]['args']
-                self.assertEqual(orchestrator[:5], ['clippy', '-p', 'intentd-server', '--features', 'postgres'],
-                                 orchestrator)
-                self.assertIn('--all-targets', orchestrator)
-                self.assertIn('--no-deps', orchestrator)
-                self.assertNotIn('--workspace', orchestrator)
-                self.assertEqual(orchestrator[orchestrator.index('--') + 1:], ['-D', 'warnings'])
-                self.assertEqual(Path(clippy[3]['cwd']).resolve(), self.component.resolve())
+                for call, crate in ((clippy[3], 'intentd-server'), (clippy[4], 'intentd-router')):
+                    args = call['args']
+                    self.assertEqual(args[:5], ['clippy', '-p', crate, '--features', 'postgres'], args)
+                    self.assertIn('--all-targets', args)
+                    self.assertIn('--no-deps', args)
+                    self.assertNotIn('--workspace', args)
+                    self.assertEqual(args[args.index('--') + 1:], ['-D', 'warnings'])
+                    self.assertEqual(Path(call['cwd']).resolve(), self.component.resolve())
         result, calls = self.make('clippy-postgres')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
-                         [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-server']])
+                         [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-server'],
+                          ['clippy', '-p', 'intentd-router']])
 
     def test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks(self):
         for forwarded in (False, True):
@@ -608,7 +611,7 @@ if is_test:
                                               override='0', extra=(goals[1], '-j4'))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assert_policy(calls, inherited='0')
-                    for command, count in (('fmt', 1), ('clippy', 4), ('test', 1)):
+                    for command, count in (('fmt', 1), ('clippy', 5), ('test', 1)):
                         self.assertEqual(sum(c['args'][0] == command for c in calls), count, calls)
 
 

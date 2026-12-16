@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,6 +72,7 @@ DEFAULT_EDGES = (
     "leaf-bin\tmid-lib\n"
     "intentd\tintent-store\n"
     "intentd-server\tintent-store\n"
+    "intentd-router\tintent-store\n"
 )
 
 
@@ -127,6 +130,8 @@ class CheckChangedFixture(unittest.TestCase):
             "crates/intent-store/tests/pg.rs": "#[test] fn pg_test() {}\n",
             "crates/intentd-server/Cargo.toml": '[package]\nname = "intentd-server"\n[features]\npostgres = []\n',
             "crates/intentd-server/src/main.rs": "fn main() {}\n",
+            "crates/intentd-router/Cargo.toml": '[package]\nname = "intentd-router"\n[features]\npostgres = []\n',
+            "crates/intentd-router/src/main.rs": "fn main() {}\n",
             "crates/intentd/Cargo.toml": '[package]\nname = "intentd"\n[features]\nrepository-test-fixtures = []\n',
             "crates/intentd/src/main.rs": "fn main() {}\n",
             "crates/intentd/tests/e2e_wss_gitlab_auth.rs": "#[test] fn auth() {}\n",
@@ -383,6 +388,24 @@ class CheckChangedTargetTests(CheckChangedFixture):
             self.assertIn("--config", clippy_call["args"])
         self.assertIn("postgres", cargo_calls[2]["args"])
 
+        # Router binary edit: default pass + router postgres pass only.
+        self.git(self.intentd, "checkout", "--", ".")
+        (self.intentd / "crates/intentd-router/src/main.rs").write_text("fn main() { let _ = 1; }\n")
+        router_dry, cargo_calls, _, _ = self.run_make("DRY_RUN=1")
+        self.assertEqual(router_dry.returncode, 0, router_dry.stderr)
+        self.assertEqual(cargo_calls, [])
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-router --all-targets --jobs -2 -- -D warnings",
+            router_dry.stdout,
+        )
+        self.assertIn(
+            "cargo clippy --no-deps -p intentd-router --all-targets --features postgres --jobs -2 -- -D warnings",
+            router_dry.stdout,
+        )
+        self.assertNotIn("repository-test-fixtures", router_dry.stdout)
+        self.assertNotIn("-p intent-store", router_dry.stdout)
+        self.assertNotIn("-p intentd-server", router_dry.stdout)
+
         # Store test-only edit: runs store postgres pass, not dependents' passes.
         self.git(self.intentd, "checkout", "--", ".")
         (self.intentd / "crates/intent-store/tests/pg.rs").write_text("#[test] fn pg_test() { assert!(true); }\n")
@@ -397,8 +420,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
             ],
         )
 
-        # Store postgres source edit propagates to intentd + intentd-server
-        # and runs all three feature passes.
+        # Store postgres source edit propagates to intentd + intentd-router + intentd-server
+        # and runs all four feature passes.
         self.git(self.intentd, "checkout", "--", ".")
         (self.intentd / "crates/intent-store/src/postgres/mod.rs").write_text("pub fn pg() -> i32 { 1 }\n")
         store_lib, cargo_calls, _, _ = self.run_make("COMPACT=0")
@@ -407,13 +430,15 @@ class CheckChangedTargetTests(CheckChangedFixture):
             [c["args"] for c in cargo_calls],
             [
                 ["fmt", "--check"],
-                ["clippy", "--no-deps", "-p", "intent-store", "-p", "intentd", "-p", "intentd-server",
+                ["clippy", "--no-deps", "-p", "intent-store", "-p", "intentd", "-p", "intentd-router", "-p", "intentd-server",
                  "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
                  "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--features", "postgres",
                  "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intentd-server", "--all-targets", "--features", "postgres",
+                 "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intentd-router", "--all-targets", "--features", "postgres",
                  "--jobs", "-2", "--", "-D", "warnings"],
             ],
         )
@@ -437,6 +462,340 @@ class CheckChangedTargetTests(CheckChangedFixture):
                 ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
                  "--jobs", "-2", "--", "-D", "warnings"],
             ],
+        )
+
+
+def _has_postgres_feature(feature_spec: str) -> bool:
+    return any(
+        token == "postgres" or token.endswith("/postgres")
+        for token in re.split(r"[\s,]+", feature_spec.strip())
+        if token
+    )
+
+
+def _extract_postgres_clippy_crates_from_command(command: str) -> list[str]:
+    if "cargo" not in command or "clippy" not in command:
+        return []
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in {"&&", "||", ";", "|", "&"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+
+    crates: list[str] = []
+    for words in segments:
+        if "cargo" not in words:
+            continue
+        cargo_idx = words.index("cargo")
+        if "echo" in words[:cargo_idx]:
+            continue
+        subcommand_idx = next(
+            (i for i in range(cargo_idx + 1, len(words)) if not words[i].startswith("+")),
+            None,
+        )
+        if subcommand_idx is None or words[subcommand_idx] != "clippy":
+            continue
+        packages: list[str] = []
+        features: list[str] = []
+        i = subcommand_idx + 1
+        while i < len(words) and words[i] != "--":
+            word = words[i]
+            if word in {"-p", "--package"} and i + 1 < len(words):
+                packages.append(words[i + 1])
+                i += 2
+            elif word.startswith("--package="):
+                packages.append(word.split("=", 1)[1])
+                i += 1
+            elif word in {"-F", "--features"} and i + 1 < len(words):
+                features.append(words[i + 1])
+                i += 2
+            elif word.startswith("--features="):
+                features.append(word.split("=", 1)[1])
+                i += 1
+            else:
+                i += 1
+        if any(_has_postgres_feature(spec) for spec in features):
+            if not packages:
+                raise AssertionError(
+                    f"postgres clippy command has no -p/--package crate: {command!r}"
+                )
+            crates.extend(packages)
+    return crates
+
+
+def extract_ci_postgres_clippy_crates(workflow_text: str) -> list[str]:
+    lines = workflow_text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(r"^  store-postgres-clippy:\s*(?:#.*)?$", line)),
+        None,
+    )
+    if start is None:
+        raise AssertionError("store-postgres-clippy job not found in intentd CI workflow")
+    end = next(
+        (
+            i
+            for i in range(start + 1, len(lines))
+            if re.match(r"^  [A-Za-z0-9_-]+:\s*(?:#.*)?$", lines[i])
+        ),
+        len(lines),
+    )
+    job_lines = lines[start + 1 : end]
+
+    crates: list[str] = []
+    i = 0
+    while i < len(job_lines):
+        line = job_lines[i]
+        match = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", line)
+        if not match:
+            i += 1
+            continue
+        key_col = line.index("run:")
+        rest = match.group(2).strip()
+        block_match = re.match(r"^([|>])[-+]?(?:\s+#.*)?$", rest)
+        if block_match:
+            style = block_match.group(1)
+            block: list[str] = []
+            i += 1
+            while i < len(job_lines):
+                sub = job_lines[i]
+                if sub.strip() == "":
+                    block.append("")
+                    i += 1
+                elif len(sub) - len(sub.lstrip(" ")) > key_col:
+                    block.append(sub.strip())
+                    i += 1
+                else:
+                    break
+            if style == ">":
+                folded = " ".join(s for s in block if s and not s.startswith("#"))
+                crates.extend(_extract_postgres_clippy_crates_from_command(folded))
+            else:
+                joined = re.sub(r"\\\n", " ", "\n".join(block))
+                for cmd_line in joined.splitlines():
+                    crates.extend(_extract_postgres_clippy_crates_from_command(cmd_line))
+        else:
+            if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in {"'", '"'}:
+                rest = rest[1:-1]
+            crates.extend(_extract_postgres_clippy_crates_from_command(rest))
+            i += 1
+
+    if not crates:
+        raise AssertionError("no postgres cargo clippy crates found in store-postgres-clippy job")
+    return crates
+
+
+def extract_makefile_postgres_clippy_crates(makefile_text: str) -> list[str]:
+    lines = makefile_text.splitlines()
+    found_target = False
+    recipe_lines: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not re.match(r"^clippy-postgres\s*:(?!=)", lines[i]):
+            i += 1
+            continue
+        found_target = True
+        i += 1
+        current = ""
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith("\t"):
+                body = line[1:]
+                if current:
+                    body = body.lstrip()
+                if body.endswith("\\"):
+                    current += body[:-1].rstrip() + " "
+                else:
+                    recipe_lines.append(current + body)
+                    current = ""
+                i += 1
+            elif current:
+                body = line.lstrip()
+                if body.endswith("\\"):
+                    current += body[:-1].rstrip() + " "
+                else:
+                    recipe_lines.append(current + body)
+                    current = ""
+                i += 1
+            elif line.strip() == "" or line.lstrip().startswith("#"):
+                i += 1
+            else:
+                break
+        if current:
+            recipe_lines.append(current)
+    if not found_target:
+        raise AssertionError("clippy-postgres target not found in Makefile")
+
+    crates: list[str] = []
+    for raw in recipe_lines:
+        cleaned = re.sub(r"^[\s@\-+]+", "", raw)
+        crates.extend(_extract_postgres_clippy_crates_from_command(cleaned))
+    if not crates:
+        raise AssertionError("no postgres cargo clippy crates found in Makefile clippy-postgres target")
+    return crates
+
+
+def extract_planner_postgres_clippy_crates(
+    passes: tuple[tuple[str, str, tuple[str, ...]], ...],
+) -> list[str]:
+    return [crate for crate, feature, _flags in passes if _has_postgres_feature(feature)]
+
+
+def assert_postgres_clippy_parity(
+    workflow_text: str,
+    makefile_text: str,
+    passes: tuple[tuple[str, str, tuple[str, ...]], ...],
+) -> None:
+    ci_crates = extract_ci_postgres_clippy_crates(workflow_text)
+    makefile_crates = extract_makefile_postgres_clippy_crates(makefile_text)
+    planner_crates = extract_planner_postgres_clippy_crates(passes)
+
+    for label, crates in (
+        ("packages/intentd/.github/workflows/ci.yml store-postgres-clippy", ci_crates),
+        ("Makefile clippy-postgres", makefile_crates),
+        ("scripts/check_changed.py FEATURE_CLIPPY_PASSES", planner_crates),
+    ):
+        if len(crates) != len(set(crates)):
+            raise AssertionError(f"duplicate postgres clippy crate in {label}: {crates}")
+
+    ci_set = set(ci_crates)
+    problems: list[str] = []
+    for label, local_set in (
+        ("Makefile clippy-postgres", set(makefile_crates)),
+        ("scripts/check_changed.py FEATURE_CLIPPY_PASSES", set(planner_crates)),
+    ):
+        missing = sorted(ci_set - local_set)
+        extra = sorted(local_set - ci_set)
+        if missing:
+            problems.append(f"{label} is missing CI crate(s): {', '.join(missing)}")
+        if extra:
+            problems.append(f"{label} has extra crate(s) not in CI: {', '.join(extra)}")
+    if problems:
+        raise AssertionError(
+            "Postgres Clippy parity drift against packages/intentd/.github/workflows/ci.yml "
+            f"(store-postgres-clippy: {ci_crates}):\n  - " + "\n  - ".join(problems)
+        )
+
+
+class PostgresClippyParityParserTests(unittest.TestCase):
+    SAMPLE_CI = """jobs:
+  other-job:
+    steps:
+      - name: Unrelated
+        run: cargo clippy -p unrelated-crate --features postgres -- -D warnings
+  store-postgres-clippy:
+    steps:
+      - name: Non-postgres step
+        run: cargo clippy -p ignored-crate --all-targets -- -D warnings
+      - name: Clippy (store)
+        run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-store --features postgres --all-targets -- -D warnings
+      - name: Clippy (server)
+        run: >-
+          ./scripts/ci-lld-retry.sh cargo clippy
+          --package=intentd-server --features postgres --all-targets --no-deps -- -D warnings
+      - name: Clippy (router)
+        run: |
+          # comment mentioning cargo clippy -p fake --features postgres
+          ./scripts/ci-lld-retry.sh cargo clippy -p intentd-router \\
+            --features postgres --all-targets --no-deps -- -D warnings
+  passkey:
+    steps:
+      - name: After job
+        run: cargo clippy -p passkey-crate --features postgres -- -D warnings
+"""
+
+    SAMPLE_MAKEFILE = """clippy:
+\tcd "$(INTENTD_DIR)" && cargo clippy -p ignored --features postgres -- -D warnings
+
+clippy-postgres: export CARGO_TERM_PROGRESS_WHEN ?= never
+
+clippy-postgres: ensure-intentd-submodule ## help
+\t@$(SCCACHE_PREFLIGHT)
+\tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+\tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-server \\
+\t\t--features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+\tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-router --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+
+shear:
+\tcd "$(INTENTD_DIR)" && cargo clippy -p after-target --features postgres -- -D warnings
+"""
+
+    SAMPLE_PASSES = (
+        ("intentd", "repository-test-fixtures", ("--tests",)),
+        ("intent-store", "postgres", ("--all-targets",)),
+        ("intentd-server", "postgres", ("--all-targets",)),
+        ("intentd-router", "postgres", ("--all-targets",)),
+    )
+
+    def test_extracts_single_and_multiline_ci_runs_and_makefile_recipes(self):
+        self.assertEqual(
+            extract_ci_postgres_clippy_crates(self.SAMPLE_CI),
+            ["intent-store", "intentd-server", "intentd-router"],
+        )
+        self.assertEqual(
+            extract_makefile_postgres_clippy_crates(self.SAMPLE_MAKEFILE),
+            ["intent-store", "intentd-server", "intentd-router"],
+        )
+        assert_postgres_clippy_parity(self.SAMPLE_CI, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES)
+
+    def test_detects_missing_or_extra_crates_in_makefile_or_planner(self):
+        makefile_without_router = "\n".join(
+            line for line in self.SAMPLE_MAKEFILE.splitlines() if "intentd-router" not in line
+        ) + "\n"
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI crate\(s\): intentd-router"):
+            assert_postgres_clippy_parity(
+                self.SAMPLE_CI,
+                makefile_without_router,
+                self.SAMPLE_PASSES,
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"duplicate postgres clippy crate in Makefile clippy-postgres"):
+            assert_postgres_clippy_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE.replace("-p intentd-router", "-p intentd-server"),
+                self.SAMPLE_PASSES,
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI crate\(s\): intentd-router"):
+            assert_postgres_clippy_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                self.SAMPLE_PASSES[:-1],
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES has extra crate\(s\) not in CI: stale-crate"):
+            assert_postgres_clippy_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                (*self.SAMPLE_PASSES, ("stale-crate", "postgres", ("--all-targets",))),
+            )
+
+    def test_missing_job_target_or_crates_fails_loudly(self):
+        with self.assertRaisesRegex(AssertionError, "store-postgres-clippy job not found"):
+            extract_ci_postgres_clippy_crates("jobs:\n  other:\n    steps: []\n")
+        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy crates found"):
+            extract_ci_postgres_clippy_crates("jobs:\n  store-postgres-clippy:\n    steps:\n      - run: echo ok\n")
+        with self.assertRaisesRegex(AssertionError, "clippy-postgres target not found"):
+            extract_makefile_postgres_clippy_crates("clippy:\n\tcargo clippy\n")
+        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy crates found"):
+            extract_makefile_postgres_clippy_crates("clippy-postgres:\n\t@echo ok\n")
+
+
+@skip_unless_intentd(".github/workflows/ci.yml", "initialize intentd to verify store-postgres-clippy parity")
+class RealPostgresClippyParityTests(unittest.TestCase):
+    def test_local_postgres_clippy_matches_intentd_ci(self):
+        assert_postgres_clippy_parity(
+            (ROOT / "packages" / "intentd" / ".github" / "workflows" / "ci.yml").read_text(),
+            (ROOT / "Makefile").read_text(),
+            check_changed.FEATURE_CLIPPY_PASSES,
         )
 
 
