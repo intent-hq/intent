@@ -50,6 +50,11 @@ export const PREPARED_BINDINGS = [
   'ws.file.publish({ path, originalName?, mimeType? }) → { assetId, url, originalName, mimeType, size, markdownLink }',
   'ws.note.move(id, parentId) → { ok, noteId, parentId, previousParentId, updatedAt, rev }',
   'ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }',
+  'ws.desktop.batch({ steps, layoutId?, displayId?, windowId?, captureAfter? }) → BatchResult',
+  'ws.desktop.uiTree({ windowId?, query?, maxDepth?, maxNodes? }?) → UiTreeResult',
+  'ws.desktop.clickElement({ elementId, windowId? }) → { ok, method }',
+  'ws.desktop.setValue({ elementId, value, windowId? }) → { ok }',
+  'ws.desktop.pressMenu({ path, windowId? }) → { ok }',
 ];
 
 const IDENT_SRC = '[A-Za-z_$][A-Za-z0-9_$]*';

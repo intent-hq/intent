@@ -3372,6 +3372,118 @@
           "expectSyntheticInput": 0
         }
       ]
+    },
+    "fastControl": {
+      "prepareCapabilities": {
+        "executeCommand": true,
+        "batch": true,
+        "inlineScreenshot": true,
+        "uiTree": true,
+        "semanticActions": true,
+        "warmCapture": true
+      },
+      "executeCommandWire": {
+        "jsonrpc": "2.0",
+        "id": "rev-10",
+        "method": "desktop.control",
+        "params": {
+          "workspaceId": "ws-a",
+          "agentId": "agent-a",
+          "principalId": "principal-a",
+          "connectionEpoch": "epoch-a",
+          "computerId": "computer-a",
+          "sessionId": "session-a",
+          "commandId": "command-fast-1",
+          "sequence": 1,
+          "operation": "executeCommand",
+          "ttlMs": 10000,
+          "action": {
+            "kind": "screenshot",
+            "maxEdge": 1280,
+            "format": "jpeg",
+            "quality": 78,
+            "inline": true,
+            "saveAsset": false
+          }
+        }
+      },
+      "bindings": [
+        "ws.desktop.batch",
+        "ws.desktop.uiTree",
+        "ws.desktop.clickElement",
+        "ws.desktop.setValue",
+        "ws.desktop.pressMenu"
+      ],
+      "maxBatchSteps": 32,
+      "batchCases": [
+        {
+          "id": "batch-click-type-enter-capture",
+          "steps": ["focusWindow", "click", "type", "keypress", "waitForChange"],
+          "captureAfter": true,
+          "expectExecution": "ok",
+          "expectCompletedSteps": 5
+        },
+        {
+          "id": "batch-mid-failure-partial",
+          "steps": ["click", "type", "keypress"],
+          "failAtStep": 1,
+          "expectError": "desktop-target-mismatch",
+          "expectReason": "not_frontmost",
+          "expectExecution": "partial",
+          "expectCompletedSteps": 1,
+          "expectHeldInputReleased": true
+        },
+        {
+          "id": "batch-first-step-refusal-not-started",
+          "steps": ["click", "type"],
+          "failAtStep": 0,
+          "expectError": "desktop-target-mismatch",
+          "expectReason": "obscured",
+          "expectExecution": "not_started",
+          "expectCompletedSteps": 0,
+          "expectHeldInputReleased": true
+        }
+      ],
+      "coordScalingCases": [
+        {
+          "id": "downscaled-retina-click",
+          "display": { "width": 3456, "height": 2234 },
+          "capture": {
+            "imageWidth": 1280,
+            "imageHeight": 827
+          },
+          "action": {
+            "x": 640,
+            "y": 413,
+            "imageWidth": 1280,
+            "imageHeight": 827
+          },
+          "expectNativeX": 1728,
+          "expectNativeY": 1115.65
+        },
+        {
+          "id": "cropped-window-click",
+          "display": { "width": 3456, "height": 2234 },
+          "capture": {
+            "imageWidth": 800,
+            "imageHeight": 500,
+            "cropOffset": { "x": 400, "y": 200 },
+            "cropWidth": 1600,
+            "cropHeight": 1000
+          },
+          "action": {
+            "x": 200,
+            "y": 100,
+            "imageWidth": 800,
+            "imageHeight": 500,
+            "cropOffset": { "x": 400, "y": 200 },
+            "cropWidth": 1600,
+            "cropHeight": 1000
+          },
+          "expectNativeX": 800,
+          "expectNativeY": 400
+        }
+      ]
     }
   }
 }

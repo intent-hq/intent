@@ -691,3 +691,52 @@ test('focusWindow raises without synthetic input and reports OS refusal truthful
   assert.equal(sameApp.expectExecution, 'partial');
   for (const c of f.cases.filter(c => !c.expectReason)) assert.equal(c.focusedWindowAfter, c.args.windowId, c.id);
 });
+
+test('fast desktop control extensions remain additive on desktopControl v1 with safe batch and scaling contracts', () => {
+  const fast = fixture.windowTargeting.fastControl;
+  assert.ok(doc.includes('### Fast execution, inline capture, batching and accessibility actions'));
+  assert.ok(doc.includes('| `executeCommand` |'));
+  assert.deepEqual(fixture.capability, { desktopControl: 1 });
+  for (const flag of ['executeCommand', 'batch', 'inlineScreenshot', 'uiTree', 'semanticActions', 'warmCapture']) {
+    assert.equal(fast.prepareCapabilities[flag], true, flag);
+  }
+  assert.equal(fast.executeCommandWire.params.operation, 'executeCommand');
+  assert.equal(fast.executeCommandWire.params.ttlMs, 10000);
+  assert.equal(fast.executeCommandWire.params.action.format, 'jpeg');
+  assert.equal(fast.executeCommandWire.params.action.inline, true);
+  assert.equal(fast.executeCommandWire.params.action.saveAsset, false);
+  for (const binding of fast.bindings) {
+    assert.ok(doc.includes(`${binding}(`), binding);
+  }
+  assert.equal(fast.maxBatchSteps, 32);
+  for (const c of fast.batchCases) {
+    if (c.expectError) {
+      assert.equal(c.expectHeldInputReleased, true, c.id);
+      assert.equal(c.expectExecution, c.failAtStep > 0 ? 'partial' : 'not_started', c.id);
+      assert.equal(c.expectCompletedSteps, c.failAtStep, c.id);
+    } else {
+      assert.equal(c.expectCompletedSteps, c.steps.length, c.id);
+    }
+  }
+  for (const c of fast.coordScalingCases) {
+    assert.ok(doc.includes('`cropWidth`') && doc.includes('`cropHeight`'));
+    const { display, capture, action } = c;
+    assert.equal(action.imageWidth, capture.imageWidth, c.id);
+    assert.equal(action.imageHeight, capture.imageHeight, c.id);
+    if (capture.cropOffset) {
+      assert.deepEqual(action.cropOffset, capture.cropOffset, c.id);
+      assert.equal(action.cropWidth, capture.cropWidth, c.id);
+      assert.equal(action.cropHeight, capture.cropHeight, c.id);
+      assert.ok(action.cropOffset.x + action.cropWidth <= display.width, c.id);
+      assert.ok(action.cropOffset.y + action.cropHeight <= display.height, c.id);
+    }
+    const ox = action.cropOffset?.x ?? 0;
+    const oy = action.cropOffset?.y ?? 0;
+    const srcW = action.cropOffset ? action.cropWidth : display.width;
+    const srcH = action.cropOffset ? action.cropHeight : display.height;
+    const mappedX = ox + (action.x * srcW) / action.imageWidth;
+    const mappedY = oy + (action.y * srcH) / action.imageHeight;
+    assert.ok(Math.abs(mappedX - c.expectNativeX) < 0.1, c.id);
+    assert.ok(Math.abs(mappedY - c.expectNativeY) < 0.1, c.id);
+  }
+});
