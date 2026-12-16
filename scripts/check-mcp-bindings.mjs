@@ -48,6 +48,7 @@ export const PREPARED_BINDINGS = [
   'ws.app.workspaces.setLabel(id, label, { backend? }?) → pending-approval',
   'ws.agent.machineModels(nodeId?, { provider?, model? }?) → { machines }',
   'ws.file.publish({ path, originalName?, mimeType? }) → { assetId, url, originalName, mimeType, size, markdownLink }',
+  'ws.note.move(id, parentId) → { ok, noteId, parentId, previousParentId, updatedAt, rev }',
   'ws.workspace.retrySetup() → { state, exitCode?, error?, startedAt?, finishedAt?, output? }',
 ];
 

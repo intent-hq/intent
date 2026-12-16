@@ -201,6 +201,7 @@
       "kind": "value",
       "values": [
         "note-deleted",
+        "note-moved",
         "relations-changed"
       ],
       "absent": "status change: triggeredBy is { noteId, previousStatus, newStatus }"
