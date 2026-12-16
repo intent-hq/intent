@@ -269,12 +269,13 @@ ws.mr.unmonitor(prNumber, { repo? }) → { ok, monitor }
 
 ```text
 ws.note.add(id, { content, heading?, position? }) → { ... }
-ws.note.create(title, content, tags?) → { id, title, tags, link, markdownLink, convertedCount, createdTaskNoteIds, createdTasks, warnings }
+ws.note.create(title, content, tags?, options?) → { id, title, tags, parentId, link, markdownLink, convertedCount, createdTaskNoteIds, createdTasks, warnings }
 ws.note.delete(id) → { ok, noteId, deleted }
 ws.note.edit(id, { old, new }) → { ... }
 ws.note.editLines(id, { start, end, content }) → { ... }
-ws.note.list(tag?) → [{ id, title, tags, ... }]
+ws.note.list(tag?) → [{ id, title, tags, parentId, ... }]
 ws.note.listTasks(id) → [{ text, status, taskNoteId, linkedTaskNoteId, lineNumber, ... }]
+ws.note.move(id, parentId) → { ok, noteId, parentId, previousParentId, updatedAt, rev }
 ws.note.read(id, { startLine?, maxLines? }?) → { id, title, content, rawContent, tags, totalLines, ... }
 ws.note.readAsset(asset) → { assetId, mimeType, data, sizeKb }
 ws.note.saveAsset({ data, mimeType, originalName? }) → { assetId, path, url }
