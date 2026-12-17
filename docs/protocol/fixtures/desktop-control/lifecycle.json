@@ -10,6 +10,7 @@
   "releaseHint": "You are controlling the workspace primary desktop. Call ws.desktop.endControl() as soon as your desktop work is finished.",
   "routerMethods": [
     "desktop.getState",
+    "desktop.pushFrame",
     "desktop.respondPermission",
     "desktop.revoke",
     "desktop.setPermission"
@@ -3380,7 +3381,9 @@
         "inlineScreenshot": true,
         "uiTree": true,
         "semanticActions": true,
-        "warmCapture": true
+        "warmCapture": true,
+        "frameDiff": true,
+        "frameStream": true
       },
       "executeCommandWire": {
         "jsonrpc": "2.0",
@@ -3483,7 +3486,86 @@
           "expectNativeX": 800,
           "expectNativeY": 400
         }
-      ]
+      ],
+      "frameDiffCases": [
+        {
+          "id": "unchanged-skips-image",
+          "diffFrom": "frm-1",
+          "diffMode": "auto",
+          "changedRatio": 0,
+          "expectUnchanged": true,
+          "expectInlineImage": false
+        },
+        {
+          "id": "small-change-crops-dirty-rect",
+          "diffFrom": "frm-1",
+          "diffMode": "auto",
+          "changedRatio": 0.12,
+          "changedRect": { "x": 320, "y": 160, "width": 448, "height": 224 },
+          "expectUnchanged": false,
+          "expectInlineImage": true,
+          "expectCrop": true
+        },
+        {
+          "id": "large-change-falls-back-to-full",
+          "diffFrom": "frm-1",
+          "diffMode": "auto",
+          "changedRatio": 0.72,
+          "expectUnchanged": false,
+          "expectInlineImage": true,
+          "expectCrop": false,
+          "expectFallback": "area_threshold"
+        },
+        {
+          "id": "evicted-base-falls-back-to-full",
+          "diffFrom": "frm-old",
+          "diffMode": "crop",
+          "baseKnown": false,
+          "expectUnchanged": false,
+          "expectInlineImage": true,
+          "expectCrop": false,
+          "expectFallback": "stale_base"
+        }
+      ],
+      "frameStream": {
+        "pushMethod": "desktop.pushFrame",
+        "maxFrameBytes": 524288,
+        "defaultMaxAgeMs": 500,
+        "cases": [
+          {
+            "id": "fresh-post-input-frame-hits-cache",
+            "afterSequence": 4,
+            "lastMutatingSequence": 4,
+            "ageMs": 80,
+            "maxAgeMs": 500,
+            "expectCacheHit": true
+          },
+          {
+            "id": "pre-input-frame-fenced",
+            "afterSequence": 3,
+            "lastMutatingSequence": 4,
+            "ageMs": 40,
+            "maxAgeMs": 500,
+            "expectCacheHit": false
+          },
+          {
+            "id": "expired-frame-misses-cache",
+            "afterSequence": 4,
+            "lastMutatingSequence": 4,
+            "ageMs": 650,
+            "maxAgeMs": 500,
+            "expectCacheHit": false
+          },
+          {
+            "id": "zero-max-age-forces-live",
+            "afterSequence": 4,
+            "lastMutatingSequence": 4,
+            "ageMs": 5,
+            "maxAgeMs": 0,
+            "expectCacheHit": false
+          }
+        ]
+      }
     }
   }
 }
