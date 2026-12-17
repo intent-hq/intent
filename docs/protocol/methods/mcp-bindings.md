@@ -36,6 +36,7 @@ ws.agent.reportToParent(report) → { ok, ... }
 ws.agent.requestDiscussion(reason) → { ok, kind, reason, savedAt }
 ws.agent.resolveBlocker(reason) → { ok, resolved, reason }
 ws.agent.retire(reason?) → { ok, agentId, retired, retiredAt, reason? }
+ws.agent.retireChild(agentId, reason?) → { ok, agentId, retired, retiredAt, reason?, alreadyRetired? }
 ws.agent.send(agentId, message, priority?) → { ok, agentId, delivery?, ... }
 ws.agent.sendToTask(taskNoteId, message, priority?) → { ok, taskNoteId, delivery?, ... }
 ws.agent.snapshot() → { time, hooks?, agentWatches?, queuedMessages?, eventSubscriptions?, activeSubAgents?, unsettledSubAgents?, runningSubAgents?, numQuestionsAsked?, prMonitors?, prs?, tasks?, pendingAttention? }
