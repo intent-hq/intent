@@ -69,9 +69,7 @@ const PREFIX = 'agentFeatures.';
  * (e.g. 'toggle lands in cloudlands-fe#1234') and land the entry before the
  * intentd PR.
  */
-export const EXEMPT = {
-  'agentFeatures.crossWorkspaceSearch': 'toggle lands in cloudlands-fe#5955',
-};
+export const EXEMPT = {};
 
 const PATH_RE = /^agentFeatures\.[A-Za-z][A-Za-z0-9]*$/;
 // The definition constructors in settings.rs; a builder method such as
