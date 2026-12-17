@@ -758,6 +758,8 @@ test('fast desktop control extensions remain additive on desktopControl v1 with 
     }
   }
   assert.equal(fast.frameStream.pushMethod, 'desktop.pushFrame');
+  assert.equal(fast.frameStream.startControlOptInField, 'frameStream');
+  assert.ok(doc.includes('startControl.frameStream'));
   assert.equal(fast.frameStream.maxFrameBytes, 524288);
   assert.equal(fast.frameStream.defaultMaxAgeMs, 500);
   for (const c of fast.frameStream.cases) {

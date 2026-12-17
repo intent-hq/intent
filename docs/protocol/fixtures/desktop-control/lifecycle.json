@@ -3529,6 +3529,7 @@
       ],
       "frameStream": {
         "pushMethod": "desktop.pushFrame",
+        "startControlOptInField": "frameStream",
         "maxFrameBytes": 524288,
         "defaultMaxAgeMs": 500,
         "cases": [

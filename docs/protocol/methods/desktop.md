@@ -522,7 +522,7 @@ All fields are required, trusted daemon-generated strings. Each operation adds:
 | Operation | Additional params | Result |
 | --- | --- | --- |
 | `prepare` | none | `{ computerId, computerName, platform: "macos" \| "windows", capabilities?: ExecutorCapabilities }` |
-| `startControl` | `computerId, sessionId, agentName, leaseMs: 15000, stopReportToken` | `{ ready: true, sessionId, computerId }` |
+| `startControl` | `computerId, sessionId, agentName, leaseMs: 15000, stopReportToken, frameStream?: boolean` | `{ ready: true, sessionId, computerId }` |
 | `renew` | `computerId, sessionId, leaseMs: 15000` | `{ renewed: true, sessionId }` |
 | `endControl` | `computerId, sessionId` | `{ ended: boolean, sessionId }` |
 | `prepareCommand` | `computerId, sessionId, commandId, sequence, action` | `{ commandId, sequence, deadlineId, expiresInMs: 10000 }` |
@@ -1062,16 +1062,29 @@ on teardown):
 
 #### Native screenshot streaming (0-RTT daemon cache)
 
-When `prepare.capabilities.frameStream` is `true`, the bound executor
-automatically streams changed-only frames during an active desktop control
-session (never before activation and stopped immediately on `endControl`, local
-Stop, lease timeout, or disconnect) at up to 2–4 fps with 0 bytes/sec when idle.
-The executor forwards frames using latest-wins backpressure (at most one
-in-flight push) via the owner-only `desktop.pushFrame` router RPC carrying
-`{ workspaceId, sessionId, frame }` where `frame` includes `afterSequence` (the
-last completed command sequence on the executor), `layoutId`, `capturedAt`,
-`displays` (one `DisplayCapture` entry, `<= 512 KiB` encoded image data),
-`frontmost`, and `windows`.
+Frame streaming requires bilateral negotiation so a new executor connected to an
+older daemon never sends unknown `desktop.pushFrame` RPCs and a new daemon never
+sends an unexpected `startControl` field to an older executor:
+
+1. The executor advertises `prepare.capabilities.frameStream: true`.
+2. A daemon that implements `desktop.pushFrame` opts in by passing
+   `frameStream: true` in `startControl` **only** when the executor advertised
+   `prepare.capabilities.frameStream: true` (omitting the field otherwise).
+3. The bound executor starts automatic changed-only frame streaming and calls
+   `desktop.pushFrame` **only** when both `prepare.capabilities.frameStream` and
+   `startControl.frameStream` are `true`. When `startControl.frameStream` is
+   omitted or `false`, the executor must not start frame pushes and falls back
+   to ordinary screenshot captures.
+
+Once negotiated, the bound executor automatically streams changed-only frames
+during the active desktop control session (never before activation and stopped
+immediately on `endControl`, local Stop, lease timeout, or disconnect) at up to
+2–4 fps with 0 bytes/sec when idle. The executor forwards frames using
+latest-wins backpressure (at most one in-flight push) via the owner-only
+`desktop.pushFrame` router RPC carrying `{ workspaceId, sessionId, frame }`
+where `frame` includes `afterSequence` (the last completed command sequence on
+the executor), `layoutId`, `capturedAt`, `displays` (one `DisplayCapture` entry,
+`<= 512 KiB` encoded image data), `frontmost`, and `windows`.
 
 The daemon verifies the authenticated connection matches the active session's
 exact `{ workspaceId, agentId, principalId, clientId, computerId, connectionEpoch, sessionId }`
