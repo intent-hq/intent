@@ -1753,7 +1753,7 @@ Internal mTLS is required unless `--insecure-internal` (CLI flag) or
 | `INTENTD_ROUTER_PUBLIC_HOSTS` | router | *(empty)* | Comma-separated extra bare public hostnames routed to `INTENTD_ROUTER_DEFAULT_TENANT` |
 | `INTENTD_ROUTER_DEFAULT_TENANT` | router | *(unset)* | Tenant selected on bare IP, `localhost`, bare domain, or `INTENTD_ROUTER_PUBLIC_HOSTS` |
 | `INTENTD_ROUTER_TLS_DIR` | router | *(unset)* | Directory holding `ws-cert.pem` / `ws-key.pem` for single-tenant dev mode when `INTENTD_ROUTER_PUBLIC_DOMAIN` is unset |
-| `INTENTD_ROUTER_INTERNAL_CERT` | router | *(required unless insecure-internal)* | PEM client certificate for the internal router → server mTLS hop |
+| `INTENTD_ROUTER_INTERNAL_CERT` | router | *(required unless insecure-internal)* | PEM client certificate for the internal router → server mTLS hop; must carry the URI SAN `urn:intent:peer:router` |
 | `INTENTD_ROUTER_INTERNAL_KEY` | router | *(required unless insecure-internal)* | PEM client private key for the internal mTLS hop |
 | `INTENTD_ROUTER_INTERNAL_CA` | router | *(required unless insecure-internal)* | PEM cluster CA certificate used to verify `intentd-server` |
 | `INTENTD_ROUTER_INTERNAL_SERVER_NAME` | router | *(host part of `internal_addr`)* | Optional TLS SNI override when verifying `intentd-server`'s internal certificate |
@@ -1767,7 +1767,7 @@ Internal mTLS is required unless `--insecure-internal` (CLI flag) or
 | `INTENTD_SERVER_INTERNAL_PORT` | server | *(unset)* | Port for the internal mTLS listener (`0` for ephemeral); setting any internal mTLS var requires port, cert, key, and CA |
 | `INTENTD_SERVER_INTERNAL_CERT` | server | *(unset)* | PEM server certificate for the internal mTLS listener |
 | `INTENTD_SERVER_INTERNAL_KEY` | server | *(unset)* | PEM server private key for the internal mTLS listener |
-| `INTENTD_SERVER_INTERNAL_CA` | server | *(unset)* | PEM cluster CA certificate verifying `intentd-router` client certificates |
+| `INTENTD_SERVER_INTERNAL_CA` | server | *(unset)* | PEM cluster CA certificate verifying `intentd-router` client certificates (and server peers unless `INTENTD_SERVER_PEER_CA` is set; see phase 2) |
 
 **Dev-only insecure flags and loopback limits.** Both `INTENTD_ROUTER_INSECURE=1`
 (plain public WS) and `--insecure-internal` / `INTENTD_ROUTER_INSECURE_INTERNAL=1`
@@ -1892,33 +1892,8 @@ events via `events.lost` / `events_after`:
    socket close; missed durable events replay on reconnect, transient events do
    not.
 
-**Phase 2 outline (per-resource forwarding).** In phase 2 the router spreads
-client connections across all `intentd-server` processes serving a tenant. Each
-process serves replica-safe methods locally (94 of 581 methods in
-`intent-transport/tests/goldens/replica_methods.txt`) and forwards the remaining
-**487** refused methods (485 single-form plus 2 dual-form: `agent.subscribe`,
-`agent.unsubscribe`) to the holder of the bound resource over an internal mTLS
-channel carrying caller context (`tenant_id`, `Caller`, `client_id`, `is_tcp`,
-`wire_credential_id`, `desktop_connection`, `method`, `params`).
-
-| Bound resource | Refused methods | Share | Holder lease |
-|---|---:|---:|---|
-| `tenant` | 215 | 44.1% | Tenant lease (exists) |
-| `machine link` | 132 | 27.1% | Per-machine lease `LeaseLinkOwnership` (exists) |
-| `agent runtime` | 68 | 14.0% | Needs per-agent lease in phase 2 |
-| `other` (app sessions, browser/desktop reverse-RPC, debug, self-update) | 49 | 10.1% | Connection-affine / process-local (needs session registry or reverse routing) |
-| `script` | 16 | 3.3% | Needs per-script lease in phase 2 |
-| `terminal` | 7 | 1.4% | Needs per-terminal lease in phase 2 |
-| **Total** | **487** | **100%** | |
-
-By call shape, the 487 refused methods split into **479 unary** RPCs, **5
-channels** (`agent.subscribe`, `agent.workers.subscribe`, `chat.subscribe`,
-`workspace.subscribe`, `app.session.attach`), and **3 streams**
-(`host.execStream`, `terminal.create`, `remoteLinkTraffic.start`), plus
-`/tunnel` (binary WebSocket mux outside JSON-RPC). Phase 2 also updates NATS
-readiness to fail `/ready` on a NATS-partitioned replica only while at least one
-NATS-healthy process exists for the tenant (falling back to degraded Postgres
-tail-poll if NATS is down cluster-wide).
+**Phase 2.** Forwarding from replicas to resource holders is described in
+[Tenant router (phase 2): forwarding](#tenant-router-phase-2-forwarding).
 
 **Tests.** `intentd-router/tests/router_e2e.rs` covers SNI/Host selection,
 per-tenant certs, mTLS, `421`/`426`/`503`, `/health`/`/ready`, and desktop
@@ -1928,6 +1903,227 @@ dependency isolation (`cargo tree -p intentd`).
 `intentd-router` + `intentd-server` binaries across holder crash, clean
 hand-off, durable event replay via `events.lost`, router restart, and two-tenant
 isolation.
+
+### Tenant router (phase 2): forwarding
+
+**Status:** on intentd `main` behind `INTENTD_SERVER_FORWARDING` (off by default):
+peer link and holder checks ([intentd#4503](https://github.com/intent-hq/intentd/pull/4503)),
+unary forwarding ([#4505](https://github.com/intent-hq/intentd/pull/4505)),
+resource resolver ([#4515](https://github.com/intent-hq/intentd/pull/4515)),
+reverse calls ([#4517](https://github.com/intent-hq/intentd/pull/4517)),
+channels and app sessions ([#4518](https://github.com/intent-hq/intentd/pull/4518)),
+streams and `/tunnel` ([#4527](https://github.com/intent-hq/intentd/pull/4527)).
+Server-only: the code lives in `intentd-server` (`crates/intentd-server/src/forward/`)
+and is never linked into desktop `intentd`. The router is still holder-sticky
+(phase 1), so today forwarding serves only clients connected straight to a
+replica's public listener; a router spreading mode that puts clients on
+replicas is in progress. No public wire protocol, `docs/protocol/`, or
+`cloudlands-fe` change.
+
+With forwarding on, a replica (`INTENTD_SERVER_REPLICA=1`, tenant lease held
+elsewhere) still serves the replica-safe methods locally (96 in
+`intent-transport/tests/goldens/replica_methods.txt`: 78 `local`, 18
+`local-unscoped`) and forwards the other **487** (`forward`: 479 unary, 5
+channels, 3 streams) plus `/tunnel` to the resource holder. With forwarding off,
+those methods keep the phase 1 refusal (`-32003`, `data.code: "owner-required"`).
+
+```mermaid
+flowchart LR
+  C[Client] -->|WSS| RT[intentd-router]
+  C -.->|WSS direct| RP
+  RT -->|RouterMtls| RH[intentd-server holder]
+  RP[intentd-server replica] -->|96 local methods| PG[(Postgres primary)]
+  RP <-->|ServerPeerMtls internal forward and tunnel| RH
+  RH --> PG
+  RP <-->|events| N[(NATS)]
+  RH <-->|events| N
+```
+
+**Internal peer link.** Forwarding reuses each server's internal mTLS port
+(`INTENTD_SERVER_INTERNAL_*`, advertised as `server_process.internal_addr`).
+Every client certificate on that port must carry exactly one role URI SAN;
+a CA-signed certificate with neither role, or both, is refused at the TLS
+handshake.
+
+| Peer class (`HopKind`) | Leaf cert SAN | Verified by | Allowed paths |
+|---|---|---|---|
+| `RouterMtls` | `urn:intent:peer:router` | `INTENTD_SERVER_INTERNAL_CA` | `/ws`, `/tunnel`, `/invite`; `/internal/*` → `403` |
+| `ServerPeerMtls` | `urn:intent:peer:server` | `INTENTD_SERVER_PEER_CA` if set, else `INTENTD_SERVER_INTERNAL_CA` | `/internal/forward`, `/internal/tunnel`; anything else → `403` |
+| `Public` (public listener) | — | — | `/internal/*` → `404` |
+
+`intentd-router` refuses to start if its `INTENTD_ROUTER_INTERNAL_CERT` lacks the
+router SAN. A server dials peers with its own `INTENTD_SERVER_INTERNAL_CERT`, so
+that certificate must carry the server SAN; the server does not check this at
+startup, and a peer refuses an unlabelled one at the handshake. A peer upgrade
+must send `X-Intent-Peer-Protocol: 1` (else `426`) and `X-Intent-Peer-Instance`
+(missing → `400`; no live `server_process` row → `403`). With forwarding off,
+`/internal/*` is not mounted and every hop kind gets `404`.
+
+Each replica keeps one pooled WebSocket mux per peer `(instance_id,
+internal_addr)` on `/internal/forward` (10 s ping, 20 s pong timeout, 1024-frame
+outbound queue, frames up to 40 MiB + 64 KiB so a 40 MiB JSON-RPC message
+fits). Each forwarded `/tunnel` gets its own `/internal/tunnel` connection, so
+tunnel bytes never queue behind RPCs.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INTENTD_SERVER_FORWARDING` | `0` | `1`/`true` mounts `/internal/forward` and `/internal/tunnel`, forwards refused calls on replica mounts, and registers desktops in `desktop_connection`; requires internal mTLS (port, cert, key, CA) |
+| `INTENTD_SERVER_FORWARD_MAX_INFLIGHT` | `256` | Per-replica cap on in-flight forwarded calls (positive integer); separate from the local `RpcLimiter` |
+| `INTENTD_SERVER_PEER_CA` | *(unset)* | Optional dedicated CA for server peer certificates, so routers and servers can use separate CAs; also used to verify peers when dialing |
+| `INTENTD_SERVER_PEER_SERVER_NAME` | *(host part of `internal_addr`)* | Optional TLS SNI override when dialing peer servers |
+
+Fixed (not configurable): forward deadline 60 s per call, holder-gap grace 2 s
+(polled every 200 ms), resolver cache 2 s (bounded to 4096 entries),
+per-channel queue 256 frames.
+
+**Caller trust.** The replica builds the forward envelope only from its own
+connection state (tenant, authenticated caller, `client_id`, `device_name`,
+`DesktopConnection`, client IP), never from client headers or JSON-RPC
+`params`. The holder trusts none of it without a check:
+
+1. **Credential and membership, on every call.** A principal caller is
+   re-checked with `replica_credential_current(principal_id, token_hash,
+   host_role)`, one indexed Postgres read (measured p50 ≈ 0.4 ms, p99 1.8–9.2 ms
+   on local Postgres 16, [intentd#4505](https://github.com/intent-hq/intentd/pull/4505)).
+   A legacy owner token is checked against the holder's token store and primary
+   principal. A revoked credential, removed member, or changed host role returns
+   `AuthRevoked`, and the replica closes the client WebSocket with `1008 Policy
+   Violation`. Service handlers still apply their own workspace membership
+   checks. Forwarded channels, streams, app sessions, and tunnels keep watching
+   revocation, host-member changes, and token rotation while open.
+2. **Desktop identity.** A forwarded `DesktopConnection` must name the same
+   principal as the caller.
+3. **`is_tcp` is always `true`** on forwarded calls, so local-only guards
+   (`!is_tcp_connection()`) never pass across a hop.
+4. **App and invite callers** are refused on `/internal/forward`; app sockets
+   reach the holder only through a forwarded `app.session.attach`.
+5. **Guest seats** are taken once, at the client's upgrade on the replica (the
+   seats are already tenant-wide in Postgres).
+
+**One hop.** A process never forwards an envelope it received from a peer. A
+replica, a fenced ex-holder, or a process without the tenant answers
+`NotHolder`, and only before any side effect: holdership is checked before and
+after the credential read, and nothing after dispatch may return `NotHolder`.
+The replica's single retry depends on this.
+
+**Resource resolver.** Every forwarded method maps statically to a resource
+class (`intent-transport/src/replica_resource.rs`; golden
+`tests/goldens/replica_resource_classes.txt` fails CI for an unmapped method).
+The replica resolves the holder from Postgres (lease row on the tenant shard,
+then `server_process` on the default shard, like the router):
+
+| Class | Methods | Key | Holder |
+|---|---:|---|---|
+| `tenant` | 204 | — | Tenant lease holder |
+| `machine-link` | 143 | `machineId` / `nodeId` (6), `workspaceId` / `targetWorkspaceId` (96), unscoped (41) | Live `machine-link` lease holder for the machine; a workspace key first reads `workspace_home.node_id`. Falls back to the tenant holder when there is no live link lease, its `server_process` row is dead, the lease is held by the caller itself, the workspace is unplaced, or the method is unscoped |
+| `agent-runtime` | 68 | `agentId`, `sessionId`, `workspaceId`, or unscoped | Tenant holder (reserved slot for a per-agent lease) |
+| `connection-affine` | 49 | — | Tenant holder |
+| `script` | 16 | `scriptId`, `monitorId`, `workspaceId` | Tenant holder (reserved slot) |
+| `terminal` | 7 | `terminalId`, `workspaceId` | Tenant holder (reserved slot) |
+
+The machine-link holder can differ from the tenant holder only briefly, while a
+crashed holder's link lease (30 s TTL) outlives its tenant lease. If the
+resolved holder answers `NotHolder`, the replica re-resolves without the cache,
+excludes that instance, and retries once within the 2 s grace window.
+`/internal/tunnel` always goes to the tenant holder.
+
+**Error contract.** Forwarding failures use `-32603` with a typed `data.code`,
+never `-32003`, which `cloudlands-fe` treats as a permanent permission denial.
+
+| Failure | Client sees |
+|---|---|
+| No live holder after the 2 s grace window, or `NotHolder` twice | `-32603`, `data: { code: "holder-unavailable", retryable: true }` |
+| Holder lost after the call was sent (peer link drop, post-dispatch fence) | `-32603`, `data: { code: "holder-changed", retryable: false, outcome: "unknown" }`; never retried, since a write may have committed |
+| 60 s deadline passes before the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: true }` |
+| 60 s deadline passes after the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: false, outcome: "unknown" }`; the replica sends `Cancel` to the holder |
+| Replica's forward cap full | `-32011 Server overloaded`, `data: { code: "server-overloaded", retryable: true }`; local methods on the same socket keep working |
+| Holder returns any JSON-RPC result or error (including its own `-32011`, `-32010`) | Passed through unchanged |
+| Credential revoked or member removed | WebSocket close `1008` |
+
+**Channels, streams, and `/tunnel`.** Each forwarded channel, stream, and app
+session is keyed on the peer link by `(tenant_id, parent_conn_id, stream_id)`,
+so a shared link never leaks frames across tenants or connections. When the
+client WebSocket closes, the replica sends `ParentConnDropped`, and the holder
+ends that connection's channels, streams, app sessions, and connection-scoped
+state, as it would for a direct socket.
+
+| Shape | Holder loss | Other behavior |
+|---|---|---|
+| Channels: `agent.subscribe`, `agent.workers.subscribe`, `chat.subscribe`, `workspace.subscribe` | Client WebSocket closed with `1001` (`"holder changed"`); the desktop reconnects and re-subscribes | `agent.workers` subscription cap enforced on the replica. A client that fills its 256-frame queue is closed with `1001` without blocking the peer link |
+| `app.session.attach` (first frame on an app socket) | App WebSocket closed with `1001` | Socket switches to forwarded-app mode: every later frame goes to the holder. Sessions from `app.session.open` end when the parent connection drops |
+| Streams: `host.execStream`, `terminal.create` | Synthetic exit event (`host:exec:exit` with `ok: false`, or `terminal:exit` with `exitCode: null`; both `exitReason: "holder-changed"`); the main WebSocket stays open | The holder subscribes before dispatch so early output is not lost. Follow-up calls (`host.execStream.{write,cancel}`, `terminal.{write,resize,kill,readOutput,getBuffer}`) are pinned to the holder that opened the stream |
+| Stream: `remoteLinkTraffic.start` | Binding dropped without an event; the main WebSocket stays open | `remoteLinkTraffic.{stop,snapshot}` pinned to the same holder |
+| `/tunnel` | Client `/tunnel` closed with `1001`; the desktop reconnects it on the next local connection | Replica checks bearer, `Origin`, guest `?workspaceId=` preview, and guest caps; the holder re-checks the caller and preview access. Revocation closes with `1008` |
+
+Stream events go only to the originating connection's matching
+`events.subscribe` entries, never onto the replica's tenant event bus.
+
+**Reverse calls to desktops.** An agent on the holder can reach a desktop
+connected to another process for `browser.exec`, `desktop.control`,
+`host.openExternal`, and `backends.relayCall`. Each process with forwarding on
+records its hello'd desktops in the tenant table `desktop_connection` (keyed by
+`(tenant_id, connection_epoch)`, tagged with its `instance_id`; 30 s TTL,
+batched renewal every 10 s, deleted on close; a process renews and deletes only
+its own rows). The holder tries local connections first, then live remote rows
+(cache refreshed every 2 s), and sends `ReverseCall` over the peer link. The
+receiving process checks the exact `(connection_epoch, client_id)` socket is
+still live, and checks authority against that socket's own authenticated
+channel, not the row: non-admin members never receive `desktop.control`,
+`host.openExternal`, `backends.relayCall`, or unscoped `browser.exec`. A gone
+target returns `ReverseTargetGone` and the holder tries the next candidate; a
+call already sent is never retried on another desktop. Presence and candidate
+views (`browser.listTabs`, desktop-control candidates) merge local and remote
+entries. Existing reverse-call timeouts are unchanged.
+
+**Read-your-writes and ordering.** The holder commits a forwarded write before
+it replies, so a later local read on the replica sees it. That holds only if
+every `intentd-server` process reads the Postgres primary: while forwarding is
+on, do not point any process at an asynchronous read replica. Durable events
+from a forwarded write travel over NATS, separately from the reply, so a client
+may see the event just before or just after the reply (as on a single process);
+per-tenant `EventSeq` order and `events.lost` recovery are unchanged.
+
+**Failure modes.**
+
+| Failure | Detection | Action | Client experience |
+|---|---|---|---|
+| Holder crash mid-unary | Peer link EOF or 20 s heartbeat timeout | Fail in-flight calls on that link; evict link and cached route | `holder-changed` (`outcome: "unknown"`); next calls wait up to 2 s, then `holder-unavailable` until a new holder claims (~32 s after a crash, ~2–5 s on hand-off) |
+| Clean hand-off | Pre-dispatch `NotHolder` | Re-resolve and retry once | Usually transparent |
+| Holder crash mid-channel or app session | Peer link EOF or fence | Close the client WebSocket | `1001`, reconnect and re-subscribe |
+| Holder crash mid-stream | Peer link EOF or fence | Synthetic exit event, drop binding | Command or terminal ends with `exitReason: "holder-changed"`; connection stays up |
+| Holder crash with `/tunnel` open | Peer link EOF or fence | Close client `/tunnel` | `1001`; tunnel reconnects lazily |
+| Replica crash | Holder sees peer link EOF; router or client sees socket drop | Holder ends that replica's channels, streams, and app sessions; its `desktop_connection` rows expire within 30 s | Client reconnects |
+| Desktop gone during reverse call | No live socket for the epoch on the receiving process | `ReverseTargetGone`; next candidate | Agent sees the existing offline error if none is left |
+| Slow holder | 60 s deadline | `Cancel` to the holder | `forward-timeout` |
+| Replica forward cap full | Semaphore | Reject the call only | `-32011`; local reads continue |
+| Slow channel client | 256-frame queue full | Drop channel, close client | `1001` |
+
+**Known limits.**
+
+1. **No spreading yet.** `intentd-router` is still holder-sticky, so clients
+   reach a replica only by connecting to its public listener directly.
+2. **`/invite` is not forwarded.** A replica still refuses `invite.*` on
+   `/invite` with `-32003 owner-required`: the nonce table and redeem throttle
+   are single-process.
+3. **One forward deadline.** Every forwarded unary call gets 60 s, including
+   long ones such as clones and exports.
+4. **Channel failover reconnects.** Holder loss closes the client WebSocket
+   rather than re-binding the channel, because the four channels have no
+   per-channel `lost` marker.
+5. **Unknown outcomes are the caller's to resolve.** `holder-changed` and a
+   post-send `forward-timeout` do not say whether a write committed.
+6. **Per-call credential read.** Every forwarded call costs one indexed
+   Postgres read on the holder; a NATS-invalidated cache is a possible later
+   change.
+7. **Per-agent, per-script, and per-terminal leases** do not exist yet; those
+   classes resolve to the tenant holder.
+
+**Tests** (`crates/intentd-server/tests/`, Postgres): `server_forwarding_mux.rs`
+(peer classes, `404`/`403`/`426`/`400`, one hop, `NotHolder` before side
+effects, `is_tcp` clamp), `server_forwarding_e2e.rs` (unary, error contract,
+revocation, caller-injection immunity, credential-check benchmark),
+`resource_resolver_e2e.rs`, `server_reverse_forwarding_e2e.rs`,
+`server_forwarding_channels.rs`, and `server_forwarding_streams_tunnel.rs`.
 
 ### Event seq cursor
 
