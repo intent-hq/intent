@@ -29,7 +29,7 @@ The [compact script list contract](./methods/scripts.md#active-only-compact-list
 adds `script.get` and `scriptMonitor.get`, plus optional bounded summary views on
 the existing lists under `scriptActiveLists: 1` / `scriptMonitors: 2`. Protocol 14 removes archived list selection and terminal monitor history; full event payloads remain unchanged.
 
-The [desktop control contract (§5.51)](./methods/desktop.md) adds four
+The [desktop control contract (§5.51)](./methods/desktop.md) adds five
 user/executor router methods and one daemon-only reverse RPC. Agent lifecycle
 and actions are MCP-only; `desktopControl: 1` gates support independently at both ends.
 
@@ -172,9 +172,9 @@ adds two workspace-scoped read router methods (`agent.getCondensedTimeline`, `ag
 and the opt-in `chat.subscribe` `timeline: "condensed"` mode (`kind: "timeline_delta"` settlement
 patches), gated by `condensedTimeline: 1`.
 
-The documented surface reserves **577 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **578 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 521 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 522 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 0; use canonical Git read names
 
@@ -195,7 +195,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (521 total)
+### Router methods by namespace (522 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -207,7 +207,7 @@ which desktop release contains the feature. All existing methods remain present.
 | comment | 6 | add, delete, getThread, list, resolveThread, respond |
 | crossWorkspace | 3 | listNotes, listSiblings, readNote |
 | debug | 1 | sampleStacks — point-in-time sample of the daemon's own thread stacks rendered as a text report (§5.43; v6.3, daemon-global — no `workspaceId`) |
-| desktop | 4 | getState, respondPermission, revoke, setPermission — desktop control (§5.51); user/executor only |
+| desktop | 5 | getState, pushFrame, respondPermission, revoke, setPermission — desktop control (§5.51); user/executor only |
 | discussion | 9 | conversations, delete, list, react, recipients, rename, retryAgent, send, stopAgent — workspace-wide discussions and participant-restricted legacy histories (§5.55); authenticated humans, plus explicitly addressed agents in the default discussion under `discussionAgentMessaging: 1` |
 | event | 3 | agentActivity, query, workspaceSummary |
 | executor | 4 | invite.create, list, mint, revoke — daemon-to-daemon executor credentials and node invites (§5.50), owner-only, daemon-global |

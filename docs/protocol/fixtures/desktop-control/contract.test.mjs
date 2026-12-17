@@ -45,7 +45,7 @@ test('shipped contract has catalog, routing and event documentation', () => {
     assert.ok(doc.includes(`| ${method} |`), method);
     assert.ok(routing.includes(`\`${method}\``), method);
   }
-  assert.match(catalog, /\| desktop \| 4 \| getState, respondPermission, revoke, setPermission —/);
+  assert.match(catalog, /\| desktop \| 5 \| getState, pushFrame, respondPermission, revoke, setPermission —/);
   assert.deepEqual(fixture.reverseMethods, ['desktop.control']);
   assert.match(catalog, /- `desktop.control` —/);
   for (const type of fixture.eventTypes) {
@@ -697,7 +697,7 @@ test('fast desktop control extensions remain additive on desktopControl v1 with 
   assert.ok(doc.includes('### Fast execution, inline capture, batching and accessibility actions'));
   assert.ok(doc.includes('| `executeCommand` |'));
   assert.deepEqual(fixture.capability, { desktopControl: 1 });
-  for (const flag of ['executeCommand', 'batch', 'inlineScreenshot', 'uiTree', 'semanticActions', 'warmCapture']) {
+  for (const flag of ['executeCommand', 'batch', 'inlineScreenshot', 'uiTree', 'semanticActions', 'warmCapture', 'frameDiff', 'frameStream']) {
     assert.equal(fast.prepareCapabilities[flag], true, flag);
   }
   assert.equal(fast.executeCommandWire.params.operation, 'executeCommand');
@@ -738,5 +738,32 @@ test('fast desktop control extensions remain additive on desktopControl v1 with 
     const mappedY = oy + (action.y * srcH) / action.imageHeight;
     assert.ok(Math.abs(mappedX - c.expectNativeX) < 0.1, c.id);
     assert.ok(Math.abs(mappedY - c.expectNativeY) < 0.1, c.id);
+  }
+  assert.ok(doc.includes('#### Diff-only screen updates'));
+  assert.ok(doc.includes('#### Native screenshot streaming (0-RTT daemon cache)'));
+  assert.ok(doc.includes('| desktop.pushFrame |'));
+  for (const c of fast.frameDiffCases) {
+    if (c.baseKnown === false) {
+      assert.equal(c.expectFallback, 'stale_base', c.id);
+      assert.equal(c.expectCrop, false, c.id);
+    } else if (c.changedRatio === 0) {
+      assert.equal(c.expectUnchanged, true, c.id);
+      assert.equal(c.expectInlineImage, false, c.id);
+    } else if (c.changedRatio < 0.55) {
+      assert.equal(c.expectCrop, true, c.id);
+      assert.ok(c.changedRect, c.id);
+    } else {
+      assert.equal(c.expectCrop, false, c.id);
+      assert.equal(c.expectFallback, 'area_threshold', c.id);
+    }
+  }
+  assert.equal(fast.frameStream.pushMethod, 'desktop.pushFrame');
+  assert.equal(fast.frameStream.startControlOptInField, 'frameStream');
+  assert.ok(doc.includes('startControl.frameStream'));
+  assert.equal(fast.frameStream.maxFrameBytes, 524288);
+  assert.equal(fast.frameStream.defaultMaxAgeMs, 500);
+  for (const c of fast.frameStream.cases) {
+    const hit = c.maxAgeMs > 0 && c.afterSequence >= c.lastMutatingSequence && c.ageMs <= c.maxAgeMs;
+    assert.equal(hit, c.expectCacheHit, c.id);
   }
 });

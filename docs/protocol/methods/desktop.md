@@ -175,7 +175,7 @@ ws.desktop.pressMenu(args)
 | `startControl()` | none | `StartResult` below |
 | `endControl()` | none | `{ ended: boolean, withdrawn: boolean }` |
 | `listDisplay()` | none | `DisplayListResult` below (metadata only) |
-| `screenshot(args?)` | `displayId?: string, layoutId?: string, maxEdge?: number, format?: "jpeg" \| "png", quality?: number, inline?: boolean, saveAsset?: boolean, cropWindowId?: string, region?: { x, y, width, height }` | `ScreenshotResult` below (one selected display; returns inline MCP image block when `inline` is enabled) |
+| `screenshot(args?)` | `displayId?: string, layoutId?: string, maxEdge?: number, format?: "jpeg" \| "png", quality?: number, inline?: boolean, saveAsset?: boolean, cropWindowId?: string, region?: { x, y, width, height }, diffFrom?: string, diffMode?: "auto" \| "crop" \| "skip", maxAgeMs?: number` | `ScreenshotResult` below (one selected display; returns inline MCP image block when `inline` is enabled and `unchanged` is not `true`) |
 | `move(args)` | `displayId?: string, layoutId, x, y, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
 | `click(args)` | `displayId?: string, layoutId, x, y, button?: "left" \| "right", clickCount?: 1 \| 2, windowId?: string, imageWidth?: number, imageHeight?: number, cropOffset?: { x, y }` | `{ ok: true }` |
 | `type(args)` | `text: string, windowId?: string` | `{ ok: true }` |
@@ -400,6 +400,7 @@ original authenticated caller; routing context cannot manufacture authority.
 | desktop.setPermission | workspaceId, agentId, computerId, allowed: boolean | `{ permission: PermissionState }` |
 | desktop.respondPermission | workspaceId, requestId, decision: "allow_once" \| "allow_future" \| "deny" | `{ accepted: true, requestId }` — accepted decision; activation outcome arrives separately |
 | desktop.revoke | workspaceId, sessionId, reason, stopReport? | `{ revoked: boolean, reported: boolean }` — revoked means an active session was ended; reported means a new user-Stop outcome was durably recorded |
+| desktop.pushFrame | workspaceId, sessionId, frame | `{ accepted: boolean }` — executor-only live frame push into the active session's volatile in-memory cache; never written to disk |
 
 `PermissionState = { computerId: string, computerName: string, allowed: boolean }`.
 `setPermission` compares its supplied computer ID to the current prepared primary
@@ -521,7 +522,7 @@ All fields are required, trusted daemon-generated strings. Each operation adds:
 | Operation | Additional params | Result |
 | --- | --- | --- |
 | `prepare` | none | `{ computerId, computerName, platform: "macos" \| "windows", capabilities?: ExecutorCapabilities }` |
-| `startControl` | `computerId, sessionId, agentName, leaseMs: 15000, stopReportToken` | `{ ready: true, sessionId, computerId }` |
+| `startControl` | `computerId, sessionId, agentName, leaseMs: 15000, stopReportToken, frameStream?: boolean` | `{ ready: true, sessionId, computerId }` |
 | `renew` | `computerId, sessionId, leaseMs: 15000` | `{ renewed: true, sessionId }` |
 | `endControl` | `computerId, sessionId` | `{ ended: boolean, sessionId }` |
 | `prepareCommand` | `computerId, sessionId, commandId, sequence, action` | `{ commandId, sequence, deadlineId, expiresInMs: 10000 }` |
@@ -917,6 +918,8 @@ type ExecutorCapabilities = {
   uiTree?: boolean;           // AX/UIA accessibility tree inspection
   semanticActions?: boolean;  // clickElement, setValue, pressMenu
   warmCapture?: boolean;      // warm SCStream / DXGI buffer + waitForChange
+  frameDiff?: boolean;        // 32x32 tile-hash diffing (unchanged / dirty-rect crop)
+  frameStream?: boolean;      // session-scoped changed-only frame streaming via desktop.pushFrame
 };
 ```
 
@@ -1030,6 +1033,76 @@ ownership checks.
 #### Optional latency telemetry
 
 Fast operations may attach `telemetry: { totalMs, validateMs?, rpcMs?, captureMs?, encodeMs?, inputMs?, assetMs? }` (non-negative finite numbers) for performance measurement.
+
+#### Diff-only screen updates
+
+When `prepare.capabilities.frameDiff` is `true`, each captured display carries a
+session-scoped opaque `frameId: string` and `ws.desktop.screenshot` (as well as
+`batch.captureOptions`) accepts optional `diffFrom?: string` (a prior `frameId`
+in the same session, or `"latest"`) and `diffMode?: "auto" | "crop" | "skip"`
+(default `"auto"` when `diffFrom` is set).
+
+The native helper computes a 32×32 tile-hash grid on the downscaled frame and
+retains a bounded session-scoped ring buffer of recent frame signatures (cleared
+on teardown):
+
+- **No changed tiles**: returns `unchanged: true` and `frameId` with `data` and
+  `mimeType` omitted; the daemon omits the inline MCP image block so unchanged
+  polls consume zero vision tokens.
+- **Dirty region below area threshold (`< 55%`)** under `"auto"` or `"crop"`
+  (and when no explicit `cropWindowId` or `region` was requested): crops to the
+  padded union of changed tiles, encodes only that region, populates the
+  existing stateless `cropOffset`, `cropWidth`, `cropHeight`, `imageWidth`, and
+  `imageHeight` fields so coordinate actions map back to native display pixels
+  without extra state, and attaches `diffOf`, `changedRect: { x, y, width, height }`
+  (display pixels), and `changedRatio` (`0..1`).
+- **Large change (`>= 55%`), `"skip"` mode with changes, or evicted/mismatched
+  base**: returns a full frame with `diffFallback: "area_threshold" | "stale_base" | "full"`
+  and optional `changedRect`/`changedRatio`/`diffOf`.
+
+#### Native screenshot streaming (0-RTT daemon cache)
+
+Frame streaming requires bilateral negotiation so a new executor connected to an
+older daemon never sends unknown `desktop.pushFrame` RPCs and a new daemon never
+sends an unexpected `startControl` field to an older executor:
+
+1. The executor advertises `prepare.capabilities.frameStream: true`.
+2. A daemon that implements `desktop.pushFrame` opts in by passing
+   `frameStream: true` in `startControl` **only** when the executor advertised
+   `prepare.capabilities.frameStream: true` (omitting the field otherwise).
+3. The bound executor starts automatic changed-only frame streaming and calls
+   `desktop.pushFrame` **only** when both `prepare.capabilities.frameStream` and
+   `startControl.frameStream` are `true`. When `startControl.frameStream` is
+   omitted or `false`, the executor must not start frame pushes and falls back
+   to ordinary screenshot captures.
+
+Once negotiated, the bound executor automatically streams changed-only frames
+during the active desktop control session (never before activation and stopped
+immediately on `endControl`, local Stop, lease timeout, or disconnect) at up to
+2–4 fps with 0 bytes/sec when idle. The executor forwards frames using
+latest-wins backpressure (at most one in-flight push) via the owner-only
+`desktop.pushFrame` router RPC carrying `{ workspaceId, sessionId, frame }`
+where `frame` includes `afterSequence` (the last completed command sequence on
+the executor), `layoutId`, `capturedAt`, `displays` (one `DisplayCapture` entry,
+`<= 512 KiB` encoded image data), `frontmost`, and `windows`.
+
+The daemon verifies the authenticated connection matches the active session's
+exact `{ workspaceId, agentId, principalId, clientId, computerId, connectionEpoch, sessionId }`
+binding and stores only the single newest valid frame in volatile session memory
+(never persisted to SQLite or disk; cleared immediately on `endControl`,
+`revoke`, `owner_changed`, expiry, or disconnect). Stale or mismatched pushes
+return `{ accepted: false }` without erroring the session.
+
+When an agent calls `ws.desktop.screenshot` (with optional `maxAgeMs`, default
+`500`, `0` to force a live capture) without `saveAsset: true`, `format: "png"`,
+`cropWindowId`, `region`, or custom `maxEdge`/`quality` mismatching the cached
+frame, the daemon may serve the cached stream frame in 0 RTT **only when**
+`frame.afterSequence >= session.lastMutatingSequence` (preventing stale
+pre-input frames), `frame.layoutId` matches any requested `layoutId`, the
+selected `displayId` matches, and the frame age is `<= maxAgeMs` (with `diffFrom`
+returning `unchanged: true` immediately if `diffFrom === frame.frameId` or
+`diffFrom === "latest"` when the agent already observed `frame.frameId`). Otherwise
+the daemon falls back cleanly to a live 1-RTT `executeCommand("screenshot")`.
 
 ## Events and agent wakes
 
