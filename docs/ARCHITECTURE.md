@@ -1629,6 +1629,66 @@ for a remote `file:*` event. Persisted event subscriptions pin
 `delivered_seq` on `Delivery::Lagged` (`Subscription::recv_batch_or_lag`), so
 the next start's catch-up job replays from it.
 
+**Router spreading mode.** `INTENTD_ROUTER_MODE=spread` on `intentd-router`
+spreads a tenant's `/ws` upgrades over its holder and forwarding replicas
+([intentd#4542](https://github.com/intent-hq/intentd/pull/4542),
+[#4556](https://github.com/intent-hq/intentd/pull/4556)). The default,
+`holder-sticky`, keeps the phase 1 code path; an unknown value fails router
+startup.
+
+| Variable | Binary | Default | Purpose |
+|---|---|---|---|
+| `INTENTD_ROUTER_MODE` | router | `holder-sticky` | `holder-sticky` or `spread` |
+
+Each `intentd-server` now also records in its `server_process` row:
+
+- `nats_healthy` (`NOT NULL DEFAULT true`): written on every 10 s heartbeat and
+  at once on each NATS connect or disconnect; `true` when NATS is not
+  configured.
+- `forwarding` (`NOT NULL DEFAULT false`): whether the process runs with
+  `INTENTD_SERVER_FORWARDING=1`. The default fails safe: a row written by older
+  code is never a spread target.
+
+In spread mode:
+
+1. **Candidates.** A `/ws` upgrade may go to the tenant's live holder or to any
+   live, protocol-compatible process whose row has `forwarding = true` and
+   `nats_healthy = true`. An expired row is never a candidate, whatever its
+   last `nats_healthy`. The router reads the process directory on its 1 s poll
+   (and on an upgrade when the snapshot is older than 2 s).
+2. **Selection.** Least connections, using the router's own per-instance
+   counts (including picks still dialling), with a random tie-break.
+3. **Refused dial.** If a replica answers `421`, speaks an incompatible
+   protocol, or cannot be reached, the router puts `(tenant, instance)` in a
+   5 s negative cache and retries once on the next candidate. A refusing
+   holder is never negative-cached: the router looks the holder up again and
+   retries around the new one. With no candidate left it answers `503
+   Retry-After: 1`.
+4. **`/invite` and `/tunnel` stay holder-sticky.** They always go to the tenant
+   holder and close with `1001` (`"tenant holder changed"`) when it changes.
+   Spread `/ws` connections stay open across a clean hand-off: replicas
+   re-resolve the holder on their next forwarded call.
+5. **Holder loses NATS.** The tenant falls back to holder-sticky: only the
+   holder takes new upgrades. The holder is never drained or made ineligible,
+   since it serves its own clients without NATS. A cluster-wide NATS outage is
+   the same case for every tenant, so no tenant is blackholed.
+6. **Drains.** A replica stops getting new upgrades as soon as the router sees
+   it NATS-unhealthy. Its connections close with `1001` (`"replica degraded"`)
+   once it, or the tenant holder, has been NATS-unhealthy continuously for the
+   5 s grace (`RouterConfig::nats_unhealthy_grace`, not an env var), or once it
+   stops forwarding. They close with `"server process gone"` when its row
+   expires or it re-registers at another address. A blip shorter than the grace
+   closes nothing.
+
+**Readiness.** The router's own `GET /ready` and `GET /health` are unchanged.
+On `intentd-server`, `GET /health` reports `"nats": "not_used" | "connected" |
+"disconnected"`, and `GET /ready` returns `503 {"status":"degraded","nats":
+"disconnected"}` only while all three hold: the process holds no tenant lease,
+its NATS link has been down for 5 s, and another live process reports NATS
+healthy (checked with a 1 s timeout; a slow check keeps the process ready).
+A holder, a process without NATS, and every process during a cluster-wide NATS
+outage stay ready.
+
 **Failure modes.**
 
 | Cause | Effect | Recovery |
@@ -1912,13 +1972,13 @@ unary forwarding ([#4505](https://github.com/intent-hq/intentd/pull/4505)),
 resource resolver ([#4515](https://github.com/intent-hq/intentd/pull/4515)),
 reverse calls ([#4517](https://github.com/intent-hq/intentd/pull/4517)),
 channels and app sessions ([#4518](https://github.com/intent-hq/intentd/pull/4518)),
-streams and `/tunnel` ([#4527](https://github.com/intent-hq/intentd/pull/4527)).
+streams and `/tunnel` ([#4527](https://github.com/intent-hq/intentd/pull/4527)),
+NATS health in `server_process` ([#4542](https://github.com/intent-hq/intentd/pull/4542)),
+router spreading mode ([#4556](https://github.com/intent-hq/intentd/pull/4556)).
 Server-only: the code lives in `intentd-server` (`crates/intentd-server/src/forward/`)
-and is never linked into desktop `intentd`. The router is still holder-sticky
-(phase 1), so today forwarding serves only clients connected straight to a
-replica's public listener; a router spreading mode that puts clients on
-replicas is in progress. No public wire protocol, `docs/protocol/`, or
-`cloudlands-fe` change.
+and `intentd-router` (`crates/intentd-router/src/spread.rs`), never linked into
+desktop `intentd`. The router stays holder-sticky unless `INTENTD_ROUTER_MODE=spread`
+(below). No public wire protocol, `docs/protocol/`, or `cloudlands-fe` change.
 
 With forwarding on, a replica (`INTENTD_SERVER_REPLICA=1`, tenant lease held
 elsewhere) still serves the replica-safe methods locally (96 in
@@ -1930,8 +1990,8 @@ those methods keep the phase 1 refusal (`-32003`, `data.code: "owner-required"`)
 ```mermaid
 flowchart LR
   C[Client] -->|WSS| RT[intentd-router]
-  C -.->|WSS direct| RP
   RT -->|RouterMtls| RH[intentd-server holder]
+  RT -.->|RouterMtls spread mode| RP
   RP[intentd-server replica] -->|96 local methods| PG[(Postgres primary)]
   RP <-->|ServerPeerMtls internal forward and tunnel| RH
   RH --> PG
@@ -2097,11 +2157,14 @@ per-tenant `EventSeq` order and `events.lost` recovery are unchanged.
 | Slow holder | 60 s deadline | `Cancel` to the holder | `forward-timeout` |
 | Replica forward cap full | Semaphore | Reject the call only | `-32011`; local reads continue |
 | Slow channel client | 256-frame queue full | Drop channel, close client | `1001` |
+| Replica loses NATS (spread mode) | `server_process.nats_healthy = false` | No new upgrades at once; drain after 5 s; that replica's `/ready` → `503` | `1001` `"replica degraded"`, reconnect to a healthy process |
+| Holder or whole cluster loses NATS (spread mode) | Holder row `nats_healthy = false` | Tenant falls back to holder-sticky; replicas drained after 5 s; holder stays ready | `1001`, reconnect lands on the holder |
+| Replica row expires or moves (spread mode) | 1 s directory poll | Close its connections | `1001` `"server process gone"` |
 
 **Known limits.**
 
-1. **No spreading yet.** `intentd-router` is still holder-sticky, so clients
-   reach a replica only by connecting to its public listener directly.
+1. **Spreading is opt-in and `/ws` only.** The router default is still
+   `holder-sticky`; `/invite` and `/tunnel` always land on the holder.
 2. **`/invite` is not forwarded.** A replica still refuses `invite.*` on
    `/invite` with `-32003 owner-required`: the nonce table and redeem throttle
    are single-process.
@@ -2124,6 +2187,10 @@ effects, `is_tcp` clamp), `server_forwarding_e2e.rs` (unary, error contract,
 revocation, caller-injection immunity, credential-check benchmark),
 `resource_resolver_e2e.rs`, `server_reverse_forwarding_e2e.rs`,
 `server_forwarding_channels.rs`, and `server_forwarding_streams_tunnel.rs`.
+Spreading: `crates/intentd-router/tests/router_spread_e2e.rs` (distribution,
+single-replica and cluster-wide NATS loss, holder NATS loss, short blips,
+non-forwarding and expired processes, `/invite` and `/tunnel` on the holder,
+holder retry) and `crates/intentd-server/tests/tenant_selection.rs` `nats_loss_*` tests for server readiness.
 
 ### Event seq cursor
 
