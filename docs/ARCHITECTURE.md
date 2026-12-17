@@ -2165,6 +2165,10 @@ per-tenant `EventSeq` order and `events.lost` recovery are unchanged.
 
 1. **Spreading is opt-in and `/ws` only.** The router default is still
    `holder-sticky`; `/invite` and `/tunnel` always land on the holder.
+   A desktop on a non-holder process cannot host browser tabs yet: forwarded
+   `browser.upsertTab`, `browser.removeTab`, `browser.syncTabs`, and
+   `browser.listTabs` with `hosted: true` fail on the holder with `-32602`
+   (`"client.hello is required before hosting tabs"`). A fix is in progress.
 2. **`/invite` is not forwarded.** A replica still refuses `invite.*` on
    `/invite` with `-32003 owner-required`: the nonce table and redeem throttle
    are single-process.
