@@ -199,8 +199,9 @@ export function tableCells(raw = '') {
 export function collectDocumentedMethods(text) {
   const found = [];
   let inFieldTable = false;
-  const { lines, kinds, headings } = scanMarkdown(text);
+  const { lines, kinds, headings, tables } = scanMarkdown(text);
   const headingAt = new Map(headings.map((h) => [h.line, h]));
+  const tableHeaderLines = new Set(tables.map((t) => t.headerLine));
   lines.forEach((raw, i) => {
     const line = i + 1;
     if (kinds[i] === 'fence') {
@@ -221,8 +222,11 @@ export function collectDocumentedMethods(text) {
     // Partial separator-like body cells do not end an established Field table.
     const completeHeader = separator !== null && separator.length === cells?.length
       && cells.every(Boolean) && cells.some((c) => !/^:?-+:?$/.test(c));
-    if (cells && (/^(field|method)$/i.test(cells[0]) || completeHeader)) {
+    const explicitHeader = Boolean(cells && /^(field|method)$/i.test(cells[0]));
+    if (cells && (explicitHeader || completeHeader)) {
+      const wasInFieldTable = inFieldTable;
       inFieldTable = /^field$/i.test(cells[0]) && cells.every(Boolean) && separator?.length === cells.length;
+      if (explicitHeader || wasInFieldTable || tableHeaderLines.has(line)) return;
     }
     // Markdown body rows may have fewer or more cells than their header.
     if (inFieldTable) return;

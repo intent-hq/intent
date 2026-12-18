@@ -619,6 +619,80 @@ test('Layer 1: field table boundaries preserve heading and row file:line diagnos
   ]);
 });
 
+test('collectDocumentedMethods ignores dotted field names in recognized table headers while checking body rows', () => {
+  for (const header of [
+    '| `error.data.code` | Numeric code | When |\n| --- | --- | --- |',
+    '| error.data.code | Meaning |\n| --- | --- |',
+    '| `error.data.code` | Meaning |\n| :--- | ---: |',
+    '| `error.data.code` | Meaning \\| notes |\n| - | -- |',
+    '| `error.data.code` | Meaning\n| --- | ---',
+    '| `error.data.code` |\n| --- |',
+  ]) {
+    const cleanDoc = `${header}\n| \`not-configured\` | Missing key. |`;
+    assert.deepEqual(collectDocumentedMethods(cleanDoc), [], cleanDoc);
+
+    const withBodyMethod = `${cleanDoc}\n| \`unknown.method\`, unknown.other *(v2)* | Result. |`;
+    const bodyLine = withBodyMethod.split('\n').length;
+    assert.deepEqual(collectDocumentedMethods(withBodyMethod), [
+      { name: 'unknown.method', line: bodyLine },
+      { name: 'unknown.other', line: bodyLine },
+    ], withBodyMethod);
+  }
+
+  const adjacent = [
+    '| Field | Meaning |',
+    '| --- | --- |',
+    '| details.source | Field. |',
+    '| `error.data.code` | Meaning |',
+    '| --- | --- |',
+    '| `not-configured` | Missing key. |',
+    '| unknown.method | Result. |',
+  ].join('\n');
+  assert.deepEqual(collectDocumentedMethods(adjacent), [{ name: 'unknown.method', line: 7 }]);
+});
+
+test('collectDocumentedMethods still scans dotted first cells when the table header is malformed', () => {
+  for (const doc of [
+    '| `error.data.code` | Meaning |',
+    '| `error.data.code` | Meaning |\n| --- |',
+    '| `error.data.code` | Meaning |\n| invalid | --- |',
+    '| `error.data.code` | |\n| --- | --- |',
+  ]) {
+    assert.deepEqual(collectDocumentedMethods(doc), [{ name: 'error.data.code', line: 1 }], doc);
+  }
+});
+
+test('collectDocumentedMethods keeps checking a method body row followed by a delimiter-like row', () => {
+  for (const nextRow of ['| - | - |', '| --- | --- |', '--- | ---']) {
+    const doc = [
+      '| Method | Params |',
+      '| --- | --- |',
+      '| `foo.bar` | `workspaceId` |',
+      nextRow,
+    ].join('\n');
+    assert.deepEqual(collectDocumentedMethods(doc), [{ name: 'foo.bar', line: 3 }], doc);
+  }
+});
+
+test('Layer 1: dotted table header passes while dotted body rows still fail with file:line', async () => {
+  const errorTable = [
+    '| `error.data.code` | Numeric code | When |',
+    '| --- | --- | --- |',
+    '| `not-configured` | `-32603` | No API key configured. |',
+    '| `not-found` | `-32602` | Entity does not exist. |',
+  ].join('\n');
+  const cleanResult = await runChecks(await makeRoot({ methods: { 'integrations.md': `${METHODS_DOC}\n${errorTable}\n` } }));
+  assert.deepEqual(messages(cleanResult), []);
+  assert.deepEqual(warningMessages(cleanResult), []);
+
+  const withMethodRow = `${METHODS_DOC}\n${errorTable}\n| unknown.method | \`-32603\` | Unexpected dotted body row. |\n`;
+  const badLine = withMethodRow.split('\n').findIndex((l) => l.startsWith('| unknown.method')) + 1;
+  const badResult = await runChecks(await makeRoot({ methods: { 'integrations.md': withMethodRow } }));
+  assert.deepEqual(messages(badResult), [
+    `docs/protocol/methods/integrations.md:${badLine}: error: unknown.method is documented here but missing from docs/protocol/05-method-catalog.md`,
+  ]);
+});
+
 const PROTOCOL_DIR = new URL('../docs/protocol/', import.meta.url);
 const SUBSCRIPTION_NAMES = ['note', 'task', 'agent', 'workspace', 'comment', 'chat', 'note.presence', 'presence.focus']
   .flatMap((channel) => [`${channel}.subscribe`, `${channel}.unsubscribe`]);
