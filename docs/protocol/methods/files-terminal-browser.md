@@ -471,10 +471,13 @@ services directly and are unchanged.
 > name is the client's hello `name`, escaped). Only a daemon-side deadline gets this suffix;
 > an error the client itself returns passes through unchanged. The text after the
 > `reverse request timed out: browser.exec` prefix is diagnostic only; do not parse it.
-> Agents check which connections a client holds, and where an unpinned and this workspace's
-> `browser.exec` would go right now, with the read-only `ws.browser.clients()` binding (§6.8).
+> Agents check which connections a client holds (including optional `hostname`,
+> `prettyHostname`, `deviceKind` and `canHostDesktop`), and where an unpinned and this
+> workspace's `browser.exec` would go right now, with the read-only `ws.browser.clients()`
+> binding (§6.8), and can inspect or switch the workspace's primary client pin via
+> `ws.workspace.getPrimaryClient()` / `ws.workspace.setPrimaryClient(clientId)`.
 >
-> `workspace.getBrowserClient` (§5.1) runs the same resolution without dispatching
+> `workspace.getPrimaryClient` (legacy alias `workspace.getBrowserClient`, §5.1) runs the same resolution without dispatching
 > (`resolved: null` for the two offline outcomes; an unpinned workspace routed by the
 > desktop or claimed-tab rule also reports that client as `target: { clientId, via }`).
 > Client-triggered `browser.exec` is **unchanged**: it still reverse-dispatches on the

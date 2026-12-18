@@ -55,6 +55,8 @@ export const PREPARED_BINDINGS = [
   'ws.desktop.clickElement({ elementId, windowId? }) → { ok, method }',
   'ws.desktop.setValue({ elementId, value, windowId? }) → { ok }',
   'ws.desktop.pressMenu({ path, windowId? }) → { ok }',
+  'ws.workspace.getPrimaryClient() → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }',
+  'ws.workspace.setPrimaryClient(clientId) → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }',
 ];
 
 const IDENT_SRC = '[A-Za-z_$][A-Za-z0-9_$]*';

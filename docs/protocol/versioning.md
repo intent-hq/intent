@@ -8,8 +8,23 @@ capability; documentation alone does not identify a carrying desktop release.
 
 ## Protocol Version & Compatibility
 
-**Documented version:** `18.1` — composer autocomplete, on top of 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
+**Documented version:** `18.2` — primary-client RPC rename and agent MCP bindings, on top of 18.1's composer autocomplete, 18.0's guided Antigravity setup retirement, 17.0's CoW isolation setting retirement, 16.0's per-agent CoW sandbox retirement and 15.5's Agent Plugins, 15.4's bounded object reads, 15.3's plain-folder workspaces, 15.2's retired workspaces and 15.1's discussions, guest roles, scoped repository pages and GitLab child Git policy (intentd advertises all four at protocol 15.2); 15.4 is not a shipped-version claim.
 Every extension retains its independent support gate.
+
+**Version 18.2 — primary-client RPC rename and agent MCP bindings (additive).**
+Renames `workspace.getBrowserClient` / `workspace.setBrowserClient` to canonical
+`workspace.getPrimaryClient` / `workspace.setPrimaryClient` ([§5.1](./methods/workspace.md#51-workspace)),
+returning `{ primaryClient }` with the same state shape while retaining
+`workspace.getBrowserClient` / `workspace.setBrowserClient` as wire aliases in `METHOD_ALIASES`
+that keep returning `{ browserClient }` for older clients. `Workspace.browserClientId` and the
+`workspace:updated { changes: { browserClientId } }` delta keep their wire names. Adds the agent
+MCP bindings `ws.workspace.getPrimaryClient()` and `ws.workspace.setPrimaryClient(clientId)`
+(`null` clears; rejects the virtual Chief workspace and unknown `clientId`), and enriches
+`ws.browser.clients()` client entries with optional `hostname`, `prettyHostname`, `deviceKind`
+and `canHostDesktop` (and `canHostDesktop` on each connection) so agents can identify the user's
+active computer before switching. Older daemons (`< 18.2`) return `-32601` for
+`workspace.getPrimaryClient` / `workspace.setPrimaryClient`; clients gate on `protocolVersion >= 18.2`
+and fall back to the legacy names. No store migration; no `harnessVersion` bump.
 
 Also within 18.1 (additive optional fields, presence-detected; no method-catalog change, so no
 version bump): **persisted quota-failure classification on agent sessions** (§5.5

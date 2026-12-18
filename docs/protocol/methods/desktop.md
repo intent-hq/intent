@@ -305,7 +305,7 @@ the candidate flow below and rejoins activation at step 4.
 3. A decision identifies its candidate by the authenticated connection and retained
    epoch, never a caller-supplied client/computer selector. Recheck workspace access,
    owner, effective feature, capability, candidate eligibility, expiry and assignment
-   generation. Serialize with explicit `workspace.setBrowserClient`, agent tab
+   generation. Serialize with explicit `workspace.setPrimaryClient` (legacy alias `workspace.setBrowserClient`), agent tab
    ownership/host changes, active desktop transitions and other consent requests.
    Any intervening assignment-generation change invalidates the request, even if
    a pin is set and cleared before the reply or selects the same candidate.
@@ -350,7 +350,8 @@ the user must explicitly switch the existing primary selector first.
 
 The workspace sidebar ellipsis always offers **Set primary client**, including
 single-client, no-activity, unassigned and already-selected cases. Reuse the existing
-selector/setBrowserClient flow and tab migration/explicit-switch confirmation.
+selector/setPrimaryClient (legacy alias `setBrowserClient`) flow and tab migration/explicit-switch confirmation.
+Agents can also inspect connected clients with `ws.browser.clients()` and switch the workspace primary with `ws.workspace.setPrimaryClient(clientId)` (requiring consent on the newly targeted computer if not already granted).
 Disable only when the local client is already selected or genuinely unavailable
 or unauthorized, with accurate explanatory state. This UI visibility rule does
 not broaden setter authorization or desktop owner checks.

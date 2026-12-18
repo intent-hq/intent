@@ -172,11 +172,11 @@ adds two workspace-scoped read router methods (`agent.getCondensedTimeline`, `ag
 and the opt-in `chat.subscribe` `timeline: "condensed"` mode (`kind: "timeline_delta"` settlement
 patches), gated by `condensedTimeline: 1`.
 
-The documented surface reserves **578 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **582 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 522 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 524 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
-- **Method aliases:** 0; use canonical Git read names
+- **Method aliases:** 2 (`workspace.getBrowserClient` → `workspace.getPrimaryClient`, `workspace.setBrowserClient` → `workspace.setPrimaryClient`)
 
 Additionally, the protocol includes:
 
@@ -195,7 +195,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (522 total)
+### Router methods by namespace (524 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -258,7 +258,7 @@ which desktop release contains the feature. All existing methods remain present.
 | terminal | 7 | create, getBuffer, kill, list, readOutput, resize, write |
 | unsloth | 2 | status, stop — observe / gracefully stop the daemon-managed singleton Unsloth server (§5.37; v2.5, daemon-global — no `workspaceId`) |
 | voice | 5 | getWorkspaceVocabulary, transcribe, whisperModels.delete, whisperModels.download, whisperModels.list — `getWorkspaceVocabulary` is the auto-derived per-workspace vocabulary served for client-side transcription engines (§5.41; v5.1, `workspaceId` req); `transcribe` is daemon-owned speech-to-text via the configured provider (§5.41; v4.3, daemon-global — no required `workspaceId`; optional `workspaceId?` workspace-vocabulary injection since v5.1); `whisperModels.*` manage the local Whisper models on the daemon host (§5.41; owner-only, gated by `localWhisper: 1`) |
-| workspace | 56 | archive, cancelDelete, cleanup, create, delete, detectProjectType, diskUsage, dismissAttention, export.abort, export.finalize, export.read, export.start, findByPullRequest, findRepositories, generateSetupScript, get, getAutoCommit, getBrowserClient, getContext, getSetupScript, getTokenUsage, getUiContext, import.abort, import.begin, import.chunk, import.commit, initializeRepository, invite.list, invite.revoke, list, localChanges, markSeen, members.add, members.leave, members.list, members.remove, members.setRole, repositoryContext, repositoryContext.capture, repositoryContext.release, repositorySelection.capture, repositorySelection.reconcile, repositorySelection.release, repositorySelection.reset, repositorySelection.save, restore, retire, saveSetupScript, setAutoCommit, setBrowserClient, setHome, transfer.plan, unarchive, update, updateContext, updateUiContext — the multiplayer membership surface (§5.48; shipped in intentd b518d31): `members.list` → `{ members: [{ principal fields…, role }] }` (any member); `members.add { principalId }` → `{ added, memberCount }` (owner-only; attaches a credentialed guest from `principal.list` as a collaborator without an invite link, idempotent — a repeat answers `added: false`; an unknown principal, the primary principal or a principal with no active credential is `-32602`, a spent guest cap `-32602 { code: "guest-limit" }`; publishes the same `addedPrincipalId` `workspace:updated` an invite join does — [intent-hq/intentd#2025](https://github.com/intent-hq/intentd/pull/2025)); `members.remove` → `{ removed }` (owner-only; the owner row is `-32602`, a non-member is `removed: false`) and `members.leave` (the caller drops its **own** collaborator membership; owners cannot leave) both publish the `removedPrincipalId` `workspace:updated` (§6.5); `invite.list` → `{ invites: [WorkspaceInvite] }` (no secrets) and `invite.revoke` → `{ revoked }` are owner-only, with `invite.create` on the fast path, below |
+| workspace | 58 | archive, cancelDelete, cleanup, create, delete, detectProjectType, diskUsage, dismissAttention, export.abort, export.finalize, export.read, export.start, findByPullRequest, findRepositories, generateSetupScript, get, getAutoCommit, getBrowserClient, getContext, getPrimaryClient, getSetupScript, getTokenUsage, getUiContext, import.abort, import.begin, import.chunk, import.commit, initializeRepository, invite.list, invite.revoke, list, localChanges, markSeen, members.add, members.leave, members.list, members.remove, members.setRole, repositoryContext, repositoryContext.capture, repositoryContext.release, repositorySelection.capture, repositorySelection.reconcile, repositorySelection.release, repositorySelection.reset, repositorySelection.save, restore, retire, saveSetupScript, setAutoCommit, setBrowserClient, setHome, setPrimaryClient, transfer.plan, unarchive, update, updateContext, updateUiContext — workspace lifecycle, primary client pinning (§5.1), and multiplayer membership (§5.48): `members.list` (any member); owner-only `members.add` / `members.remove` and collaborator `members.leave` publish `workspace:updated` membership deltas (§6.5); `invite.list` and `invite.revoke` are owner-only (`invite.create` is fast-path, below) |
 
 Namespaces without their own numbered subsection below (`accept-changes.*`, `file-tracking.*`, `drafts.*`, `host.*`) are covered in §5.14–§5.20; `browser.exec` is in §5.9 and the `browser.*` tab-registry methods are in §5.45.
 
@@ -1023,16 +1023,17 @@ Daemon-owned provider discovery: reports which CLI-backed agent providers are in
 - **`antigravity` CLI fields** *(additive)* — a non-gated `antigravity` row carries `cliCommand` (`"agy"`), `cliResolved` (`true` iff `installed`), `cliRequirement` (`"agy >=1.5.0"`), `cliVersionRange` (`">=1.5.0"`) and `cliMinimumVersion` (`"1.5.0"`, the first agy release with `agy acp`). When the display `cliVersion` parses, `cliVersionOk` says whether it meets the minimum; it is omitted for an unknown version. A confirmed-old agy is not gated: before the next Antigravity agent launch or model refresh, the daemon runs the CLI's own `agy update` once and checks the version again. Discovery never updates. **`cliUpdateError`** *(additive, optional string)* is present only while `cliVersionOk` is `false` and the last automatic update failed within its ten-minute retry pause; it carries the actionable launch error. Clients show it as the row's warning and suggest `agy update`.
 - `npx` reports the daemon's npx probe: `resolvedPath` is `null` when npx is not found; `version` is `null` when npx is missing **or** the version probe fails (a failed probe leaves `resolvedPath` set); `versionOk` is whether the resolved version meets the minimum requirement (`false` whenever `version` is `null`).
 
-### Method aliases (0 total)
+### Method aliases (2 total)
 
-No entries remain in this alias catalog. Use `git.diffs` and `git.commits` for Git reads; see the [v12.0 retirement](./versioning.md#protocol-version--compatibility).
+- `workspace.getBrowserClient` → `workspace.getPrimaryClient` (v18.2 compatibility alias; returns `{ browserClient }` instead of `{ primaryClient }` for older clients)
+- `workspace.setBrowserClient` → `workspace.setPrimaryClient` (v18.2 compatibility alias; returns `{ browserClient }` instead of `{ primaryClient }` for older clients)
 
 ### Client-served reverse RPCs (6 total)
 
 Of these 5 method names, `browser.exec` and `host.openInEditor` are **client-callable triggers**: the daemon validates the envelope, then serves the request. `browser.exec`'s real work always happens on the connected frontend via a reverse RPC (synthetic `rev-<n>` request id) whose result is echoed back to the original caller. `host.openInEditor`'s real work happens on the daemon host on a local connection (no reverse RPC is dispatched, §5.14) and on the connected frontend via that same reverse RPC mechanism on a remote connection. These 2 method names are **dual-role**: they appear in the dispatchable method catalog AND are also issued daemon→client as reverse RPCs on remote connections. `host.openExternal`, `host.pickApplication` and `desktop.control` are **daemon→client-only**: they are never dispatched client→server and do not appear in the dispatchable method catalog. On a remote connection the daemon is always the requester (synthetic `rev-<n>` id) and the connected client returns the result; on a local connection the daemon serves the `host.*` intents directly on the daemon host without a reverse dispatch (§5.14).
 
 - `backends.relayCall` — make one JSON-RPC call on another backend with the app's stored credential, for the Assistant ([Assistant remote backends](./methods/agents.md#assistant-remote-backends-prepared); daemon→client only)
-- `browser.exec` — browser automation (Chrome DevTools) — §5.9 (dual-role). When the caller is a client connection the reverse RPC goes back on that same connection; when the caller is an **agent** (MCP `ws.browser.exec`) or a tab-addressed `browser.navigateTab` / `browser.closeTab` (§5.45), the daemon selects the target connection under the REV-2 rules in §5.9 (capability gate `capabilities.browserExec`, §5.17; workspace pin `workspace.setBrowserClient`, §5.1)
+- `browser.exec` — browser automation (Chrome DevTools) — §5.9 (dual-role). When the caller is a client connection the reverse RPC goes back on that same connection; when the caller is an **agent** (MCP `ws.browser.exec`) or a tab-addressed `browser.navigateTab` / `browser.closeTab` (§5.45), the daemon selects the target connection under the REV-2 rules in §5.9 (capability gate `capabilities.browserExec`, §5.17; workspace pin `workspace.setPrimaryClient` / legacy alias `workspace.setBrowserClient`, §5.1)
 - `desktop.control` — typed desktop preparation, startControl/endControl, lease renewal and action execution (§5.51; daemon→client only)
 - `host.openExternal` — open a URL in the default browser — §5.14 (daemon→client only)
 - `host.openInEditor` — open a file or directory in the user's editor — §5.14 (dual-role)
