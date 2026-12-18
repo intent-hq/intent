@@ -675,10 +675,12 @@ bare object (`linear.authStatus`, `linear.viewer`, `linear.getIssue`) or a bare 
 (`linear.listTeams`, `linear.listWorkflowStates`, `linear.listProjects`,
 `linear.listLabels`) — with **no envelope and no cursor** (those catalogs are small and
 bounded). Absent (`None`) optional fields are **omitted** from the JSON. Errors reuse the §9
-conventions: missing/invalid params → `-32602` (e.g. `linear.getIssue` requires `id` **or**
-`identifier`, otherwise `Missing required parameter: id`); a key that is **absent or fails the
-`viewer` probe** ("not configured"), and any other Linear/service failure → `-32603` with a
-descriptive `message` (e.g. `"Linear is not configured."`). There are **no** custom numeric codes.
+conventions: missing/invalid params → `-32602` (`data.code: "invalid-params"`, e.g. `linear.getIssue`
+requires `id` **or** `identifier`, otherwise `Missing required parameter: id`); typed Linear
+failures attach machine-readable `error.data.code` values (`not-configured`, `rate-limited`,
+`unauthorized` on `-32603`, and `not-found` on `-32602` — see **Errors** below); other
+Linear/service failures remain untyped `-32603` internal errors. There are **no** custom numeric
+codes.
 
 #### Auth & identity
 
@@ -844,8 +846,8 @@ interface LinearLabel {         // linear.listLabels entry
 `issueUpdate`. The router validates the required wire fields up front — `createIssue` requires a
 non-empty `title` **and** `teamId`, `updateIssue` requires a non-empty `issueId` (otherwise
 `-32602` `Missing required parameter: <field>`) — and forwards only the fields present. Both return
-the **flattened `LinearIssueResult`** (the same shape as the reads). A key that is **absent or
-fails the `viewer` probe** ("not configured"), and any other Linear/service failure → `-32603`.
+the **flattened `LinearIssueResult`** (the same shape as the reads). Typed Linear failures carry
+the structured `error.data.code` values below (and any other Linear/service failure remains `-32603`).
 🔒 The API key is never logged, echoed, or returned.
 
 | Method | Params | Result |
@@ -906,11 +908,32 @@ interface UpdateIssueRequest {  // linear.updateIssue — `issueId` required; re
 ```
 
 ```json
-// → not-configured (no LINEAR_API_KEY, or the viewer probe fails) → -32603
+// → not-configured (no linear.token or LINEAR_API_KEY) → -32603 with error.data.code
 { "jsonrpc":"2.0","id":63,"method":"linear.createIssue","params":{ "title":"X","teamId":"t1" } }
 // ← error
-{ "jsonrpc":"2.0","id":63,"error":{ "code":-32603,"message":"Linear is not configured." } }
+{ "jsonrpc":"2.0","id":63,"error":{
+  "code":-32603,
+  "message":"linear not configured: linear: no API key found (set linear.token or LINEAR_API_KEY)",
+  "data":{ "code":"not-configured" } } }
 ```
+
+#### Errors
+
+All `linear.*` methods map typed Linear failure categories onto structured `error.data = { code }`
+fields using standard JSON-RPC numeric codes (§9), preserving the descriptive human `error.message`:
+
+| Code (`error.data.code`) | Numeric code | When / client action |
+| --- | --- | --- |
+| `not-configured` | `-32603` | No Linear API key is configured (`linear.token` or `LINEAR_API_KEY` missing). Prompt the user to connect Linear in Settings. |
+| `rate-limited` | `-32603` | Linear rate-limited the request (HTTP 429 or GraphQL `RATELIMITED`). Back off and retry; do not treat as unconfigured. |
+| `unauthorized` | `-32603` | Linear rejected the configured API key (HTTP 401/403 or GraphQL `AUTHENTICATION_ERROR`). Note: `linear.authStatus` folds rejected credentials into `{ authenticated: false, scopes: [] }` instead of erroring. |
+| `not-found` | `-32602` | The requested Linear entity (such as an issue on `linear.getIssue` or `viewer`) does not exist. |
+
+Invalid or missing request parameters return `-32602` with `error.data = { code: "invalid-params" }`.
+Other Linear API, configuration, or decode errors surface as untyped `-32603` internal errors with
+the descriptive detail in `error.data`. Additive: older daemons flattened all Linear failures into
+untyped `-32603` internal errors, so clients that need backward compatibility check
+`error.data.code` first and fall back to the legacy message text.
 
 #### Deferred — comments (NOT in this phase)
 
