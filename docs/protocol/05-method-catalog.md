@@ -176,7 +176,7 @@ The documented surface reserves **582 dispatchable method names** across the fol
 
 - **Router methods:** 524 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
-- **Method aliases:** 2 (`workspace.getBrowserClient` → `workspace.getPrimaryClient`, `workspace.setBrowserClient` → `workspace.setPrimaryClient`)
+- **Method aliases:** 2 (`workspace.getBrowserClient` → `workspace.getPrimaryClient`, `workspace.setBrowserClient` → `workspace.setPrimaryClient`; temporarily also listed in the router table during the docs-lead-the-pin rename window, so 580 unique names until post-bump cleanup)
 
 Additionally, the protocol includes:
 
