@@ -1974,7 +1974,12 @@ reverse calls ([#4517](https://github.com/intent-hq/intentd/pull/4517)),
 channels and app sessions ([#4518](https://github.com/intent-hq/intentd/pull/4518)),
 streams and `/tunnel` ([#4527](https://github.com/intent-hq/intentd/pull/4527)),
 NATS health in `server_process` ([#4542](https://github.com/intent-hq/intentd/pull/4542)),
-router spreading mode ([#4556](https://github.com/intent-hq/intentd/pull/4556)).
+router spreading mode ([#4556](https://github.com/intent-hq/intentd/pull/4556)),
+fixes from the end-to-end suite ([#4558](https://github.com/intent-hq/intentd/pull/4558),
+[#4560](https://github.com/intent-hq/intentd/pull/4560),
+[#4562](https://github.com/intent-hq/intentd/pull/4562),
+[#4570](https://github.com/intent-hq/intentd/pull/4570)), and that suite
+([#4571](https://github.com/intent-hq/intentd/pull/4571)).
 Server-only: the code lives in `intentd-server` (`crates/intentd-server/src/forward/`)
 and `intentd-router` (`crates/intentd-router/src/spread.rs`), never linked into
 desktop `intentd`. The router stays holder-sticky unless `INTENTD_ROUTER_MODE=spread`
@@ -2032,9 +2037,26 @@ tunnel bytes never queue behind RPCs.
 | `INTENTD_SERVER_PEER_CA` | *(unset)* | Optional dedicated CA for server peer certificates, so routers and servers can use separate CAs; also used to verify peers when dialing |
 | `INTENTD_SERVER_PEER_SERVER_NAME` | *(host part of `internal_addr`)* | Optional TLS SNI override when dialing peer servers |
 
-Fixed (not configurable): forward deadline 60 s per call, holder-gap grace 2 s
-(polled every 200 ms), resolver cache 2 s (bounded to 4096 entries),
-per-channel queue 256 frames.
+Fixed (not configurable): holder-gap grace 2 s (polled every 200 ms), resolver
+cache 2 s (bounded to 4096 entries), per-channel queue 256 frames, peer-link
+drain grace 2 s.
+
+**Forward deadlines.** Each forwarded unary method has its own deadline for the
+holder's reply, sent to the holder as `deadline_ms`:
+`max(60 s, holder budget + 30 s)`, where the budget comes from the holder's own
+timeout constants (or an approved cap for unbounded work) and, for calls routed
+to a workspace's home machine, the home-routing waits. 411 methods keep the
+60 s default; the longest are `host.exec` (1610 s), `providers.authFlow.start`
+(690 s), and `git.pull` (650 s). Resolving, dialling, and queueing stay bounded
+by 60 s. The golden `intent-transport/tests/goldens/replica_forward_deadlines.txt`
+lists every method and fails CI if one is missing or shorter than its budget
+plus margin.
+
+When the client goes away (`Cancel` after the replica's deadline,
+`ParentConnDropped`, the holder's own deadline, or peer-link loss), the holder
+does what a direct disconnect does: read-only methods are dropped, and every
+other method is detached and runs to completion. Channel, stream, and
+app-session opens and reverse calls are still aborted.
 
 **Caller trust.** The replica builds the forward envelope only from its own
 connection state (tenant, authenticated caller, `client_id`, `device_name`,
@@ -2052,7 +2074,15 @@ connection state (tenant, authenticated caller, `client_id`, `device_name`,
    checks. Forwarded channels, streams, app sessions, and tunnels keep watching
    revocation, host-member changes, and token rotation while open.
 2. **Desktop identity.** A forwarded `DesktopConnection` must name the same
-   principal as the caller.
+   principal as the caller. A forwarded unary call also carries the
+   connection's hello'd identity (`clientId`, name, capabilities, host) from the
+   replica's reverse registry, never from `params`. The holder binds it on the
+   call's reverse guard with the direct-hello rules, and only if the `clientId`
+   is scoped to the re-verified caller and matches the envelope; otherwise the
+   call runs un-hello'd. This is what lets a replica desktop host browser tabs
+   and send `backends.report`. One deliberate difference: a non-administrator
+   whose hello'd id predates a demotion must re-hello before hosting through a
+   replica.
 3. **`is_tcp` is always `true`** on forwarded calls, so local-only guards
    (`!is_tcp_connection()`) never pass across a hop.
 4. **App and invite callers** are refused on `/internal/forward`; app sockets
@@ -2093,9 +2123,9 @@ never `-32003`, which `cloudlands-fe` treats as a permanent permission denial.
 | Failure | Client sees |
 |---|---|
 | No live holder after the 2 s grace window, or `NotHolder` twice | `-32603`, `data: { code: "holder-unavailable", retryable: true }` |
-| Holder lost after the call was sent (peer link drop, post-dispatch fence) | `-32603`, `data: { code: "holder-changed", retryable: false, outcome: "unknown" }`; never retried, since a write may have committed |
-| 60 s deadline passes before the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: true }` |
-| 60 s deadline passes after the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: false, outcome: "unknown" }`; the replica sends `Cancel` to the holder |
+| Holder lost after the call was sent (peer link drop, post-dispatch fence, or a clean hand-off's drain cutting off the call) | `-32603`, `data: { code: "holder-changed", retryable: false, outcome: "unknown" }`; never retried, since a write may have committed |
+| 60 s passes before the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: true }` |
+| The method's forward deadline passes after the call was sent | `-32603`, `data: { code: "forward-timeout", retryable: false, outcome: "unknown" }`; the replica sends `Cancel`, and a non-read-only call keeps running on the holder |
 | Replica's forward cap full | `-32011 Server overloaded`, `data: { code: "server-overloaded", retryable: true }`; local methods on the same socket keep working |
 | Holder returns any JSON-RPC result or error (including its own `-32011`, `-32010`) | Passed through unchanged |
 | Credential revoked or member removed | WebSocket close `1008` |
@@ -2112,11 +2142,33 @@ state, as it would for a direct socket.
 | Channels: `agent.subscribe`, `agent.workers.subscribe`, `chat.subscribe`, `workspace.subscribe` | Client WebSocket closed with `1001` (`"holder changed"`); the desktop reconnects and re-subscribes | `agent.workers` subscription cap enforced on the replica. A client that fills its 256-frame queue is closed with `1001` without blocking the peer link |
 | `app.session.attach` (first frame on an app socket) | App WebSocket closed with `1001` | Socket switches to forwarded-app mode: every later frame goes to the holder. Sessions from `app.session.open` end when the parent connection drops |
 | Streams: `host.execStream`, `terminal.create` | Synthetic exit event (`host:exec:exit` with `ok: false`, or `terminal:exit` with `exitCode: null`; both `exitReason: "holder-changed"`); the main WebSocket stays open | The holder subscribes before dispatch so early output is not lost. Follow-up calls (`host.execStream.{write,cancel}`, `terminal.{write,resize,kill,readOutput,getBuffer}`) are pinned to the holder that opened the stream |
-| Stream: `remoteLinkTraffic.start` | Binding dropped without an event; the main WebSocket stays open | `remoteLinkTraffic.{stop,snapshot}` pinned to the same holder |
+| Stream: `remoteLinkTraffic.start` | One synthetic `remoteLinkTraffic:records` shaped like a `stop` (`records: []`, `capture.active: false`), unless a real stop was already relayed; the main WebSocket stays open | `remoteLinkTraffic.{stop,snapshot}` pinned to the same holder |
 | `/tunnel` | Client `/tunnel` closed with `1001`; the desktop reconnects it on the next local connection | Replica checks bearer, `Origin`, guest `?workspaceId=` preview, and guest caps; the holder re-checks the caller and preview access. Revocation closes with `1008` |
 
 Stream events go only to the originating connection's matching
 `events.subscribe` entries, never onto the replica's tenant event bus.
+
+**Hand-off drain.** A stopping `intentd-server` drains its peer links last,
+after every tenant has stopped (2 s grace). Each link answers new opening
+envelopes (unary, channel, stream, app-session opens, reverse calls) with
+`NotHolder` without dispatching them, keeps writing replies to calls it already
+dispatched, then stops reading and sends one `Goaway { may_have_run }` naming
+every call it read but did not answer (including calls the replica abandoned
+with `Cancel` or `ParentConnDropped`, which may still run). The link is
+ordered, so the replica can tell the two cases apart:
+
+- a pending call named in `may_have_run` stays `holder-changed` with
+  `outcome: "unknown"` and is never retried;
+- a pending call not named was never read, so the replica treats it as
+  `NotHolder` and retries it once on the re-resolved holder (an unnamed reverse
+  call may try another desktop).
+
+A call registered after the `Goaway` is refused before send and takes the same
+retry. Links that end any other way (crash, heartbeat loss, a fence that
+overruns its budget and exits with `FENCE_OVERRAN_EXIT`) still fail every
+pending call as `holder-changed`. `Goaway` is an additive peer frame with no
+peer protocol bump: an older replica cannot parse it and drops the link, as it
+did before.
 
 **Reverse calls to desktops.** An agent on the holder can reach a desktop
 connected to another process for `browser.exec`, `desktop.control`,
@@ -2148,13 +2200,13 @@ per-tenant `EventSeq` order and `events.lost` recovery are unchanged.
 | Failure | Detection | Action | Client experience |
 |---|---|---|---|
 | Holder crash mid-unary | Peer link EOF or 20 s heartbeat timeout | Fail in-flight calls on that link; evict link and cached route | `holder-changed` (`outcome: "unknown"`); next calls wait up to 2 s, then `holder-unavailable` until a new holder claims (~32 s after a crash, ~2–5 s on hand-off) |
-| Clean hand-off | Pre-dispatch `NotHolder` | Re-resolve and retry once | Usually transparent |
+| Clean hand-off | Pre-dispatch `NotHolder`, or `Goaway` from the draining holder | Re-resolve and retry once for calls the old holder never read | Transparent for unread calls; a call the holder had read gets `holder-changed` (`outcome: "unknown"`) |
 | Holder crash mid-channel or app session | Peer link EOF or fence | Close the client WebSocket | `1001`, reconnect and re-subscribe |
-| Holder crash mid-stream | Peer link EOF or fence | Synthetic exit event, drop binding | Command or terminal ends with `exitReason: "holder-changed"`; connection stays up |
+| Holder crash mid-stream | Peer link EOF or fence | Synthetic exit or stop event, drop binding | Command or terminal ends with `exitReason: "holder-changed"`; a traffic capture gets a stop; connection stays up |
 | Holder crash with `/tunnel` open | Peer link EOF or fence | Close client `/tunnel` | `1001`; tunnel reconnects lazily |
 | Replica crash | Holder sees peer link EOF; router or client sees socket drop | Holder ends that replica's channels, streams, and app sessions; its `desktop_connection` rows expire within 30 s | Client reconnects |
 | Desktop gone during reverse call | No live socket for the epoch on the receiving process | `ReverseTargetGone`; next candidate | Agent sees the existing offline error if none is left |
-| Slow holder | 60 s deadline | `Cancel` to the holder | `forward-timeout` |
+| Slow holder | Per-method forward deadline | `Cancel` to the holder; non-read-only work runs to completion | `forward-timeout` (`outcome: "unknown"`) |
 | Replica forward cap full | Semaphore | Reject the call only | `-32011`; local reads continue |
 | Slow channel client | 256-frame queue full | Drop channel, close client | `1001` |
 | Replica loses NATS (spread mode) | `server_process.nats_healthy = false` | No new upgrades at once; drain after 5 s; that replica's `/ready` → `503` | `1001` `"replica degraded"`, reconnect to a healthy process |
@@ -2165,15 +2217,14 @@ per-tenant `EventSeq` order and `events.lost` recovery are unchanged.
 
 1. **Spreading is opt-in and `/ws` only.** The router default is still
    `holder-sticky`; `/invite` and `/tunnel` always land on the holder.
-   A desktop on a non-holder process cannot host browser tabs yet: forwarded
-   `browser.upsertTab`, `browser.removeTab`, `browser.syncTabs`, and
-   `browser.listTabs` with `hosted: true` fail on the holder with `-32602`
-   (`"client.hello is required before hosting tabs"`). A fix is in progress.
 2. **`/invite` is not forwarded.** A replica still refuses `invite.*` on
    `/invite` with `-32003 owner-required`: the nonce table and redeem throttle
    are single-process.
-3. **One forward deadline.** Every forwarded unary call gets 60 s, including
-   long ones such as clones and exports.
+3. **Late hand-off drain.** Peer links drain only after every tenant has
+   stopped, so a call already dispatched when the tenant's own drain cuts it
+   off still ends `holder-changed`; starting the link drain earlier could turn
+   more of those into clean retries. During a rolling deploy an older replica
+   logs one malformed-frame warning per drained link.
 4. **Channel failover reconnects.** Holder loss closes the client WebSocket
    rather than re-binding the channel, because the four channels have no
    per-channel `lost` marker.
@@ -2195,6 +2246,28 @@ Spreading: `crates/intentd-router/tests/router_spread_e2e.rs` (distribution,
 single-replica and cluster-wide NATS loss, holder NATS loss, short blips,
 non-forwarding and expired processes, `/invite` and `/tunnel` on the holder,
 holder retry) and `crates/intentd-server/tests/tenant_selection.rs` `nats_loss_*` tests for server readiness.
+
+**End-to-end results** ([intentd#4571](https://github.com/intent-hq/intentd/pull/4571),
+`crates/intentd-server/tests/replica_two_process_e2e/phase2_spread.rs`): a real
+`intentd-router` in spread mode, three `intentd-server` processes with
+forwarding and mTLS, Postgres, and NATS behind one fault proxy per server.
+
+| Case | Asserts |
+|---|---|
+| `p6_a` replica client full session | Unary calls with read-your-writes, a `workspace.subscribe` snapshot and live update, a `host.execStream`, tab hosting under the desktop's own hello'd id, and a reverse `browser.exec` from the holder answered through the replica |
+| `p6_b` holder `SIGKILL` | In-flight call gets `holder-changed`/unknown and does not run again; channel client gets `1001` and resubscribes; a client on the surviving replica keeps its socket; events stay ordered with no gap; open stream gets a failed exit; a traffic capture gets exactly one stop |
+| `p6_c` clean hand-off | In-flight call gets `holder-changed`/unknown and runs once; the surviving replica's socket stays open; no call started after the old holder's fence ends unknown |
+| `p6_d` NATS loss | Single replica drained after the grace (`1001 "replica degraded"`); cluster-wide loss falls back to holder-sticky; both recover |
+| `p6_e` `/invite` and `/tunnel` | Reach only the holder, close with `1001` at hand-off, and reach the new holder after |
+| `p6_f` long call | A 66 s forwarded `host.exec` returns its own result and runs once |
+
+Every case checks that the router presents the same tenant certificate
+fingerprint. Stress: `p6_a`–`p6_e` 500/500 with `LOAD=1` and 500/500 with
+`LOAD=1 STALL=1`; `p6_f` 10/10 each; the tightened `p6_c` 100/100 under each
+after the hand-off drain. Six production mutants each turned a case red. The
+suite also records that a promoted replica closes its own clients with `1001`,
+that the router reports upstream `1001` closes as `"tenant holder changed"`,
+and that the holder learns remote desktops on its 2 s cache refresh.
 
 ### Event seq cursor
 
