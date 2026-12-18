@@ -662,6 +662,18 @@ test('collectDocumentedMethods still scans dotted first cells when the table hea
   }
 });
 
+test('collectDocumentedMethods keeps checking a method body row followed by a delimiter-like row', () => {
+  for (const nextRow of ['| - | - |', '| --- | --- |', '--- | ---']) {
+    const doc = [
+      '| Method | Params |',
+      '| --- | --- |',
+      '| `foo.bar` | `workspaceId` |',
+      nextRow,
+    ].join('\n');
+    assert.deepEqual(collectDocumentedMethods(doc), [{ name: 'foo.bar', line: 3 }], doc);
+  }
+});
+
 test('Layer 1: dotted table header passes while dotted body rows still fail with file:line', async () => {
   const errorTable = [
     '| `error.data.code` | Numeric code | When |',
