@@ -223,6 +223,7 @@ export function collectDocumentedMethods(text) {
       && cells.every(Boolean) && cells.some((c) => !/^:?-+:?$/.test(c));
     if (cells && (/^(field|method)$/i.test(cells[0]) || completeHeader)) {
       inFieldTable = /^field$/i.test(cells[0]) && cells.every(Boolean) && separator?.length === cells.length;
+      return;
     }
     // Markdown body rows may have fewer or more cells than their header.
     if (inFieldTable) return;
