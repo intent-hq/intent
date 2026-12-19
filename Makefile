@@ -912,10 +912,11 @@ lint-shell-sleeps: ## Check scripts/*.test.sh fixed sleeps are marked or baselin
 # repo-root .shellcheckrc. Not part of `make check` yet: dev hosts that have not
 # re-run `make bootstrap-dev-host` lack the binary, so this fails fast with
 # doctor's [missing] wording instead of falling back to npx.
-lint-shell: ## Run shellcheck over scripts/*.sh (needs shellcheck; make bootstrap-dev-host installs it)
+lint-shell: ## Run shellcheck and pipefail grep -q lint over repo shell scripts (needs shellcheck; make bootstrap-dev-host installs it)
 	@command -v shellcheck >/dev/null 2>&1 || { \
 		echo "[missing]  shellcheck: required by make lint-shell; run make bootstrap-dev-host" >&2; exit 1; }
 	@shellcheck -x scripts/*.sh
+	@scripts/lint-pipefail-grep-q.sh
 
 # actionlint over .github/workflows (with its shellcheck pass over run:
 # scripts) at the pin in scripts/bootstrap-dev-host.sh. Main is kept clean, so
