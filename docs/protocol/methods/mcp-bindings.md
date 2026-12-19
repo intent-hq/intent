@@ -375,9 +375,11 @@ ws.terminal.readOutput(terminalId, maxLines?) → string
 ws.workspace.applyProposal(proposalIdOrIdempotencyKey, { userRequested: true, title?, initialPrompt? }) → { ok, proposalId, outcome, workspace, initialAgent?, overrides?, alreadyResolved?, resolveWarning? }
 ws.workspace.archive() → { ok, status, archivedAt }
 ws.workspace.details() → { id, title, hasTitle, status, statusMessage, statusImageAssetId, branch, repositoryName, tags, setupStatus, parent, children, siblings }
+ws.workspace.getPrimaryClient() → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }
 ws.workspace.info() → { id, path }
 ws.workspace.proposeSibling({ title, initialPrompt, specialist?, baseRef?, repository? }) → { ok, proposalId, proposal, ... }
 ws.workspace.setAgentName(name) → { ok, name }
+ws.workspace.setPrimaryClient(clientId) → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }
 ws.workspace.setStatusImage({ data, mimeType, originalName? } | null) → { ok, statusImageAssetId, url? }
 ws.workspace.setStatusMessage(message, { done? }?) → { ok, statusMessage, workDone }
 ws.workspace.setTitle(title, { userRequested? }?) → { ok, title, branch, skipped? }
