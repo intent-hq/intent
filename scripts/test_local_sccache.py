@@ -36,13 +36,18 @@ def _pid_alive(pid):
         return True
     except OSError:
         return False
-    try:
-        stat_text = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
-        rparen = stat_text.rfind(')')
-        if rparen != -1 and stat_text[rparen + 2 : rparen + 3] == 'Z':
+    if os.path.isdir('/proc'):
+        try:
+            stat_text = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
+        except (FileNotFoundError, ProcessLookupError):
             return False
-    except OSError:
-        pass
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ESRCH):
+                return False
+            return True
+        rparen = stat_text.rfind(')')
+        if rparen != -1 and stat_text[rparen + 2 : rparen + 3] in ('Z', 'X', 'x'):
+            return False
     return True
 
 
@@ -96,13 +101,18 @@ FAKE_SCCACHE = textwrap.dedent('''\
             return True
         except OSError:
             return False
-        try:
-            stat_text = Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8")
-            rparen = stat_text.rfind(")")
-            if rparen != -1 and stat_text[rparen + 2 : rparen + 3] == "Z":
+        if os.path.isdir("/proc"):
+            try:
+                stat_text = Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8")
+            except (FileNotFoundError, ProcessLookupError):
                 return False
-        except OSError:
-            pass
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ESRCH):
+                    return False
+                return True
+            rparen = stat_text.rfind(")")
+            if rparen != -1 and stat_text[rparen + 2 : rparen + 3] in ("Z", "X", "x"):
+                return False
         return True
 
     def port_closed():
