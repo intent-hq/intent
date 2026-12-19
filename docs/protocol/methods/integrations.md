@@ -922,7 +922,7 @@ interface UpdateIssueRequest {  // linear.updateIssue — `issueId` required; re
 All `linear.*` methods map typed Linear failure categories onto structured `error.data = { code }`
 fields using standard JSON-RPC numeric codes (§9), preserving the descriptive human `error.message`:
 
-| Code (`error.data.code`) | Numeric code | When / client action |
+| `error.data.code` | Numeric code | When / client action |
 | --- | --- | --- |
 | `not-configured` | `-32603` | No Linear API key is configured (`linear.token` or `LINEAR_API_KEY` missing). Prompt the user to connect Linear in Settings. |
 | `rate-limited` | `-32603` | Linear rate-limited the request (HTTP 429 or GraphQL `RATELIMITED`). Back off and retry; do not treat as unconfigured. |
