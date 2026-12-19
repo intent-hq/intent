@@ -110,7 +110,7 @@ check_firewall_preconditions() {
 
 # Refuse anything that is mounted, partitioned, or already in use.
 check_disk() {
-  local dev="$1" type pv_vg
+  local dev="$1" type pv_vg mountpoints fstypes
   # shellcheck disable=SC2310 # is_block is one test
   is_block "$dev" || die "$dev is not a block device"
   pv_vg="$(pvs --noheadings -o vg_name "$dev" 2>/dev/null | tr -d '[:space:]' || true)"
@@ -121,11 +121,13 @@ check_disk() {
   fi
   type="$(lsblk -ndro TYPE "$dev")"
   case "$type" in disk|part) ;; *) die "$dev is a '$type' device; pass a whole disk or a partition" ;; esac
-  if lsblk -nro MOUNTPOINT "$dev" | grep -q .; then die "$dev (or a partition on it) is mounted or used as swap; refusing"; fi
+  mountpoints="$(lsblk -nro MOUNTPOINT "$dev")"
+  if grep -q . <<<"$mountpoints"; then die "$dev (or a partition on it) is mounted or used as swap; refusing"; fi
   if [ "$(lsblk -nro NAME "$dev" | wc -l)" -gt 1 ]; then
     die "$dev has partitions or holders; pass an unused partition instead, or clear it yourself (wipefs -a) if it is really unused"
   fi
-  if lsblk -nro FSTYPE "$dev" | grep -qx linux_raid_member; then die "$dev is a RAID member; refusing"; fi
+  fstypes="$(lsblk -nro FSTYPE "$dev")"
+  if grep -qx linux_raid_member <<<"$fstypes"; then die "$dev is a RAID member; refusing"; fi
 }
 
 setup_volume() {

@@ -405,6 +405,7 @@ jobs:
           bash scripts/docs-check.test.sh
           bash scripts/fe-verify-changed.test.sh
           bash scripts/lint-fixed-sleeps.test.sh
+          bash scripts/lint-pipefail-grep-q.test.sh
           bash scripts/lint-workflows.test.sh
           bash scripts/rust-changed-tests.test.sh
           bash scripts/changed-script-tests.test.sh
@@ -480,6 +481,7 @@ jobs:
             sudo -n apt-get -o DPkg::Lock::Timeout=300 install -y -qq shellcheck
           fi
       - run: shellcheck --version
+      - run: bash scripts/lint-pipefail-grep-q.test.sh
       - run: make lint-shell
 
   # actionlint over .github/workflows, with its shellcheck pass over run:
@@ -545,6 +547,7 @@ jobs:
           REQUIRE_BASH3=1 bash scripts/docs-check.test.sh
           REQUIRE_BASH3=1 DEV_SANDBOX_TEST_STARTUP_ONLY=1 "$BASH3_BIN" scripts/dev-sandbox.test.sh
           REQUIRE_BASH3=1 bash scripts/lint-fixed-sleeps.test.sh
+          REQUIRE_BASH3=1 bash scripts/lint-pipefail-grep-q.test.sh
           REQUIRE_BASH3=1 bash scripts/rust-changed-tests.test.sh
           REQUIRE_BASH3=1 bash scripts/pin-includes.test.sh
           REQUIRE_BASH3=1 bash scripts/release-status.test.sh

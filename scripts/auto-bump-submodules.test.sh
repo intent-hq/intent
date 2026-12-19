@@ -203,7 +203,8 @@ bump1=$(bump_commit) || fail "no $branch pushed to origin"
 [[ "$(git -C "$origin" rev-parse "$bump1^")" == "$(git -C "$mono" rev-parse HEAD)" ]] || fail "bump commit is not a child of HEAD"
 [[ "$(git -C "$origin" log -1 --format=%s "$bump1")" == "chore: update intentd submodule to latest main" ]] || fail "bump commit subject: $(git -C "$origin" log -1 --format=%s "$bump1")"
 [[ "$(git -C "$origin" log -1 --format=%b "$bump1")" == *"packages/intentd: ${intentd_c0:0:7} -> ${intentd_c1:0:7}"*"$index_path: regenerated from the new intentd ws.* help text"* ]] || fail "bump commit body: $(git -C "$origin" log -1 --format=%b "$bump1")"
-git -C "$origin" show "$bump1:$index_path" | grep -qF 'ws.note.delete(id) → { ok, noteId }' || fail "regenerated index lacks the new binding"
+bump1_index=$(git -C "$origin" show "$bump1:$index_path")
+grep -qF 'ws.note.delete(id) → { ok, noteId }' <<<"$bump1_index" || fail "regenerated index lacks the new binding"
 grep -q "^pr create --head $branch --title chore: update intentd submodule to latest main --body-file " "$temp_dir/gh.log" || fail "PR was not created: $(<"$temp_dir/gh.log")"
 grep -q "^pr merge 42 --auto --squash$" "$temp_dir/gh.log" || fail "auto-merge was not armed: $(<"$temp_dir/gh.log")"
 checkout="$temp_dir/checkout1"
@@ -545,9 +546,10 @@ workflow_filters() {
   ! push_matches main '' || fail "no-change run retriggers itself"
 }
 workflow_checkout() {
-  local checkout
+  local checkout checkout_unquoted
   checkout=$(workflow_step Checkout)
-  tr -d "\"'" <<<"$checkout" | grep -qE '^          ref: (refs/heads/)?main$' || fail "workflow checkout does not select current main (delayed event can be stale)"
+  checkout_unquoted=$(tr -d "\"'" <<<"$checkout")
+  grep -qE '^          ref: (refs/heads/)?main$' <<<"$checkout_unquoted" || fail "workflow checkout does not select current main (delayed event can be stale)"
 }
 workflow_existing_guards() {
   local triggers concurrency checkout bump_step
