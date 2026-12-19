@@ -216,9 +216,16 @@ os.execv(os.environ["REAL_GIT"], [os.environ["REAL_GIT"], *args])
                  "160000," + self.head + ",packages/intentd")
         self.git(self.root, "commit", "-qm", "parent base")
 
+    def git_command(self, path, *args):
+        # Disable auto-maintenance so fixture commits never detach
+        # `git maintenance run --auto` and race with `.git/objects/maintenance.lock`
+        # during the read-only metadata snapshot check.
+        return [REAL_GIT, "-C", str(path), "-c", "user.name=Fixture",
+                "-c", "user.email=fixture@example.invalid",
+                "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args]
+
     def git(self, path, *args):
-        return subprocess.check_output([REAL_GIT, "-C", str(path), "-c", "user.name=Fixture",
-                                        "-c", "user.email=fixture@example.invalid", *args],
+        return subprocess.check_output(self.git_command(path, *args),
                                        text=True, stderr=subprocess.PIPE).strip()
 
     def report(self, human=False, failure=None):
@@ -421,6 +428,17 @@ os.execv(os.environ["REAL_GIT"], [os.environ["REAL_GIT"], *args])
         self.assertIsNone(repo["pin"])
         self.assertIs(repo["gitlinkDirty"], False)
 
+    def test_fixture_git_disables_auto_maintenance(self):
+        (self.component / "tracked").write_text("probe-commit\n")
+        self.git(self.component, "add", "tracked")
+        result = subprocess.run(
+            self.git_command(self.component, "commit", "-qm", "fixture commit"),
+            env=dict(os.environ, GIT_TRACE="1"),
+            capture_output=True, text=True, check=True,
+        )
+        self.assertNotIn("git maintenance", result.stderr, result.stderr)
+        self.assertNotIn("git gc", result.stderr, result.stderr)
+
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)
 PYTEST
@@ -525,7 +543,7 @@ if [[ -n "$pinned_toolchain" ]]; then
 fi
 expected_coverage_ready=false
 if PATH="$host_path" cargo llvm-cov --version >/dev/null 2>&1 \
-  && PATH="$host_path" "${component_list[@]}" 2>/dev/null | grep -q '^llvm-tools'; then
+  && PATH="$host_path" "${component_list[@]}" 2>/dev/null | grep '^llvm-tools' >/dev/null; then
   expected_coverage_ready=true
 fi
 
@@ -603,7 +621,12 @@ grep -q '^api graphql ' "$GH_TEST_LOG" || fail "gh readiness was not checked"
 # lagging behind origin/main, moved HEAD with a different lag than the pin,
 # missing origin/main, and uninitialized.
 fixture="$temp_dir/fixture"
-git_fixture() { git -c protocol.file.allow=always -C "$fixture" "$@"; }
+git_in() {
+  local dir=$1
+  shift
+  git -c gc.auto=0 -c maintenance.auto=false -C "$dir" "$@"
+}
+git_fixture() { git_in "$fixture" -c protocol.file.allow=always "$@"; }
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 mkdir -p "$fixture/scripts"
@@ -612,7 +635,7 @@ cp "$repo_root/scripts/github_readiness.py" "$fixture/scripts/github_readiness.p
 git init -q -b main "$fixture"
 for name in intentd cloudlands-fe intent-apps intent-os; do
   git init -q -b main "$temp_dir/src-$name"
-  git -C "$temp_dir/src-$name" commit -q --allow-empty -m "$name base"
+  git_in "$temp_dir/src-$name" commit -q --allow-empty -m "$name base"
   git_fixture submodule add -q "$temp_dir/src-$name" "packages/$name"
 done
 git_fixture commit -q -m "fixture base"
@@ -633,7 +656,7 @@ in_sync=$(fixture_status)
 [[ "$in_sync" == "{\"cloudlands-fe\": [true, \"$(git_fixture rev-parse --short=7 HEAD:packages/cloudlands-fe)\", false, 0], \"intent-apps\": [true, \"$(git_fixture rev-parse --short=7 HEAD:packages/intent-apps)\", false, 0], \"intent-os\": [true, \"$(git_fixture rev-parse --short=7 HEAD:packages/intent-os)\", false, 0], \"intentd\": [true, \"$intentd_pin\", false, 0]}" ]] \
   || fail "in-sync fixture reported $in_sync"
 
-git -C "$fixture/packages/intentd" commit -q --allow-empty -m "moved off the pin"
+git_in "$fixture/packages/intentd" commit -q --allow-empty -m "moved off the pin"
 moved=$(fixture_status)
 python3 - "$moved" "$intentd_pin" <<'PY' || fail "moved gitlink fixture reported $moved"
 import json, sys
@@ -648,9 +671,9 @@ grep -q "^Repo *intentd: .* gitlink=moved(pin $intentd_pin)" <(fixture_human_sta
 # so its pin sits behind the (already fetched) origin/main without any fetch
 # by the status script itself.
 for n in 1 2 3; do
-  git -C "$temp_dir/src-cloudlands-fe" commit -q --allow-empty -m "upstream $n"
+  git_in "$temp_dir/src-cloudlands-fe" commit -q --allow-empty -m "upstream $n"
 done
-git -c protocol.file.allow=always -C "$fixture/packages/cloudlands-fe" fetch -q origin
+git_in "$fixture/packages/cloudlands-fe" -c protocol.file.allow=always fetch -q origin
 lagging=$(fixture_status)
 python3 - "$lagging" <<'PY' || fail "lagging fixture reported $lagging"
 import json, sys
@@ -665,7 +688,7 @@ grep -q '^Repo *cloudlands-fe: .* behind-origin/main=3' "$temp_dir/lagging.txt" 
 grep -q '^Repo *intentd: .* behind-origin/main=0' "$temp_dir/lagging.txt" \
   || fail "human status did not print behind-origin/main=0 for the in-sync intentd"
 grep -A1 '^Repo *cloudlands-fe: ' "$temp_dir/lagging.txt" \
-  | grep -q '^ *checked-out HEAD is 3 commit(s) behind origin/main — branch component work from origin/main' \
+  | grep '^ *checked-out HEAD is 3 commit(s) behind origin/main — branch component work from origin/main' >/dev/null \
   || fail "human status did not print the lag hint under cloudlands-fe"
 [[ "$(grep -c 'commit(s) behind origin/main' "$temp_dir/lagging.txt")" == 1 ]] \
   || fail "lag hint count was not exactly one in: $(cat "$temp_dir/lagging.txt")"
@@ -684,7 +707,7 @@ fixture_human_status >"$temp_dir/moved-head.txt"
 grep -q "^Repo *cloudlands-fe: .* gitlink=moved(pin $cloudlands_pin) behind-origin/main=2" "$temp_dir/moved-head.txt" \
   || fail "human status did not print the moved gitlink with the HEAD-relative lag"
 grep -A1 '^Repo *cloudlands-fe: ' "$temp_dir/moved-head.txt" \
-  | grep -q '^ *checked-out HEAD is 2 commit(s) behind origin/main — branch component work from origin/main' \
+  | grep '^ *checked-out HEAD is 2 commit(s) behind origin/main — branch component work from origin/main' >/dev/null \
   || fail "human status did not print the HEAD-relative lag hint under cloudlands-fe"
 git_fixture submodule update -q --checkout packages/cloudlands-fe
 
@@ -736,14 +759,14 @@ warning_re='WARNING: docs/protocol changed on origin/main since this checkout'
 hint_re='monorepo checkout is [0-9]* commit(s) behind origin/main'
 
 expect_monorepo '[null, null, []]' "missing origin/main"
-monorepo_human | grep -q '^Repo *monorepo: main .* behind-origin/main=- protocol-docs=-$' \
+monorepo_human | grep '^Repo *monorepo: main .* behind-origin/main=- protocol-docs=-$' >/dev/null \
   || fail "human status did not print the unknown monorepo lag: $(cat "$temp_dir/monorepo.txt")"
 ! grep -Eq "$warning_re|$hint_re" "$temp_dir/monorepo.txt" || fail "unknown lag printed a monorepo hint"
 
 base=$(git_fixture rev-parse HEAD)
 git_fixture update-ref refs/remotes/origin/main "$base"
 expect_monorepo '[0, false, []]' "in sync"
-monorepo_human | tail -n1 | grep -q '^Repo *intentd: ' \
+monorepo_human | tail -n1 | grep '^Repo *intentd: ' >/dev/null \
   || fail "in-sync monorepo row was not followed by the intentd row: $(cat "$temp_dir/monorepo.txt")"
 ! grep -Eq "$warning_re|$hint_re" "$temp_dir/monorepo.txt" \
   || fail "in-sync monorepo printed a hint: $(cat "$temp_dir/monorepo.txt")"
@@ -763,7 +786,7 @@ git_fixture branch -q -D upstream
 
 git_fixture update-ref refs/remotes/origin/main "$unrelated"
 expect_monorepo '[1, false, []]' "behind without protocol changes"
-monorepo_human | tail -n1 | grep -q '^ *monorepo checkout is 1 commit(s) behind origin/main — read docs from origin/main' \
+monorepo_human | tail -n1 | grep '^ *monorepo checkout is 1 commit(s) behind origin/main — read docs from origin/main' >/dev/null \
   || fail "human status did not print the monorepo lag hint: $(cat "$temp_dir/monorepo.txt")"
 ! grep -q "$warning_re" "$temp_dir/monorepo.txt" || fail "unchanged protocol docs printed the stale warning"
 
@@ -773,7 +796,7 @@ monorepo_human >/dev/null
 grep -q '^Repo *monorepo: main .* behind-origin/main=2 protocol-docs=stale$' "$temp_dir/monorepo.txt" \
   || fail "human status did not flag stale protocol docs: $(cat "$temp_dir/monorepo.txt")"
 grep -A1 '^Repo *monorepo: ' "$temp_dir/monorepo.txt" | tail -n1 \
-  | grep -qF "$warning_re (1 file(s): docs/protocol/agent-workers.md) — read the contract with 'git show origin/main:docs/protocol/<file>' or update the branch ('git merge origin/main')" \
+  | grep -F "$warning_re (1 file(s): docs/protocol/agent-workers.md) — read the contract with 'git show origin/main:docs/protocol/<file>' or update the branch ('git merge origin/main')" >/dev/null \
   || fail "human status did not print the stale protocol warning: $(cat "$temp_dir/monorepo.txt")"
 ! grep -q "$hint_re" "$temp_dir/monorepo.txt" || fail "stale protocol docs printed the plain lag hint too"
 [[ "$(grep -c "$warning_re" "$temp_dir/monorepo.txt")" == 1 ]] || fail "stale warning was not printed exactly once"
@@ -874,10 +897,10 @@ clean=$(overlap_status)
 ! grep -q '|pr list --base ' "$GH_READY_LOG" || fail "overlap check called gh for a branch without changes: $(cat "$GH_READY_LOG")"
 ! grep -q 'OVERLAP\|overlapping open PRs' <(overlap_human) || fail "human status printed an overlap without changes"
 
-git -C "$fixture/packages/intent-apps" switch -q -c feature
+git_in "$fixture/packages/intent-apps" switch -q -c feature
 printf 'shared\n' >"$fixture/packages/intent-apps/shared.txt"
-git -C "$fixture/packages/intent-apps" add shared.txt
-git -C "$fixture/packages/intent-apps" commit -q -m "edit shared"
+git_in "$fixture/packages/intent-apps" add shared.txt
+git_in "$fixture/packages/intent-apps" commit -q -m "edit shared"
 printf 'wip\n' >"$fixture/packages/intent-apps/wip.txt"
 printf 'solo\n' >"$fixture/packages/intent-os/solo.txt"
 overlapping=$(overlap_status)
@@ -908,7 +931,7 @@ import json, sys
 repos = json.loads(sys.argv[1])
 assert repos["intent-os"] is None and len(repos["intent-apps"]) == 3, repos
 PY
-grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep -q '^ *overlapping open PRs: check failed' \
+grep -A1 '^Repo *intent-os: ' <(overlap_human) | grep '^ *overlapping open PRs: check failed' >/dev/null \
   || fail "human status did not flag the failed overlap check under intent-os"
 
 # Remote workspaces check out intent/agent-<uuid> tracking a differently named
