@@ -39,15 +39,26 @@ run_checker() {
   set -e
 }
 
+# Match via a here-string rather than `printf ... | grep -qF`: under
+# `set -o pipefail`, grep -q exits on the first match and can SIGPIPE printf
+# (exit 141), failing expect_line on a real match or masking one in reject_line.
 expect_line() {
-  printf '%s\n' "$output" | grep -qF -- "$1" \
+  grep -qF -- "$1" <<<"$output" \
     || fail "$case_name: expected a line with '$1'; output was"$'\n'"$output"
 }
 
 reject_line() {
-  ! printf '%s\n' "$output" | grep -qF -- "$1" \
+  ! grep -qF -- "$1" <<<"$output" \
     || fail "$case_name: unexpected '$1'; output was"$'\n'"$output"
 }
+
+case_name="expect_line and reject_line handle early matches in large output under pipefail"
+output="ok   first-line (exit 0, no cargo)"$'\n'"$(awk 'BEGIN { for (i = 0; i < 1500; i++) print "filler line padding past the OS pipe buffer to catch SIGPIPE" }')"
+expect_line "ok   first-line "
+reject_line "FAIL first-line"
+if (reject_line "ok   first-line ") 2>/dev/null; then
+  fail "$case_name: reject_line missed a line-1 match in large output"
+fi
 
 case_name="guarded targets pass; unrelated cargo targets are not run"
 fixture guarded <<'MK'
@@ -140,7 +151,7 @@ MK
 run_checker vars
 [[ "$status" -eq 0 ]] || fail "$case_name: exited $status; output was"$'\n'"$output"
 expect_line "ok   coverage-x "
-[[ $(printf '%s\n' "$output" | grep -c '^ok ') -eq 1 ]] \
+[[ $(grep -c '^ok ' <<<"$output") -eq 1 ]] \
   || fail "$case_name: expected exactly one checked target; output was"$'\n'"$output"
 
 if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
