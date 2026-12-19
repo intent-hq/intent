@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local make build and Rust gates configure sccache safely off worktree temp dirs."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,11 +25,49 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def _pid_alive(pid):
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    if os.path.isdir('/proc'):
+        try:
+            stat_text = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ESRCH):
+                return False
+            return True
+        rparen = stat_text.rfind(')')
+        if rparen != -1 and stat_text[rparen + 2 : rparen + 3] in ('Z', 'X', 'x'):
+            return False
+    return True
+
+
+def _port_closed(port):
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except OSError as exc:
+        return exc.errno == errno.ECONNREFUSED
+
+
 FAKE_SCCACHE = textwrap.dedent('''\
     #!{python}
+    import errno
     import json
     import os
     from pathlib import Path
+    import signal
     import socket
     import subprocess
     import sys
@@ -44,8 +84,73 @@ FAKE_SCCACHE = textwrap.dedent('''\
         with LOG.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\\n")
 
-    def request(cmd):
-        with socket.create_connection(("127.0.0.1", PORT), timeout=2.0) as conn:
+    def read_pid():
+        try:
+            return int(PID_FILE.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+
+    def pid_alive(pid):
+        if pid is None:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        if os.path.isdir("/proc"):
+            try:
+                stat_text = Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8")
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ESRCH):
+                    return False
+                return True
+            rparen = stat_text.rfind(")")
+            if rparen != -1 and stat_text[rparen + 2 : rparen + 3] in ("Z", "X", "x"):
+                return False
+        return True
+
+    def port_closed():
+        try:
+            with socket.create_connection(("127.0.0.1", PORT), timeout=0.2):
+                return False
+        except ConnectionRefusedError:
+            return True
+        except OSError as exc:
+            return exc.errno == errno.ECONNREFUSED
+
+    def wait_stopped(pid, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            if port_closed() and not pid_alive(pid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+
+    def signal_pid(pid, sig):
+        if pid is None:
+            return
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+    def remove_pid_file(pid):
+        try:
+            if PID_FILE.exists():
+                if pid is None or PID_FILE.read_text(encoding="utf-8").strip() == str(pid):
+                    PID_FILE.unlink()
+        except OSError:
+            pass
+
+    def request(cmd, timeout=2.0):
+        with socket.create_connection(("127.0.0.1", PORT), timeout=timeout) as conn:
             conn.sendall((cmd + "\\n").encode("utf-8"))
             data = b""
             while not data.endswith(b"\\n"):
@@ -60,59 +165,66 @@ FAKE_SCCACHE = textwrap.dedent('''\
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.settimeout(60.0)
-        sock.bind(("127.0.0.1", PORT))
-        sock.listen(16)
-        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
-        log(
-            "server_started",
-            pid=os.getpid(),
-            tmpdir=os.environ.get("TMPDIR"),
-            tmp=os.environ.get("TMP"),
-            temp=os.environ.get("TEMP"),
-        )
         try:
+            sock.bind(("127.0.0.1", PORT))
+            PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+            log(
+                "server_started",
+                pid=os.getpid(),
+                tmpdir=os.environ.get("TMPDIR"),
+                tmp=os.environ.get("TMP"),
+                temp=os.environ.get("TEMP"),
+            )
+            sock.listen(16)
             while True:
                 try:
                     conn, _ = sock.accept()
                 except socket.timeout:
                     break
-                with conn:
-                    raw = b""
-                    while not raw.endswith(b"\\n"):
-                        chunk = conn.recv(4096)
-                        if not chunk:
-                            break
-                        raw += chunk
-                    cmd = raw.decode("utf-8", "replace").strip()
-                    if cmd == "STATS":
-                        if FAIL_STATS_FILE.exists():
-                            conn.sendall(b"ERR stats failed\\n")
-                        else:
+                try:
+                    with conn:
+                        conn.settimeout(5.0)
+                        raw = b""
+                        while not raw.endswith(b"\\n"):
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                break
+                            raw += chunk
+                        cmd = raw.decode("utf-8", "replace").strip()
+                        if not cmd:
+                            continue
+                        if cmd == "PING":
                             conn.sendall(b"OK\\n")
-                    elif cmd == "STOP":
-                        stop_delay = float(os.environ.get("FAKE_SCCACHE_STOP_DELAY", "0") or "0")
-                        if stop_delay > 0:
-                            time.sleep(stop_delay)
-                        conn.sendall(b"OK\\n")
-                        break
-                    elif cmd == "COMPILE":
-                        if not (os.path.isdir(server_tmp) and os.access(server_tmp, os.W_OK | os.X_OK)):
-                            conn.sendall(
-                                f"ERR 254 sccache: error: Failed to create temp dir: No such file or directory (os error 2) at path \\"{{server_tmp}}/sccacheXXXXXX\\"\\n".encode("utf-8")
-                            )
-                        else:
-                            with tempfile.TemporaryDirectory(prefix="sccache", dir=server_tmp):
+                        elif cmd == "STATS":
+                            if FAIL_STATS_FILE.exists():
+                                conn.sendall(b"ERR stats failed\\n")
+                            else:
+                                conn.sendall(b"OK\\n")
+                        elif cmd == "STOP":
+                            stop_delay = float(os.environ.get("FAKE_SCCACHE_STOP_DELAY", "0") or "0")
+                            if stop_delay > 0:
+                                time.sleep(stop_delay)
+                            try:
+                                conn.sendall(b"OK\\n")
+                            except OSError:
                                 pass
+                            break
+                        elif cmd == "COMPILE":
+                            if not (os.path.isdir(server_tmp) and os.access(server_tmp, os.W_OK | os.X_OK)):
+                                conn.sendall(
+                                    f"ERR 254 sccache: error: Failed to create temp dir: No such file or directory (os error 2) at path \\"{{server_tmp}}/sccacheXXXXXX\\"\\n".encode("utf-8")
+                                )
+                            else:
+                                with tempfile.TemporaryDirectory(prefix="sccache", dir=server_tmp):
+                                    pass
+                                conn.sendall(b"OK\\n")
+                        else:
                             conn.sendall(b"OK\\n")
-                    else:
-                        conn.sendall(b"OK\\n")
+                except OSError:
+                    pass
         finally:
             sock.close()
-            try:
-                if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
-                    PID_FILE.unlink()
-            except OSError:
-                pass
+            remove_pid_file(os.getpid())
 
     def start_daemon():
         try:
@@ -137,10 +249,11 @@ FAKE_SCCACHE = textwrap.dedent('''\
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", PORT), timeout=0.2):
+                if request("PING", timeout=0.5) == "OK":
                     return 0
             except OSError:
-                time.sleep(0.02)
+                pass
+            time.sleep(0.02)
         sys.stderr.write("sccache: error: timed out waiting for fake server startup\\n")
         return 2
 
@@ -152,20 +265,28 @@ FAKE_SCCACHE = textwrap.dedent('''\
         if args == ["--start-server"]:
             return start_daemon()
         if args == ["--stop-server"]:
+            pid = read_pid()
             try:
                 resp = request("STOP")
             except OSError:
+                if pid is not None and pid_alive(pid):
+                    if not wait_stopped(pid, 1.0):
+                        signal_pid(pid, signal.SIGTERM)
+                        if not wait_stopped(pid, 1.0):
+                            signal_pid(pid, signal.SIGKILL)
+                            wait_stopped(pid, 0.5)
+                    remove_pid_file(pid)
                 sys.stderr.write("sccache: error: couldn't connect to server\\n")
                 return 2
             log("server_stopped", response=resp)
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                try:
-                    with socket.create_connection(("127.0.0.1", PORT), timeout=0.1):
-                        time.sleep(0.02)
-                except OSError:
-                    break
-            return 0
+            if not wait_stopped(pid, 2.0):
+                pid = pid or read_pid()
+                signal_pid(pid, signal.SIGTERM)
+                if not wait_stopped(pid, 1.0):
+                    signal_pid(pid, signal.SIGKILL)
+                    wait_stopped(pid, 1.0)
+            remove_pid_file(pid)
+            return 0 if (port_closed() and not pid_alive(pid)) else 2
         if args[:1] == ["--show-stats"]:
             try:
                 resp = request("STATS")
@@ -288,24 +409,66 @@ class SccacheTempDirSafety(unittest.TestCase):
         self.addCleanup(self.temp_obj.cleanup)
         self.addCleanup(self._cleanup_server)
 
-    def _cleanup_server(self):
-        if self.pid_file.exists():
-            try:
-                pid = int(self.pid_file.read_text(encoding='utf-8').strip())
-                os.kill(pid, signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
+    def _read_server_pid(self):
         try:
-            subprocess.run(
-                [str(self.sccache), '--stop-server'],
-                env=self.base_env(),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+            return int(self.pid_file.read_text(encoding='utf-8').strip())
+        except (OSError, ValueError):
+            return None
+
+    def _wait_server_stopped(self, pid, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            if _port_closed(self.port) and not _pid_alive(pid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+
+    def _cleanup_server(self, stop_timeout=5.0, term_timeout=2.0, kill_timeout=2.0):
+        pid = self._read_server_pid()
+        if pid is None and _port_closed(self.port):
+            self.pid_file.unlink(missing_ok=True)
+            return
+
+        stop_ok = False
+        if not _port_closed(self.port):
+            try:
+                res = subprocess.run(
+                    [str(self.sccache), '--stop-server'],
+                    env=self.base_env(),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=stop_timeout,
+                    check=False,
+                )
+                stop_ok = res.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if pid is None:
+                pid = self._read_server_pid()
+
+        grace_timeout = 0.5 if (stop_ok or _port_closed(self.port)) else 0.0
+        if not self._wait_server_stopped(pid, grace_timeout):
+            pid = pid or self._read_server_pid()
+            if pid is not None and _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            if not self._wait_server_stopped(pid, term_timeout):
+                pid = pid or self._read_server_pid()
+                if pid is not None and _pid_alive(pid):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                if not self._wait_server_stopped(pid, kill_timeout):
+                    raise RuntimeError(
+                        f'fake sccache server on port {self.port} (pid={pid}) did not exit cleanly '
+                        f'(pid_alive={_pid_alive(pid)}, port_closed={_port_closed(self.port)})'
+                    )
+
+        self.pid_file.unlink(missing_ok=True)
 
     def base_env(self, worktree_tmp=None, **overrides):
         env = fixture_env(
@@ -684,6 +847,59 @@ class SccacheTempDirSafety(unittest.TestCase):
         self.assertEqual(len(compiles), 1, compiles)
         self.assertEqual(compiles[0]['tmpdir'], str(self.durable_tmp))
         self.assertEqual(Path(compiles[0]['cwd']).resolve(), probe_dir.resolve())
+
+    def test_cleanup_server_waits_for_slow_stop_exit_and_port_close(self):
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp, FAKE_SCCACHE_STOP_DELAY='0.3'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        pid = self._read_server_pid()
+        self.assertIsNotNone(pid)
+        self.assertTrue(_pid_alive(pid))
+        self.assertFalse(_port_closed(self.port))
+
+        self._cleanup_server()
+        self.assertTrue(_port_closed(self.port))
+        self.assertFalse(_pid_alive(pid))
+        self.assertFalse(self.pid_file.exists())
+
+        self.log.unlink(missing_ok=True)
+        restart = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(restart.returncode, 0, restart.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 1, starts)
+        self.assertNotEqual(starts[0]['pid'], pid)
+
+    def test_cleanup_server_kills_unresponsive_server_and_waits_for_exit(self):
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp, FAKE_SCCACHE_STOP_DELAY='5'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+        pid = self._read_server_pid()
+        self.assertIsNotNone(pid)
+
+        self._cleanup_server(stop_timeout=0.3, term_timeout=2.0, kill_timeout=2.0)
+        self.assertTrue(_port_closed(self.port))
+        self.assertFalse(_pid_alive(pid))
+        self.assertFalse(self.pid_file.exists())
+
+        self.log.unlink(missing_ok=True)
+        restart = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(restart.returncode, 0, restart.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 1, starts)
 
     @unittest.skipUnless(
         shutil.which('sccache') and shutil.which('rustc'),
