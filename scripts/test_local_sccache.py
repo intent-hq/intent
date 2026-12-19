@@ -194,7 +194,10 @@ FAKE_SCCACHE = textwrap.dedent('''\
                             stop_delay = float(os.environ.get("FAKE_SCCACHE_STOP_DELAY", "0") or "0")
                             if stop_delay > 0:
                                 time.sleep(stop_delay)
-                            conn.sendall(b"OK\\n")
+                            try:
+                                conn.sendall(b"OK\\n")
+                            except OSError:
+                                pass
                             break
                         elif cmd == "COMPILE":
                             if not (os.path.isdir(server_tmp) and os.access(server_tmp, os.W_OK | os.X_OK)):
@@ -239,7 +242,8 @@ FAKE_SCCACHE = textwrap.dedent('''\
                 if request("PING", timeout=0.5) == "OK":
                     return 0
             except OSError:
-                time.sleep(0.02)
+                pass
+            time.sleep(0.02)
         sys.stderr.write("sccache: error: timed out waiting for fake server startup\\n")
         return 2
 
