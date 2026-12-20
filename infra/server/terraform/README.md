@@ -32,7 +32,7 @@ flowchart LR
 | Router NLB | `ingress.tf` | TCP:443 → router pods on 5191, target type ip. No TLS ends before the router |
 | Accounts ALB | `ingress.tf` | HTTPS with an ACM cert, idle timeout 9 s (below the server's 10 s read timeouts) |
 | WAF on the ALB | `waf.tf` | Per-IP rate limits (tighter on `/v1/auth/<provider>/start` and `/callback`), AWS IP reputation and known-bad-inputs rules, blocked requests logged |
-| Route53 zone and records | `dns.tf` | `*.<cloud_domain>` → NLB, `<accounts_domain>` → ALB, ACM validation |
+| Route53 zones and records | `dns.tf` | `*.<cloud_domain>` → NLB, `<accounts_domain>` → ALB, ACM validation. Delegated from Cloudflare |
 | Secrets Manager containers | `secrets.tf` | `intent/<environment>/<name>`, KMS-encrypted. No values in Terraform |
 | AWS Load Balancer Controller | `addons.tf` | Helm. TargetGroupBinding-only IAM, limited to the two target groups |
 | External Secrets | `addons.tf` | Helm. May read only this stack's secrets |
@@ -76,25 +76,44 @@ aws s3api put-public-access-block --bucket intent-terraform-state-staging \
 terraform init -backend-config=staging.s3.tfbackend
 ```
 
-### 2. DNS zone and delegation
+### 2. DNS zones and Cloudflare delegation (once per zone)
 
-The ACM certificate for the accounts ALB is validated through DNS, so the zone
-must answer before the full apply. Create the zone alone first:
+`intentapp.dev` is hosted on Cloudflare. The stack creates Route53 zones for
+the names it serves (`cloud_zone_name`, `accounts_zone_name`), and each is
+delegated once with `NS` records in Cloudflare:
+
+| Stack | Route53 zones | Records in them |
+|---|---|---|
+| Staging | `staging.intentapp.dev` (both names share it) | `*.cloud.staging.intentapp.dev`, `accounts.staging.intentapp.dev` |
+| Production (later) | `cloud.intentapp.dev`, `accounts.intentapp.dev` | `*.cloud.intentapp.dev`, `accounts.intentapp.dev` |
+
+The ACM certificate for the accounts ALB is validated through DNS, so the zones
+must answer before the full apply. Create them alone first:
 
 ```bash
 terraform apply -var-file=staging.tfvars -target='aws_route53_zone.this'
 terraform output name_servers
 ```
 
-In the DNS of the parent domain (`intentapp.dev`), add an `NS` record for
-`staging.intentapp.dev` with those four name servers. Check that it resolves:
+Then, in the Cloudflare dashboard for `intentapp.dev` (DNS → Records), for each
+zone in that output:
+
+1. Add four records of type `NS`, name = the zone name without
+   `.intentapp.dev` (for staging: `staging`), content = one Route53 name
+   server each (`ns-123.awsdns-45.com` and so on). `NS` records are DNS only;
+   there is no proxy setting.
+2. Make sure no other record exists at or under that name in Cloudflare (for
+   example an old `A` or `CNAME` for `staging`). Cloudflare answers those itself
+   instead of following the delegation.
+
+Check the delegation from a public resolver before continuing:
 
 ```bash
-dig +short NS staging.intentapp.dev
+dig +short NS staging.intentapp.dev @1.1.1.1   # the four awsdns name servers
 ```
 
-If the zone already exists in Route53 in this account, set
-`create_dns_zone = false` and skip this step.
+If a zone already exists in Route53 in this account, set
+`create_dns_zones = false` and skip this step.
 
 ### 3. PlanetScale PrivateLink
 
@@ -165,7 +184,7 @@ terraform output router_target_group_arn     # TargetGroupBinding, port 5191
 terraform output accounts_target_group_arn   # TargetGroupBinding, port 8080
 terraform output external_secrets_role_arn   # ClusterSecretStore (aws, region us-east-2)
 terraform output cert_manager_role_arn       # cert-manager service account (DNS-01)
-terraform output dns_zone_id                 # cert-manager Route53 solver
+terraform output cloud_zone_id               # cert-manager Route53 solver (hosted zone id)
 ```
 
 `TargetGroupBinding`s must not set `spec.networking`: the security group rules
@@ -184,9 +203,10 @@ terraform destroy -var-file=staging.tfvars
 
 Notes:
 
-- The Route53 zone is not force-destroyed. If records outside this stack
+- The Route53 zones are not force-destroyed. If records outside this stack
   remain (for example cert-manager's challenge record), delete them first.
-  Remove the `NS` delegation from the parent domain afterwards.
+  Remove the `NS` records from Cloudflare afterwards; recreating a zone gets
+  new name servers, so the delegation must be redone anyway.
 - With `secret_recovery_window_days = 0` (staging), secrets are deleted at once.
   The KMS key waits 30 days before deletion.
 - The state bucket is kept. Delete it by hand only when the stack is gone for good.

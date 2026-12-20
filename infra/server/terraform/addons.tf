@@ -122,7 +122,7 @@ data "aws_iam_policy_document" "cert_manager" {
   statement {
     sid       = "ChallengeRecordOnly"
     actions   = ["route53:ChangeResourceRecordSets"]
-    resources = [local.zone_arn]
+    resources = [local.cloud_zone.arn]
 
     condition {
       test     = "ForAllValues:StringEquals"
@@ -140,7 +140,7 @@ data "aws_iam_policy_document" "cert_manager" {
   statement {
     sid       = "ListZoneRecords"
     actions   = ["route53:ListResourceRecordSets"]
-    resources = [local.zone_arn]
+    resources = [local.cloud_zone.arn]
   }
 
   statement {

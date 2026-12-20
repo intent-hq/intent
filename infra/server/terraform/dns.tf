@@ -1,38 +1,53 @@
-# If the parent domain is not on Route53, this stack creates the staging zone
-# and outputs its name servers for a human to delegate (README.md, step 2).
+# intentapp.dev is on Cloudflare. This stack creates Route53 zones for the
+# names it serves and outputs their name servers; a person delegates each zone
+# once with NS records in Cloudflare (README.md, step 2). Staging puts both
+# names in one zone (staging.intentapp.dev); production can delegate
+# cloud.intentapp.dev and accounts.intentapp.dev as two zones.
+
+locals {
+  zone_names = toset([var.cloud_zone_name, var.accounts_zone_name])
+}
 
 resource "aws_route53_zone" "this" {
-  count = var.create_dns_zone ? 1 : 0
+  for_each = var.create_dns_zones ? local.zone_names : toset([])
 
-  name          = var.dns_zone_name
+  name          = each.value
   comment       = "Intent ${var.environment} server stack"
   force_destroy = false
 }
 
 data "aws_route53_zone" "existing" {
-  count = var.create_dns_zone ? 0 : 1
+  for_each = var.create_dns_zones ? toset([]) : local.zone_names
 
-  name         = var.dns_zone_name
+  name         = each.value
   private_zone = false
 }
 
 locals {
-  zone_id  = var.create_dns_zone ? aws_route53_zone.this[0].zone_id : data.aws_route53_zone.existing[0].zone_id
-  zone_arn = var.create_dns_zone ? aws_route53_zone.this[0].arn : data.aws_route53_zone.existing[0].arn
+  zones = var.create_dns_zones ? {
+    for n, z in aws_route53_zone.this : n => { id = z.zone_id, arn = z.arn }
+    } : {
+    for n, z in data.aws_route53_zone.existing : n => { id = z.zone_id, arn = z.arn }
+  }
+  cloud_zone    = local.zones[var.cloud_zone_name]
+  accounts_zone = local.zones[var.accounts_zone_name]
 }
 
-resource "terraform_data" "dns_names_in_zone" {
+resource "terraform_data" "dns_names_in_zones" {
   lifecycle {
     precondition {
-      condition     = endswith(var.cloud_domain, ".${var.dns_zone_name}") && endswith(var.accounts_domain, ".${var.dns_zone_name}")
-      error_message = "cloud_domain and accounts_domain must both be inside dns_zone_name."
+      condition = (
+        (var.cloud_domain == var.cloud_zone_name || endswith(var.cloud_domain, ".${var.cloud_zone_name}")) &&
+        (var.accounts_domain == var.accounts_zone_name || endswith(var.accounts_domain, ".${var.accounts_zone_name}"))
+      )
+      error_message = "cloud_domain must be in cloud_zone_name and accounts_domain in accounts_zone_name."
     }
   }
 }
 
 # Tenants: <tenant_id>.<cloud_domain> -> router NLB.
 resource "aws_route53_record" "cloud_wildcard" {
-  zone_id = local.zone_id
+  zone_id = local.cloud_zone.id
   name    = "*.${var.cloud_domain}"
   type    = "A"
 
@@ -44,7 +59,7 @@ resource "aws_route53_record" "cloud_wildcard" {
 }
 
 resource "aws_route53_record" "accounts" {
-  zone_id = local.zone_id
+  zone_id = local.accounts_zone.id
   name    = var.accounts_domain
   type    = "A"
 
@@ -73,7 +88,7 @@ resource "aws_route53_record" "accounts_cert_validation" {
     for o in aws_acm_certificate.accounts.domain_validation_options : o.domain_name => o
   }
 
-  zone_id         = local.zone_id
+  zone_id         = local.accounts_zone.id
   name            = each.value.resource_record_name
   type            = each.value.resource_record_type
   records         = [each.value.resource_record_value]

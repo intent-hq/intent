@@ -1,11 +1,16 @@
 output "name_servers" {
-  description = "Name servers of the created zone. Add them as NS records for dns_zone_name in the parent domain's DNS (README.md, step 2). Empty when the zone already existed."
-  value       = var.create_dns_zone ? aws_route53_zone.this[0].name_servers : []
+  description = "Name servers of each created zone, by zone name. Add them as NS records for that name in Cloudflare (README.md, step 2). Empty when the zones already existed."
+  value       = { for n, z in aws_route53_zone.this : n => z.name_servers }
 }
 
-output "dns_zone_id" {
-  description = "Route53 zone id holding the tenant wildcard and accounts record."
-  value       = local.zone_id
+output "cloud_zone_id" {
+  description = "Route53 zone id holding the tenant wildcard (cert-manager Route53 solver)."
+  value       = local.cloud_zone.id
+}
+
+output "accounts_zone_id" {
+  description = "Route53 zone id holding the accounts record."
+  value       = local.accounts_zone.id
 }
 
 output "cluster_name" {

@@ -111,13 +111,25 @@ variable "node_max_size" {
 
 # --- Public endpoints and DNS -------------------------------------------------
 
-variable "dns_zone_name" {
-  description = "Route53 zone that holds the tenant wildcard and the accounts record, e.g. staging.intentapp.dev."
+variable "cloud_zone_name" {
+  description = <<-EOT
+    Route53 zone holding the tenant wildcard *.<cloud_domain>. Staging:
+    staging.intentapp.dev (shared with accounts). Production: cloud.intentapp.dev,
+    delegated from Cloudflare on its own.
+  EOT
   type        = string
 }
 
-variable "create_dns_zone" {
-  description = "Create dns_zone_name as a new public hosted zone (then delegate it with the name_servers output). False looks up an existing zone."
+variable "accounts_zone_name" {
+  description = <<-EOT
+    Route53 zone holding <accounts_domain>. May equal cloud_zone_name (one zone,
+    one delegation). Production: accounts.intentapp.dev, delegated on its own.
+  EOT
+  type        = string
+}
+
+variable "create_dns_zones" {
+  description = "Create the zones as new public hosted zones (then delegate each with the name_servers output). False looks up existing zones."
   type        = bool
   default     = true
 }

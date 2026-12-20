@@ -2,10 +2,12 @@
 environment = "staging"
 region      = "us-east-2"
 
-dns_zone_name   = "staging.intentapp.dev"
-create_dns_zone = true
-cloud_domain    = "cloud.staging.intentapp.dev"
-accounts_domain = "accounts.staging.intentapp.dev"
+# One Route53 zone for both names, delegated once from Cloudflare.
+cloud_zone_name    = "staging.intentapp.dev"
+accounts_zone_name = "staging.intentapp.dev"
+create_dns_zones   = true
+cloud_domain       = "cloud.staging.intentapp.dev"
+accounts_domain    = "accounts.staging.intentapp.dev"
 
 # Fill in from the PlanetScale dashboard (Settings -> Private connections)
 # before the first apply that should reach the databases. One entry per
