@@ -592,7 +592,6 @@ class StallTargetTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
 class StallHaltTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
     def test_halting_the_stalls_before_an_early_stop_is_not_a_helper_failure(self):
         # An early stop halts the stalls first, so nextest's SIGTERM reaches running tests.
         with tempfile.TemporaryDirectory() as record:
@@ -606,6 +605,7 @@ class StallHaltTests(unittest.TestCase):
             self.assertEqual(stall.failures, [])
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
 class StallProcessTests(unittest.TestCase):
     def tree(self):
         root = subprocess.Popen([sys.executable, "-c", TREE], stdout=subprocess.PIPE, text=True)
