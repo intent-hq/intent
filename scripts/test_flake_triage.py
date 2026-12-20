@@ -368,7 +368,7 @@ else:
         failed_iterations = max(failed_iterations, int(failed))
         if int(failed):
             failures["src/lib.rs:7"] = failures.get("src/lib.rs:7", 0) + int(failed)
-            status = 1
+            status = 100  # nextest's exit when a test failed
 summary = {"iterations": 0 if status == 4 else count, "failed_iterations": failed_iterations,
            "by_test": by_test, "failures": failures, "stress_count": count, "exit_code": status,
            "load": args.get("LOAD") == "1", "stall": args.get("STALL") == "1", "stalls": 0,
@@ -784,7 +784,8 @@ class EndToEndTests(unittest.TestCase):
         self.push("main", f"{pr}:refs/pull/7/head")
         git(self.src, "checkout", "-q", "--detach", old)
         result, calls = self.triage("--pr", "7", "--filterset", "test(=list_race)",
-                                    "--stress-arg", "COUNT=200", "--stress-arg", "LOAD=1")
+                                    "--stress-arg", "COUNT=200", "--stress-arg", "LOAD=1",
+                                    "--stress-arg", "MAX_MINUTES=30")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.verdict_line(result), "[flake-triage] verdict: fails on main")
         stress = self.stress_calls(calls)
@@ -800,6 +801,10 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn("E=test(=list_race)", argv)
             self.assertIn("COUNT=200", argv)
             self.assertIn("LOAD=1", argv)
+            # Per-test rates compare fixed sample sizes: no early stop unless asked.
+            self.assertIn("MAX_FAILS=all", argv)
+            self.assertIn("MAX_MINUTES=30", argv)
+            self.assertNotIn("MAX_MINUTES=0", argv)
             self.assertIn(f"GATE_CACHE_DIR={self.cache}", argv)
             self.assertIsNone(call["makeflags"], "the outer make's variables must not leak into the stress run")
             self.assertIsNone(call["level"])

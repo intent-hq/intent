@@ -139,6 +139,28 @@ class TallyTests(unittest.TestCase):
         self.assertIn("WARNING: nextest reported 2 iterations with 1 failed",
                       stress.summary_line("s", drifted, "LOAD=0"))
 
+    def test_runs_killed_by_an_early_stop_are_not_counted(self):
+        result = stress_tally("        FAIL [   0.002s] [1/3] (1/2) probe flaky\n"
+                              "        PASS [   0.002s] [1/3] (2/2) probe stable\n")
+        self.assertEqual(result.failed, 1)
+        result.cut()
+        for line in ("  Cancelling due to signal: 3 tests still running\n",
+                     "     SIGTERM [   1.092s] [2/3] (1/2) probe flaky\n",
+                     "        PASS [   0.400s] [2/3] (2/2) probe stable\n",
+                     # A real result read after the cut (buffered, or finished during the drain) still counts.
+                     "        FAIL [   0.002s] [3/3] (2/2) probe stable\n",
+                     "     SIGKILL [   9.000s] [3/3] (1/2) probe flaky\n",
+                     "     Summary [   4.135s] 3/3 stress run iterations: 1 passed; cancelled due to signal\n",
+                     "        FAIL [   0.002s] [1/3] (1/2) probe flaky\n",
+                     "     SIGTERM [   1.092s] [2/3] (1/2) probe flaky\n"):
+            result.feed(line)
+        counts = result.counts()
+        self.assertEqual((counts["passed"], counts["failed"], counts["iterations"]), (2, 2, 3))
+        self.assertEqual(result.cancelled, {(2, "probe", "flaky"), (3, "probe", "flaky")})
+        stopped = stress.summary_line("s", counts, "LOAD=0", 0, stopped="MAX_FAILS=1 reached")
+        self.assertIn("; stopped early: MAX_FAILS=1 reached", stopped)
+        self.assertNotIn("WARNING", stopped, "nextest's own totals include the cancelled iteration")
+
     def test_unfinished_run_is_flagged(self):
         line = stress.summary_line("s", tally(""), "LOAD=0", None)
         self.assertTrue(line.endswith("; ERROR: the run did not complete (see the error above)"), line)
@@ -194,6 +216,87 @@ class LoadCoresTests(unittest.TestCase):
                 self.assertEqual(os.sched_getaffinity(process.pid), {core}, process.args)
                 self.assertIsNone(process.poll())
         self.assertGreater(len(os.sched_getaffinity(0)), 1, "the runner itself is never pinned")
+
+    @unittest.skipUnless(hasattr(os, "getpriority"), "needs process priorities")
+    def test_load_workers_run_at_the_requested_niceness(self):
+        own = os.getpriority(os.PRIO_PROCESS, 0)
+        with tempfile.TemporaryDirectory() as scratch, \
+                stress.stress_load(2, Path(scratch), nice=7) as processes:
+            for process in processes:
+                self.assertEqual(os.getpriority(os.PRIO_PROCESS, process.pid), max(own, 7), process.args)
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), own, "the runner itself keeps its priority")
+
+    @unittest.skipUnless(Path("/proc/self/io").is_file(), "reads /proc/<pid>/io")
+    def test_the_fsync_writer_stays_under_its_rate(self):
+        # One unthrottled writer took 249 MB/s of a shared host's 374 MB/s.
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.object(stress, "LOAD_IO_CHUNK_MB", 1), \
+                stress.stress_load(0, Path(scratch), io_mbps=2) as processes:
+            time.sleep(1.5)
+            written = int(next(line.split()[1] for line in Path(f"/proc/{processes[0].pid}/io").read_text()
+                               .splitlines() if line.startswith("wchar")))
+            self.assertIsNone(processes[0].poll())
+        self.assertGreaterEqual(written, 1 << 20, "the writer still writes")
+        self.assertLessEqual(written, 5 << 20, "2 MB/s for 1.5 s, plus one chunk of slack")
+
+
+class CoreClaimTests(unittest.TestCase):
+    """Concurrent LOAD=1 runs take disjoint CPUs instead of stacking on one set."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.locks = Path(temporary.name) / "cpus"
+
+    def claim(self, count, allowed=tuple(range(8)), owner="run"):
+        claim = stress.claim_cores(self.locks, count, list(allowed), owner)
+        if claim is not None:
+            self.addCleanup(claim.release)
+        return claim
+
+    def test_runs_take_disjoint_cores_from_the_top_half_then_none(self):
+        first, second = self.claim(2, owner="first"), self.claim(2, owner="second")
+        self.assertEqual((first.cores, second.cores), ([6, 7], [4, 5]))
+        self.assertIsNone(self.claim(2), "the lower half stays with the rest of the host")
+        first.release()
+        self.assertEqual(self.claim(2).cores, [6, 7], "a released claim frees its cores")
+
+    def test_a_claim_larger_than_half_the_host_uses_the_top_cores(self):
+        self.assertEqual(self.claim(6).cores, [2, 3, 4, 5, 6, 7])
+        self.assertIsNone(self.claim(1))
+
+    def test_a_dead_runner_frees_its_cores(self):
+        child = subprocess.run([sys.executable, "-c", (
+            "import sys; sys.path.insert(0, sys.argv[1]); import nextest_stress as s; "
+            "from pathlib import Path; assert s.claim_cores(Path(sys.argv[2]), 4, list(range(8)), 'dead')"),
+            str(HERE), str(self.locks)], check=False)
+        self.assertEqual(child.returncode, 0)
+        self.assertEqual(self.claim(4).cores, [4, 5, 6, 7])
+
+    def test_holders_are_named(self):
+        self.claim(4, owner="flake-triage main")
+        holders = stress.core_holders(self.locks, list(range(8)))
+        self.assertEqual(len(holders), 1)
+        self.assertIn(f"pid {os.getpid()}", holders[0])
+        self.assertIn("flake-triage main", holders[0])
+
+    def test_waiting_runs_report_the_holders_and_start_once_cores_free_up(self):
+        holder = self.claim(4, owner="other workspace")
+        messages, sleeps = [], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                holder.release()
+        claim = stress.wait_for_cores(self.locks, 4, list(range(8)), "mine", "test-stress",
+                                      say=messages.append, sleep=sleep)
+        self.addCleanup(claim.release)
+        self.assertEqual(claim.cores, [4, 5, 6, 7])
+        self.assertEqual(len(sleeps), 3)
+        self.assertEqual(len(messages), 2, messages)
+        self.assertIn("waiting for 4 free CPUs among 4-7", messages[0])
+        self.assertIn("other workspace", messages[0])
+        self.assertIn("got CPUs 4-7 after", messages[1])
 
     def test_colored_single_test_output_from_a_pty_is_parsed(self):
         # Captured from make test-stress under a ws.script PTY (nextest 0.9.143):
@@ -488,6 +591,21 @@ class StallTargetTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
+class StallHaltTests(unittest.TestCase):
+    def test_halting_the_stalls_before_an_early_stop_is_not_a_helper_failure(self):
+        # An early stop halts the stalls first, so nextest's SIGTERM reaches running tests.
+        with tempfile.TemporaryDirectory() as record:
+            stall = stress.Stall(50, 100, Path(record))
+            root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.addCleanup(root.kill)
+            with stall.attach(root.pid) as helper:
+                stall.halt()
+                self.assertIsNotNone(helper.poll(), "the helper exited")
+                time.sleep(0.2)
+            self.assertEqual(stall.failures, [])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
 class StallProcessTests(unittest.TestCase):
     def tree(self):
         root = subprocess.Popen([sys.executable, "-c", TREE], stdout=subprocess.PIPE, text=True)
@@ -605,7 +723,8 @@ import json, os, sys
 with open(os.environ["FAKE_CARGO_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "fixture": os.environ.get("FIXTURE"),
                           "callback_fixture": os.environ.get("INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"),
-                          "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None}) + "\\n")
+                          "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+                          "nice": os.getpriority(os.PRIO_PROCESS, 0) if hasattr(os, "getpriority") else None}) + "\\n")
 if sys.argv[2:4] == ["run", "--help"]:
     print(os.environ.get("FAKE_CARGO_HELP", "--retries <N>\\n--stress-count <COUNT>"))
 elif sys.argv[2] == "list":
@@ -636,6 +755,16 @@ elif sys.argv[2] == "run":
             status = "TIMEOUT"
         output = output.replace("STATUS", status)
     sys.stderr.write(output)
+    if os.environ.get("FAKE_CARGO_ON_TERM"):
+        # Keep running until the runner stops it, then report like nextest.
+        import signal
+        def on_term(*_):
+            sys.stderr.write(os.environ["FAKE_CARGO_ON_TERM"])
+            sys.stderr.flush()
+            os._exit(100)
+        signal.signal(signal.SIGTERM, on_term)
+        sys.stderr.flush()
+        time.sleep(30)
     sys.exit(int(os.environ.get("FAKE_CARGO_EXIT", "0")))
 """
 
@@ -685,7 +814,7 @@ class RunStressTests(unittest.TestCase):
             intentd_identity=gate.intentd_identity)
 
     def run_stress(self, output, exit_code=0, help_text=None, sleep=0, test_code="", listed=ONE_TEST,
-                   callback_identity=None, **overrides):
+                   callback_identity=None, on_term="", **overrides):
         args = SimpleNamespace(label="test-stress", repo_root=str(self.root),
                                intentd_dir="packages/intentd", cache_dir=str(self.cache),
                                filterset="test(/it's $/)", stress_count=3, load="0",
@@ -693,7 +822,7 @@ class RunStressTests(unittest.TestCase):
                                build_jobs="2", test_threads="5", features=None)
         vars(args).update(overrides)
         stdout = io.StringIO()
-        fake = {"FAKE_CARGO_OUTPUT": output, "FAKE_CARGO_EXIT": str(exit_code),
+        fake = {"FAKE_CARGO_OUTPUT": output, "FAKE_CARGO_EXIT": str(exit_code), "FAKE_CARGO_ON_TERM": on_term,
                 "FAKE_CARGO_SLEEP": str(sleep), "FAKE_CARGO_TEST": test_code, "FAKE_CARGO_LISTING": listed}
         if help_text is not None:
             fake["FAKE_CARGO_HELP"] = help_text
@@ -825,6 +954,68 @@ class RunStressTests(unittest.TestCase):
         self.assertIn(f"run on CPUs {allowed[-1]} (1 of {len(allowed)}) so other workspaces keep the rest", stdout)
         summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
         self.assertEqual((summary["load_cpus"], summary["load_cores"]), (2, allowed[-1:]))
+
+    @unittest.skipUnless(hasattr(os, "getpriority"), "needs process priorities")
+    def test_the_tests_under_stress_run_below_interactive_agents(self):
+        # intentd runs agent CLIs at nice 5; the run's tests and load used to outrank them.
+        text = "".join(f"        PASS [   0.002s] [{i}/3] (1/1) probe one\n" for i in (1, 2, 3))
+        own = os.getpriority(os.PRIO_PROCESS, 0)
+        for nice, expected in ((None, max(own, stress.DEFAULT_NICE)), (0, own), (15, max(own, 15))):
+            with self.subTest(nice=nice):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.cache, ignore_errors=True)
+                status, stdout, calls = self.run_stress(text, nice=nice)
+                self.assertEqual(status, 0, stdout)
+                self.assertEqual(calls[1]["nice"], own, "the build keeps the caller's priority")
+                self.assertEqual(calls[2]["nice"], expected)
+                summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
+                self.assertEqual(summary["nice"], expected)
+
+    def test_max_fails_stops_the_run_and_ignores_the_tests_the_stop_killed(self):
+        output = ("        FAIL [   0.002s] [1/50] (1/2) probe one\n"
+                  "        PASS [   0.002s] [1/50] (2/2) probe two\n"
+                  "        FAIL [   0.002s] [2/50] (1/2) probe one\n")
+        on_term = ("     SIGTERM [   0.300s] [2/50] (2/2) probe two\n"
+                   "     Summary [   0.400s] 2/50 stress run iterations: 0 passed, 2 failed; cancelled due to signal\n")
+        started = time.monotonic()
+        status, stdout, _ = self.run_stress(output, stress_count=50, max_fails="2", on_term=on_term)
+        self.assertLess(time.monotonic() - started, 20, "the runner stopped nextest")
+        self.assertEqual(status, 100)
+        self.assertIn("2/50 iterations (2 failed), 2 tests, LOAD=0, STALL=0: 1 passed, 2 failed", stdout)
+        self.assertIn("; stopped early: MAX_FAILS=2 reached", stdout)
+        self.assertNotIn("SIGTERM ×", stdout, "the test the stop killed is not a failure")
+        summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
+        self.assertEqual((summary["stopped"], summary["max_fails"], summary["failed"]), ("max_fails", 2, 2))
+
+    def test_the_time_budget_stops_a_clean_run_as_incomplete(self):
+        # Agents read the exit code: 40/200 clean iterations is not the proof COUNT=200 asked for.
+        output = "        PASS [   0.002s] [1/200] (1/1) probe one\n"
+        on_term = ("  Cancelling due to signal: 1 test still running\n"
+                   "     SIGTERM [   1.092s] [2/200] (1/1) probe one\n")
+        with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
+            status, stdout, _ = self.run_stress(output, stress_count=200, max_minutes=1, on_term=on_term)
+        self.assertEqual(status, stress.INCOMPLETE_EXIT, stdout)
+        self.assertIn("1/200 iterations (0 failed), 1 test, LOAD=0, STALL=0: 1 passed, 0 failed", stdout)
+        self.assertIn("; stopped early: MAX_MINUTES=1 time budget", stdout)
+        self.assertIn("INCOMPLETE: no failure in 1 of 200 iterations", stdout)
+        summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
+        self.assertEqual((summary["stopped"], summary["exit_code"]), ("time_budget", stress.INCOMPLETE_EXIT))
+
+    def test_a_budget_that_fires_before_any_result_is_incomplete_not_unparsed(self):
+        on_term = "     SIGTERM [  30.000s] [1/200] (1/1) probe one\n"
+        with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
+            status, stdout, _ = self.run_stress("", stress_count=200, max_minutes=1, on_term=on_term)
+        self.assertEqual(status, stress.INCOMPLETE_EXIT, stdout)
+        self.assertNotIn("no test status line was recognised", stdout)
+
+    def test_a_real_failure_read_after_the_time_budget_fails_the_run(self):
+        output = "        PASS [   0.002s] [1/200] (1/1) probe one\n"
+        on_term = ("        FAIL [   0.010s] [2/200] (1/1) probe one\n"
+                   "  stderr ───\n    thread 'one' panicked at src/lib.rs:4:1:\n    boom\n")
+        with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
+            status, stdout, _ = self.run_stress(output, stress_count=200, max_minutes=1, on_term=on_term)
+        self.assertEqual(status, 100, stdout)
+        self.assertIn("1 passed, 1 failed; failures: src/lib.rs:4 ×1; stopped early: MAX_MINUTES=1", stdout)
 
     def test_without_load_nothing_is_pinned(self):
         status, _, calls = self.run_stress(OUTPUT, exit_code=100, load_cores="1")
@@ -1120,7 +1311,14 @@ class ArgumentTests(unittest.TestCase):
         _, run_stress, _ = self.main("--filterset", "test(/a/)", "--stress-count", "2", "--load-cores", "all")
         self.assertEqual(run_stress.call_args.args[0].load_cores, "all")
         _, run_stress, _ = self.main("--filterset", "test(/a/)", "--stress-count", "2")
-        self.assertIsNone(run_stress.call_args.args[0].load_cores)
+        args = run_stress.call_args.args[0]
+        self.assertIsNone(args.load_cores)
+        self.assertEqual((args.max_fails, args.max_minutes, args.nice, args.load_io_mbps), (None,) * 4,
+                         "the runner owns the defaults")
+        _, run_stress, _ = self.main("--filterset", "test(/a/)", "--stress-count", "2", "--max-fails", "all",
+                                     "--max-minutes", "0", "--nice", "19", "--load", "1", "--load-io-mbps", "0")
+        args = run_stress.call_args.args[0]
+        self.assertEqual((args.max_fails, args.max_minutes, args.nice, args.load_io_mbps), ("all", 0, 19, 0))
 
     def test_stall_options_dispatch_and_need_linux(self):
         argv = ("--filterset", "test(/a/)", "--stress-count", "2", "--stall", "1",
@@ -1152,7 +1350,16 @@ class ArgumentTests(unittest.TestCase):
                                "invalid choice"),
                               (("--filterset", "test(/a/)", "--stress-count", "2", "--stall-every-ms", "0"),
                                "positive integer"),
-                              (("--filterset", " ", "--stress-count", "2"), "filterset expression")):
+                              (("--filterset", " ", "--stress-count", "2"), "filterset expression"),
+                              (("--filterset", "test(/a/)", "--max-fails", "3"), "need --stress-count"),
+                              (("--filterset", "test(/a/)", "--stress-count", "2", "--max-fails", "0"),
+                               "positive integer"),
+                              (("--filterset", "test(/a/)", "--stress-count", "2", "--max-minutes", "-1"),
+                               "integer from 0"),
+                              (("--filterset", "test(/a/)", "--stress-count", "2", "--nice", "20"),
+                               "integer from 0 to 19"),
+                              (("--filterset", "test(/a/)", "--stress-count", "2", "--load-io-mbps", "x"),
+                               "integer from 0")):
             with self.subTest(argv=argv):
                 status, run_stress, stderr = self.main(*argv)
                 self.assertEqual(status, 2)

@@ -2528,6 +2528,20 @@ def positive_int(value: str) -> int:
     return int(value)
 
 
+def count_or_all(value: str) -> int | str:
+    """MAX_FAILS: 'all' or a positive integer."""
+    return value if value == "all" else positive_int(value)
+
+
+def bounded_int(low: int, high: int | None = None):
+    def parse(value: str) -> int:
+        if not re.fullmatch(r"[0-9]+", value) or (high is not None and int(value) > high):
+            raise argparse.ArgumentTypeError(
+                f"expected an integer from {low}{f' to {high}' if high is not None else ' up'}, got {value!r}")
+        return int(value)
+    return parse
+
+
 def cores_or_all(value: str) -> str:
     """LOAD_CORES: 'all' or a positive integer, kept as text for nextest_stress."""
     if value == "all":
@@ -2667,9 +2681,21 @@ def main() -> int:
     parser.add_argument("--stall-every-ms", type=positive_int, metavar="MS",
                         help="stress mode: mean gap between --stall 1 pauses, drawn uniformly "
                         "from half to 1.5x (default: 2000)")
+    parser.add_argument("--max-fails", type=count_or_all, metavar="N|all",
+                        help="stress mode: stop once N test runs failed (default: 10), or 'all' to run every "
+                        "iteration")
+    parser.add_argument("--max-minutes", type=bounded_int(0), metavar="N",
+                        help="stress mode: stop the run after N minutes (default: 60; 0: no limit)")
+    parser.add_argument("--nice", type=bounded_int(0, 19), metavar="N",
+                        help="stress mode: run the tests and the load at niceness N (default: 10), below "
+                        "intentd's agents (5); 0 keeps the caller's")
+    parser.add_argument("--load-io-mbps", type=bounded_int(0), metavar="N",
+                        help="stress mode: hold the --load 1 fsync writer to N MB/s (default: 32; 0: unbounded)")
     args = parser.parse_args()
     stall_options = args.stall != "0" or args.stall_ms is not None or args.stall_every_ms is not None
-    load_options = args.load != "0" or args.load_cpus is not None or args.load_cores is not None
+    load_options = (args.load != "0" or args.load_cpus is not None or args.load_cores is not None
+                    or args.load_io_mbps is not None)
+    stop_options = args.max_fails is not None or args.max_minutes is not None or args.nice is not None
     if args.features is not None and args.filterset is None:
         parser.error("--features needs --filterset")
     if args.extra_filterset is not None:
@@ -2679,8 +2705,9 @@ def main() -> int:
             parser.error("--extra-filterset cannot be combined with --stress-count")
         if not args.extra_filterset.strip():
             parser.error("--extra-filterset needs a nextest filterset expression")
-    if args.stress_count is None and (load_options or stall_options):
-        parser.error("--load, --load-cpus, --load-cores and the --stall options need --stress-count")
+    if args.stress_count is None and (load_options or stall_options or stop_options):
+        parser.error("--load, --load-cpus, --load-cores, --load-io-mbps, --max-fails, --max-minutes, --nice "
+                     "and the --stall options need --stress-count")
     if args.stress_count is not None:
         if args.filterset is None or args.plan:
             parser.error("--stress-count needs --filterset and cannot be combined with --plan")
