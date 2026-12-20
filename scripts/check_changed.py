@@ -289,11 +289,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             exec_cmd = clippy_cmd
         try:
-            clippy_run = subprocess.run(exec_cmd, cwd=str(intentd_dir), env=env, check=False)
+            returncode = shared_build_dir.run_command(
+                exec_cmd, env, target="check-changed", cwd=str(intentd_dir),
+            )
         except OSError as error:
             return die(2, f"cannot run cargo clippy: {error}")
-        if clippy_run.returncode != 0:
-            return clippy_run.returncode
+        if returncode != 0:
+            return returncode
     return 0
 
 

@@ -25,8 +25,16 @@ vendored path crates by their vendor/ content hash:
 3. On Windows (os.name == "nt"), falls back to Cargo's native
    `{workspace-path-hash}` build-dir template.
 
+On Linux the command runs as a child while the wrapper watches /proc/locks.
+When the child blocks on another worktree's `<build-dir>/<profile>/.cargo-build-lock`,
+it prints the holder (PID, make target, worktree, age) and the wait time after
+LOCK_WAIT_GRACE seconds (5) and then every LOCK_WAIT_REPORT seconds (60),
+fallbacks after LOCK_WAIT_HINT minutes (10), and
+stops the command with exit 75 once LOCK_WAIT_MAX minutes (unset: never) pass.
+LOCK_WAIT_WATCH=0 restores the plain exec.
+
 Modes:
-  shared_build_dir.py --intentd-dir DIR [--build-dir DIR] -- CMD [ARGS...]
+  shared_build_dir.py --intentd-dir DIR [--build-dir DIR] [--target NAME] -- CMD [ARGS...]
   shared_build_dir.py --cargo-shim --wrapper-dir DIR -- [CARGO_ARGS...]
 """
 from __future__ import annotations
@@ -37,8 +45,10 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import uuid
 
 SCRIPT_PATH = Path(__file__).resolve()
@@ -50,6 +60,12 @@ SHIM_MARKER = "# intent-shared-build-dir-cargo-shim"
 PASSTHROUGH_WRAPPER_NAME = "rustc-workspace-wrapper"
 PASSTHROUGH_WRAPPER_BODY = "#!/bin/sh\nexec \"$@\"\n"
 VENDOR_SKIP_DIRS = frozenset({".git", "target"})
+BUILD_LOCK_NAME = ".cargo-build-lock"
+LOCK_TAG = "[build-dir-lock]"
+LOCK_GAVE_UP_EXIT = 75
+TARGET_ENV = "INTENT_BUILD_LOCK_TARGET"
+WORKTREE_ENV = "INTENT_BUILD_LOCK_WORKTREE"
+WATCHER_ENV = "INTENT_BUILD_LOCK_WATCHER"
 
 
 def _is_windows() -> bool:
@@ -262,6 +278,7 @@ def prepare_env(
         return result
 
     canonical_intentd = Path(os.path.realpath(str(intentd_dir)))
+    result[WORKTREE_ENV] = str(canonical_intentd)
     vendor_key = compute_vendor_key(canonical_intentd)
     effective_build_dir = base_dir / f"v-{vendor_key}" if vendor_key else base_dir
 
@@ -391,6 +408,327 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
     return 127
 
 
+def _env_minutes(env: dict[str, str], name: str) -> float | None:
+    try:
+        value = float(env.get(name, "").strip())
+    except ValueError:
+        return None
+    return value * 60 if value > 0 else None
+
+
+def _env_seconds(env: dict[str, str], name: str, default: float, *, allow_zero: bool = False) -> float:
+    try:
+        value = float(env.get(name, "").strip())
+    except ValueError:
+        return default
+    return value if value > 0 or (allow_zero and value == 0) else default
+
+
+def _exit_status(code: int, *, reraise: bool) -> int:
+    """Shell-style status; with reraise, die of the child's signal as the old exec did."""
+    if code >= 0:
+        return code
+    if reraise:
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    return 128 - code
+
+
+def _die_with_parent(parent: int):
+    """preexec_fn: SIGTERM the child if the wrapper dies, as killing the exec'd PID used to."""
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, OSError, AttributeError):
+        return None
+
+    def arm() -> None:
+        prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    return arm
+
+
+def _fmt_duration(seconds: float) -> str:
+    hours, rest = divmod(max(0, int(seconds)), 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _proc_read(pid: int, name: str) -> bytes | None:
+    try:
+        with open(f"/proc/{pid}/{name}", "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _proc_stat_fields(pid: int) -> list[bytes] | None:
+    raw = _proc_read(pid, "stat")
+    if raw is None or b")" not in raw:
+        return None
+    # Fields after the parenthesised comm: state, ppid, ..., starttime (index 19).
+    return raw.rsplit(b")", 1)[1].split()
+
+
+def _is_descendant(pid: int, ancestor: int) -> bool:
+    for _ in range(64):
+        if pid == ancestor:
+            return True
+        fields = _proc_stat_fields(pid)
+        if not fields or len(fields) < 2:
+            return False
+        pid = int(fields[1])
+        if pid <= 1:
+            return False
+    return False
+
+
+def _read_flocks() -> list[tuple[str, bool, int, int]]:
+    """(lock id, is a blocked waiter, pid, inode) for every FLOCK row in /proc/locks."""
+    try:
+        with open("/proc/locks", encoding="ascii", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        lock_id, rest = parts[0], parts[1:]
+        waiting = rest[0] == "->"
+        if waiting:
+            rest = rest[1:]
+        if len(rest) < 5 or rest[0] != "FLOCK":
+            continue
+        try:
+            rows.append((lock_id, waiting, int(rest[3]), int(rest[4].rsplit(":", 1)[1])))
+        except (ValueError, IndexError):
+            continue
+    return rows
+
+
+def _subdirs(path: Path) -> list[Path]:
+    try:
+        return [entry for entry in path.iterdir() if not entry.name.startswith(".") and entry.is_dir()]
+    except OSError:
+        return []
+
+
+def _build_locks(lock_root: Path) -> dict[int, Path]:
+    """Inode -> lock path for `<root>/<profile>/` and, with --target, `<root>/<triple>/<profile>/`."""
+    locks: dict[int, Path] = {}
+    for entry in _subdirs(lock_root):
+        lock = entry / BUILD_LOCK_NAME
+        try:
+            locks[os.stat(lock).st_ino] = lock
+            continue
+        except OSError:
+            pass
+        for profile in _subdirs(entry):
+            lock = profile / BUILD_LOCK_NAME
+            try:
+                locks[os.stat(lock).st_ino] = lock
+            except OSError:
+                continue
+    return locks
+
+
+def find_blocked(lock_root: Path, root_pid: int) -> list[tuple[int, int, Path]]:
+    """(waiter pid, holder pid or 0, lock path) for root_pid's descendants blocked on a build-dir lock."""
+    locks = _build_locks(lock_root)
+    if not locks:
+        return []
+    rows = _read_flocks()
+    holders = {lock_id: pid for lock_id, waiting, pid, _ in rows if not waiting}
+    return [
+        (pid, holders.get(lock_id, 0), locks[inode])
+        for lock_id, waiting, pid, inode in rows
+        if waiting and inode in locks and _is_descendant(pid, root_pid)
+    ]
+
+
+def _process_age(pid: int) -> float | None:
+    fields = _proc_stat_fields(pid)
+    try:
+        with open("/proc/uptime", encoding="ascii") as handle:
+            uptime = float(handle.read().split()[0])
+        start_ticks = int(fields[19]) if fields and len(fields) > 19 else None
+    except (OSError, ValueError, IndexError):
+        return None
+    if start_ticks is None:
+        return None
+    return uptime - start_ticks / os.sysconf("SC_CLK_TCK")
+
+
+def describe_holder(pid: int) -> str:
+    if pid <= 0:
+        return "held by a process /proc/locks does not name"
+    raw_cmd = _proc_read(pid, "cmdline")
+    if not raw_cmd:
+        return f"held by PID {pid} (exited)"
+    environ = {}
+    for item in (_proc_read(pid, "environ") or b"").split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            environ[os.fsdecode(key)] = os.fsdecode(value)
+    worktree = environ.get(WORKTREE_ENV)
+    if not worktree:
+        try:
+            worktree = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            worktree = "unknown"
+    argv = [os.fsdecode(arg) for arg in raw_cmd.split(b"\0") if arg]
+    shown = [os.path.basename(argv[0])]
+    for arg in argv[1:]:
+        if arg.startswith("--config") or arg == "--" or len(shown) >= 5:
+            break
+        arg = " ".join(arg.split())
+        shown.append(arg if len(arg) <= 40 else arg[:39] + "…")
+    details = [f"worktree {worktree}", " ".join(shown)]
+    if environ.get(TARGET_ENV):
+        details.insert(0, f"target {environ[TARGET_ENV]}")
+    age = _process_age(pid)
+    running = f", running {_fmt_duration(age)}" if age is not None else ""
+    return f"held by PID {pid}{running} ({', '.join(details)})"
+
+
+def _lock_say(message: str) -> None:
+    print(f"{LOCK_TAG} {message}", file=sys.stderr, flush=True)
+
+
+def _lock_hint(target: str, env: dict[str, str]) -> str:
+    rerun = f"SHARED_BUILD_DIR=0 make {target}" if target != "cargo" else "SHARED_BUILD_DIR=0"
+    give_up = "" if env.get("LOCK_WAIT_MAX", "").strip() else " Set LOCK_WAIT_MAX=<minutes> to give up on its own."
+    return (
+        "Another worktree still holds the lock. Fallbacks: run scoped tests with "
+        "make test-select E='<filterset>' (own gate dir, no shared lock); "
+        f"rerun with {rerun} (this worktree's own build dir, cold build); "
+        f"or let CI run this gate.{give_up}"
+    )
+
+
+def _watch_enabled(env: dict[str, str]) -> Path | None:
+    if os.name != "posix" or env.get("LOCK_WAIT_WATCH", "1") == "0":
+        return None
+    if env.get("INTENT_SHARED_BUILD_DIR") != "1" or not os.path.isfile("/proc/locks"):
+        return None
+    build_dir = env.get("CARGO_BUILD_BUILD_DIR", "").strip()
+    if not build_dir or WINDOWS_TEMPLATE_SEGMENT in build_dir:
+        return None
+    try:
+        watcher = int(env.get(WATCHER_ENV, "0"))
+    except ValueError:
+        watcher = 0
+    if watcher > 0 and _is_descendant(os.getpid(), watcher):
+        return None
+    return Path(build_dir)
+
+
+def run_command(
+    cmd: list[str],
+    env: dict[str, str],
+    *,
+    target: str | None = None,
+    cwd: str | None = None,
+    exec_unwatched: bool = False,
+) -> int:
+    """Run cmd with an env from prepare_env, reporting waits on the shared build-dir lock."""
+    env = dict(env)
+    if target:
+        env[TARGET_ENV] = target
+    label = env.get(TARGET_ENV) or "cargo"
+    lock_root = _watch_enabled(env)
+    if lock_root is None:
+        if exec_unwatched:
+            if cwd:
+                os.chdir(cwd)
+            os.execvpe(cmd[0], cmd, env)
+        return _exit_status(subprocess.run(cmd, env=env, cwd=cwd, check=False).returncode, reraise=False)
+
+    env[WATCHER_ENV] = str(os.getpid())
+    poll = _env_seconds(env, "LOCK_WAIT_POLL", 2.0)
+    grace = _env_seconds(env, "LOCK_WAIT_GRACE", 5.0, allow_zero=True)
+    report_every = _env_seconds(env, "LOCK_WAIT_REPORT", 60.0)
+    hint_after = _env_minutes(env, "LOCK_WAIT_HINT") or 600.0
+    give_up_after = _env_minutes(env, "LOCK_WAIT_MAX")
+
+    child: subprocess.Popen | None = None
+    pending: list[int] = []
+
+    def forward(signum: int, _frame: object) -> None:
+        if child is None:
+            pending.append(signum)
+            return
+        try:
+            child.send_signal(signum)
+        except OSError:
+            pass
+
+    previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        child = subprocess.Popen(cmd, env=env, cwd=cwd, preexec_fn=_die_with_parent(os.getpid()))
+        for signum in pending:
+            forward(signum, None)
+        wait_started: float | None = None
+        next_report = 0.0
+        reported = hinted = False
+        while True:
+            try:
+                code = child.wait(timeout=poll)
+            except subprocess.TimeoutExpired:
+                code = None
+            blocked = [] if code is not None else find_blocked(lock_root, child.pid)
+            now = time.monotonic()
+            if not blocked:
+                if reported and wait_started is not None:
+                    _lock_say(f"{label}: got the shared Cargo build-dir lock after {_fmt_duration(now - wait_started)}.")
+                wait_started = None
+                if code is not None:
+                    break
+                continue
+            if wait_started is None:
+                wait_started, next_report, reported, hinted = now, now + grace, False, False
+            waited = now - wait_started
+            if now >= next_report:
+                _, holder, lock = blocked[0]
+                _lock_say(
+                    f"{label}: waiting {_fmt_duration(waited)} for the shared Cargo build-dir lock "
+                    f"{lock}; {describe_holder(holder)}"
+                )
+                next_report, reported = now + report_every, True
+            if not hinted and (waited >= hint_after or (give_up_after is not None and waited >= give_up_after)):
+                _lock_say(_lock_hint(label, env))
+                hinted = True
+            if give_up_after is not None and waited >= give_up_after:
+                _lock_say(
+                    f"{label}: gave up after {_fmt_duration(waited)} "
+                    f"(LOCK_WAIT_MAX={env['LOCK_WAIT_MAX'].strip()}); stopping the blocked command."
+                )
+                for waiter, _, _ in blocked:
+                    try:
+                        os.kill(waiter, signal.SIGTERM)
+                    except OSError:
+                        pass
+                forward(signal.SIGTERM, None)
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                return LOCK_GAVE_UP_EXIT
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return _exit_status(code, reraise=exec_unwatched)
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if "--" in raw:
@@ -405,6 +743,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--intentd-dir")
     parser.add_argument("--build-dir")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--target")
     args = parser.parse_args(opts)
 
     if args.cargo_shim:
@@ -423,8 +762,7 @@ def main(argv: list[str] | None = None) -> int:
         build_dir=args.build_dir,
         force=args.force,
     )
-    os.execvpe(rest[0], rest, env)
-    return 127
+    return run_command(rest, env, target=args.target, exec_unwatched=True)
 
 
 if __name__ == "__main__":

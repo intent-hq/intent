@@ -90,8 +90,11 @@ endif
 endif
 # Per-worktree isolation for workspace and vendored path crates inside the
 # shared Cargo build dir (scripts/shared_build_dir.py); expands only when
-# SHARED_BUILD_DIR is active, with no parse-time side effects.
-SHARED_BUILD_CARGO = $(if $(SHARED_BUILD_DIR_ACTIVE),python3 -S -B "$(CURDIR)/scripts/shared_build_dir.py" --intentd-dir "$(INTENTD_ABS)" --)
+# SHARED_BUILD_DIR is active, with no parse-time side effects. On Linux it also
+# reports a wait on another worktree's build-dir lock (holder, target, age) every
+# minute, prints fallbacks after LOCK_WAIT_HINT minutes (10), and exits 75 after
+# LOCK_WAIT_MAX minutes when set.
+SHARED_BUILD_CARGO = $(if $(SHARED_BUILD_DIR_ACTIVE),python3 -S -B "$(CURDIR)/scripts/shared_build_dir.py" --intentd-dir "$(INTENTD_ABS)" --target "$@" --)
 
 # PARALLEL=1: opt-in rustc parallel front end (-Zthreads=PARALLEL_THREADS,
 # default 8) for intentd's own crates in local debug builds, through the
