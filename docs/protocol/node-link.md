@@ -2578,10 +2578,15 @@ interface JournalRecord {
     | { kind: "skills"; skills: MachineSkill[] }       // protocol 12: see skills on the machine
     | { kind: "steering"; supported: boolean }         // protocol 27: see steering a remote agent
     | { kind: "notification"; notification: unknown } // ACP session/update params
-    | { kind: "turnEnded"; stopReason: string; error?: string }
+    | { kind: "turnEnded"; stopReason: string; error?: string; usage?: unknown; meta?: unknown } // usage/meta: see below
     | { kind: "exited"; exitCode?: number; error?: string; failure?: unknown }; // failure: see capacity refusal
 }
 ```
+
+`turnEnded.usage` and `turnEnded.meta` are the provider's end-of-turn ACP `usage`
+and `_meta`, verbatim, when it sent them; any protocol. The backend records the
+turn's tokens in usage stats from them as for a local agent and drops a malformed
+one. A machine that omits them leaves the turn without tokens.
 
 The machine appends and fsyncs each record before sending it, and truncates
 acked records. The backend handles records in sequence:
