@@ -26,6 +26,12 @@ active computer before switching. Older daemons (`< 18.2`) return `-32601` for
 `workspace.getPrimaryClient` / `workspace.setPrimaryClient`; clients gate on `protocolVersion >= 18.2`
 and fall back to the legacy names. No store migration; no `harnessVersion` bump.
 
+Also within 18.2 (additive optional field, presence-detected; no method-catalog change, so no
+version bump): **structured MCP tool identity** ([§7](./07-agent-streaming.md)). `agent:tool:call`
+carries optional `mcp: { server, tool }` and the `tool_use` block carries the same value as
+`metadata.mcp`, taken only from adapter metadata, never from the display title. Older daemons
+omit both; clients fall back to title parsing.
+
 Also within 18.1 (additive optional fields, presence-detected; no method-catalog change, so no
 version bump): **persisted quota-failure classification on agent sessions** (§5.5
 `AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as

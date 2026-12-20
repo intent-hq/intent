@@ -72,7 +72,7 @@ taxonomy and `ALL_EVENT_TYPES` ([intent-hq/intentd#756](https://github.com/inten
 | --- | --- | --- |
 | turn start (agent-initiated turns **only**) | agent:stream:start | { agentId, messageId, reason: "harness-wake" } — emitted when the daemon opens an **implicit agent-initiated turn** for an out-of-turn `session/update` burst (§6.6; [intent-hq/monorepo#855](https://github.com/intent-hq/monorepo/issues/855)). `messageId` is the assistant messageId minted for the wake turn (the same id carried by the turn's `chat:stream:delta` / `agent:stream:activity` / `agent:tool:call` events and — when the turn persists one — the persisted assistant row; a no-content wake turn skips persistence and its `agent:stream:end` omits `messageId`, §6.6). `reason` is `"harness-wake"` — the only value today. **Prompt (user-initiated) turns never emit this event**: its absence is the normal case, not an error |
 | text token(s) **or tool call** — liveness signal | agent:stream:activity | { agentId, messageId, lastAgentResponse?, digest?, lastToolUse? } — liveness tick ([intent-hq/intentd#775](https://github.com/intent-hq/intentd/pull/775); renamed from `agent:stream:chunk`), leading-edge throttled per agent (first activity of a turn immediate, then ≤1/s; see the rename block above). Details below the table. |
-| tool call | agent:tool:call | { agentId, toolName, title, toolKind, toolCallId, input, status, output?, messageId, blockIndex, blockId, resultBlockIndex?, resultBlockId?, proposalBlockIds?, registeredAttachments? } — the single tool signal; `toolName` is the **real** tool name derived from the ACP title (`intent-acp::session::derive_tool_name`), `title` the raw human-readable ACP title; for a **known** `toolCallId`, sparse `tool_call_update` fields (`title`/`toolName`/`toolKind`/`input`) are backfilled from the per-call transcript state before the event is published (§7.1, [intent-hq/intentd#551](https://github.com/intent-hq/intentd/pull/551)); `blockIndex`/`blockId` identify the `tool_use` block, and `resultBlockIndex`/`resultBlockId`/`proposalBlockIds` the `tool_result` and standalone proposal-resource blocks the SAME update materialized in the durable transcript — each present only once its block exists (a `started` or output-less update carries none), so the §7.1 `chat.subscribe` delta path stamps the real persisted ids instead of predicting them ([monorepo#2029](https://github.com/intent-hq/monorepo/issues/2029)); `registeredAttachments` is the claimed §7.1 `AtToolResult` canonical block batch, present only when the completed call claimed registered blocks (so the live `chat.subscribe` delta path attaches the SAME blocks the persisted transcript does); §7.1 `chat.subscribe` tails it to synthesize `tool_use` / `tool_result` blocks |
+| tool call | agent:tool:call | { agentId, toolName, title, toolKind, toolCallId, input, status, output?, mcp?, messageId, blockIndex, blockId, resultBlockIndex?, resultBlockId?, proposalBlockIds?, registeredAttachments? } — the single tool signal; `toolName` is the **real** tool name derived from the ACP title (`intent-acp::session::derive_tool_name`), `title` the raw human-readable ACP title; `mcp` = `{ server, tool }` is the MCP server and tool the call invoked, present only when the adapter's metadata names them (see **MCP identity** below); for a **known** `toolCallId`, sparse `tool_call_update` fields (`title`/`toolName`/`toolKind`/`input`) are backfilled from the per-call transcript state before the event is published (§7.1, [intent-hq/intentd#551](https://github.com/intent-hq/intentd/pull/551)); `blockIndex`/`blockId` identify the `tool_use` block, and `resultBlockIndex`/`resultBlockId`/`proposalBlockIds` the `tool_result` and standalone proposal-resource blocks the SAME update materialized in the durable transcript — each present only once its block exists (a `started` or output-less update carries none), so the §7.1 `chat.subscribe` delta path stamps the real persisted ids instead of predicting them ([monorepo#2029](https://github.com/intent-hq/monorepo/issues/2029)); `registeredAttachments` is the claimed §7.1 `AtToolResult` canonical block batch, present only when the completed call claimed registered blocks (so the live `chat.subscribe` delta path attaches the SAME blocks the persisted transcript does); §7.1 `chat.subscribe` tails it to synthesize `tool_use` / `tool_result` blocks |
 | complete or error | agent:stream:end | { agentId, stopReason?, finishReason?, interruptReason?, interruptedBy?, messageId?, trailingBlocks?, turnId?, lastAgentResponse?, digest? } — details below the table. |
 
 **agent:stream:activity details.**
@@ -639,6 +639,23 @@ sends `raw_input: null`); a `Null` `input` is coerced to `{}` so the marker can 
 non-object non-null inputs (arrays / scalars) pass through verbatim (the FE still has `title`
 in the event).
 
+**MCP identity.** Titles are display text, and adapters change their format without notice
+(Claude Code moved from `mcp__<server>__<tool>` to `<server>: <tool>`). When the adapter's own
+metadata names the MCP server and tool, the daemon carries them as `data.mcp` =
+`{ server, tool }` (both non-empty strings) and stamps the same object on the `tool_use` block as
+`metadata.mcp`. Sources, in order: Claude Code's `_meta.claudeCode.toolName` of the form
+`mcp__<server>__<tool>` (server runs to the first `__`, as claude-agent-acp splits it);
+Antigravity's `_meta.mcp.{server,tool}` with `_meta.is_mcp_tool_call: true`; Codex's
+`rawInput.{server,tool}` beside `arguments`; Cursor's `rawInput.{providerIdentifier,toolName}`.
+The title never yields `mcp`. When `mcp` is present, `toolName` is `{server}_{tool}` with the
+`workspace-mcp` affix stripped (so `workspace_api`, `github_list_issues`) and the call counts as
+authoritatively named; it is absent for built-in tools and for adapters that send no such
+metadata (they keep the title derivation above). A later update without `mcp` keeps the value
+already on the block; the event for a known call reads it from the block, so the live
+`tool_delta` block stays byte-identical. Clients should prefer `mcp` over parsing `title` or
+`input._acpTitle`, and treat a title of an `mcp` call as display-only. Older daemons omit the
+field; clients fall back to title parsing.
+
 **Sparse `tool_call_update` merge/backfill.** ACP providers send sparse `tool_call_update`
 notifications (e.g. a status-only `completed` frame) in which absent fields map to an empty
 `title` and `Null` `input`. These do **not** wipe earlier data: for a **known** `toolCallId`,
@@ -654,7 +671,7 @@ byte-parity invariant above is maintained. The STAB-124 drop is unchanged: an up
 
 **Tool blocks.** The channel tails the single `agent:tool:call` event and synthesizes TS-shaped
 blocks matching the persisted transcript: a `tool_use` block (`{ type, id, name, input, toolCallId,
-metadata:{ toolKind, status } }`) and, once the same call completes **with** output, a `tool_result`
+metadata:{ toolKind, status, mcp? } }`) and, once the same call completes **with** output, a `tool_result`
 block (`{ type, id, tool_use_id, output, is_error }`). Every synthesized block carries the id the
 event states (`blockId` / `resultBlockId`) — the ids the durable transcript actually assigned. They
 are never derived from one another: the `tool_result` does **not** follow its `tool_use` by one
