@@ -353,9 +353,10 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
                                                env={"RUSTFLAGS": "--cfg caller -C debuginfo=2"})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 # clippy (workspace, then intentd with repository-test-fixtures),
-                # then clippy-postgres (intent-store, intentd-server, then
-                # intentd-router, under --features postgres).
-                self.assertEqual([call["args"][0] for call in calls], ["clippy"] * 5 + ["test"])
+                # then clippy-postgres (intent-store, intentd-server,
+                # intentd-router, then intent-accounts, under --features
+                # postgres).
+                self.assertEqual([call["args"][0] for call in calls], ["clippy"] * 6 + ["test"])
                 # Compact is the default; only an explicit COMPACT=0 opts out.
                 compact = mode != "0"
                 for call in calls:
@@ -391,7 +392,7 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 
     def test_gate_preserves_check_dependency_and_skip_semantics(self):
         for parallel in ([], ["-j2"]):
-            for goals, checks in ((["check", "gate"], 5), (["-o", "check", "gate"], 0)):
+            for goals, checks in ((["check", "gate"], 6), (["-o", "check", "gate"], 0)):
                 with self.subTest(parallel=parallel, goals=goals):
                     result, calls = self.run_make("-n", *goals, *parallel)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

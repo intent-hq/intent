@@ -571,14 +571,15 @@ if is_test:
         intentd-router build only with that feature too: an orchestrator test
         stopped compiling and failed the queue after make check passed
         (intentd#3855), and intentd-router was missed locally during
-        intentd#4501. make check runs all three of store-postgres-clippy's
-        Clippy steps in the component."""
+        intentd#4501. intent-accounts joined them with its account API. make
+        check runs every one of store-postgres-clippy's Clippy steps in the
+        component."""
         for forwarded in (False, True):
             with self.subTest(forwarded=forwarded):
                 result, calls = self.make('check', forwarded=forwarded)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 clippy = [c for c in calls if c['args'][:1] == ['clippy']]
-                self.assertEqual(len(clippy), 5, calls)
+                self.assertEqual(len(clippy), 6, calls)
                 fixtures = clippy[1]['args']
                 self.assertEqual(fixtures[:5], ['clippy', '-p', 'intentd', '--tests', '--features'], fixtures)
                 self.assertEqual(fixtures[5], 'repository-test-fixtures', fixtures)
@@ -589,7 +590,8 @@ if is_test:
                 self.assertNotIn('--workspace', postgres)
                 self.assertEqual(postgres[postgres.index('--') + 1:], ['-D', 'warnings'])
                 self.assertEqual(Path(clippy[2]['cwd']).resolve(), self.component.resolve())
-                for call, crate in ((clippy[3], 'intentd-server'), (clippy[4], 'intentd-router')):
+                for call, crate in ((clippy[3], 'intentd-server'), (clippy[4], 'intentd-router'),
+                                    (clippy[5], 'intent-accounts')):
                     args = call['args']
                     self.assertEqual(args[:5], ['clippy', '-p', crate, '--features', 'postgres'], args)
                     self.assertIn('--all-targets', args)
@@ -601,7 +603,7 @@ if is_test:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
                          [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-server'],
-                          ['clippy', '-p', 'intentd-router']])
+                          ['clippy', '-p', 'intentd-router'], ['clippy', '-p', 'intent-accounts']])
 
     def test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks(self):
         for forwarded in (False, True):
@@ -611,7 +613,7 @@ if is_test:
                                               override='0', extra=(goals[1], '-j4'))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assert_policy(calls, inherited='0')
-                    for command, count in (('fmt', 1), ('clippy', 5), ('test', 1)):
+                    for command, count in (('fmt', 1), ('clippy', 6), ('test', 1)):
                         self.assertEqual(sum(c['args'][0] == command for c in calls), count, calls)
 
 
