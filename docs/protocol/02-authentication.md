@@ -111,3 +111,7 @@ read early aggregate progress. Supplied nonmatching tokens temporarily receive
 remain 401. No early principal/role is invented. TLS, origin, enable/bind and
 credential rules remain in force, and all bootstrap seats close for fresh normal
 admission at readiness. This is not an unauthenticated status endpoint.
+
+### 2.7 Cloud tenants *(prepared)*
+
+Cloud tenants (`<tenant id>.cloud.intentapp.dev`) do not use the tokens above. A client signs in to the account API and presents a short-lived tenant access token (a JWT) at the upgrade, as `Authorization: Bearer` or the `intent.bearer.<jwt>` subprotocol; `?token=` is refused. The sign-in flow, the tokens and the account API are in [cloud-accounts.md](./cloud-accounts.md).
