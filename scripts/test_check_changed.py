@@ -656,7 +656,7 @@ def extract_planner_postgres_clippy_crates(
 # too, the parity check fails until it is removed here, and each entry
 # carries a backstop date after which it fails anyway, so a finalize step
 # that never happens cannot hide the drift for good.
-PENDING_CI_ONLY: dict[str, str] = {"intent-accounts": "2027-01-31"}
+PENDING_CI_ONLY: dict[str, str] = {}
 
 
 def assert_postgres_clippy_parity(
