@@ -85,6 +85,13 @@ run "staging" {
   }
 
   assert {
+    condition = !one(aws_wafv2_web_acl.accounts.visibility_config).sampled_requests_enabled && alltrue([
+      for r in aws_wafv2_web_acl.accounts.rule : !one(r.visibility_config).sampled_requests_enabled
+    ])
+    error_message = "WAF request sampling must stay off: samples ignore log redaction and would keep OAuth codes."
+  }
+
+  assert {
     condition     = aws_lb.accounts.idle_timeout < 10
     error_message = "The ALB idle timeout must stay below the server's 10 s read timeouts."
   }

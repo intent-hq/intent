@@ -2,6 +2,10 @@
 # (intent-accounts http.rs). An ALB alone does not rate-limit, so WAF does it per client IP:
 # a broad limit on everything, and a tighter one on the OAuth start and
 # callback routes, which each cost a provider round trip.
+#
+# Request sampling is off on the ACL and every rule: sign-in callback URLs
+# carry one-time codes and state, and logging redaction does not apply to
+# sampled requests. Metrics stay on.
 
 resource "aws_wafv2_web_acl" "accounts" {
   name        = "${local.name}-accounts"
@@ -46,7 +50,7 @@ resource "aws_wafv2_web_acl" "accounts" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name}-accounts-auth-rate"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -69,7 +73,7 @@ resource "aws_wafv2_web_acl" "accounts" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name}-accounts-rate"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -91,7 +95,7 @@ resource "aws_wafv2_web_acl" "accounts" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name}-accounts-ip-reputation"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
@@ -113,14 +117,14 @@ resource "aws_wafv2_web_acl" "accounts" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name}-accounts-bad-inputs"
-      sampled_requests_enabled   = true
+      sampled_requests_enabled   = false
     }
   }
 
   visibility_config {
     cloudwatch_metrics_enabled = true
     metric_name                = "${local.name}-accounts"
-    sampled_requests_enabled   = true
+    sampled_requests_enabled   = false
   }
 }
 
