@@ -1,0 +1,242 @@
+variable "environment" {
+  description = "Environment name. Prefixes resource names and the Secrets Manager path (intent/<environment>/...)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,15}$", var.environment))
+    error_message = "environment must be 2-16 lowercase letters, digits or dashes, starting with a letter."
+  }
+}
+
+variable "region" {
+  description = "AWS region. Must match the PlanetScale databases' region (us-east-2)."
+  type        = string
+  default     = "us-east-2"
+}
+
+# --- Network -----------------------------------------------------------------
+
+variable "vpc_cidr" {
+  description = "VPC CIDR. Private subnets are /19s so the VPC CNI has room for pod IPs."
+  type        = string
+  default     = "10.40.0.0/16"
+}
+
+variable "az_count" {
+  description = "How many availability zones to spread subnets and nodes over (3 keeps one NATS node per zone)."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.az_count >= 2 && var.az_count <= 4
+    error_message = "az_count must be between 2 and 4."
+  }
+}
+
+variable "single_nat_gateway" {
+  description = "Use one NAT gateway for all zones (cheaper, one zone is a single point of egress failure). Set false for one per zone."
+  type        = bool
+  default     = true
+}
+
+variable "planetscale_endpoint_services" {
+  description = <<-EOT
+    PlanetScale AWS PrivateLink endpoint services, keyed by a short name. Each
+    creates one interface VPC endpoint that admits ports 5432 (direct, for
+    migrations) and 6432 (pooler, for app traffic) from the nodes. The service
+    name comes from the PlanetScale dashboard. Neki and the unsharded account
+    database share one entry when PlanetScale gives them the same regional
+    service name (AWS allows one private-DNS endpoint per service per VPC).
+  EOT
+  type = map(object({
+    service_name        = string
+    private_dns_enabled = optional(bool, true)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for s in values(var.planetscale_endpoint_services) : can(regex("^com\\.amazonaws\\.vpce\\.[a-z0-9-]+\\.vpce-svc-[0-9a-f]+$", s.service_name))])
+    error_message = "Each service_name must look like com.amazonaws.vpce.<region>.vpce-svc-<id>."
+  }
+
+  validation {
+    condition     = length(distinct([for s in values(var.planetscale_endpoint_services) : s.service_name])) == length(var.planetscale_endpoint_services)
+    error_message = "Each PlanetScale endpoint service may appear once; share one entry between databases that use the same service."
+  }
+}
+
+# --- Cluster -----------------------------------------------------------------
+
+variable "kubernetes_version" {
+  description = "EKS Kubernetes version."
+  type        = string
+  default     = "1.35"
+}
+
+variable "cluster_endpoint_public_access_cidrs" {
+  description = "CIDRs allowed to reach the public EKS API endpoint. IAM still authenticates every call; narrow this to operator networks where possible."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "cluster_admin_principal_arns" {
+  description = "IAM principals (roles or users) given cluster-admin through EKS access entries, besides the identity that creates the cluster."
+  type        = list(string)
+  default     = []
+}
+
+variable "node_instance_types" {
+  description = "Instance types for the managed node group."
+  type        = list(string)
+  default     = ["m7i.xlarge"]
+}
+
+variable "node_min_size" {
+  description = "Minimum node count. Keep at least one node per zone for the 3-node NATS cluster."
+  type        = number
+  default     = 3
+}
+
+variable "node_desired_size" {
+  description = "Desired node count at creation. Later changes are ignored by the EKS module so an autoscaler can own it."
+  type        = number
+  default     = 3
+}
+
+variable "node_max_size" {
+  description = "Maximum node count."
+  type        = number
+  default     = 6
+}
+
+# --- Public endpoints and DNS -------------------------------------------------
+
+variable "dns_zone_name" {
+  description = "Route53 zone that holds the tenant wildcard and the accounts record, e.g. staging.intentapp.dev."
+  type        = string
+}
+
+variable "create_dns_zone" {
+  description = "Create dns_zone_name as a new public hosted zone (then delegate it with the name_servers output). False looks up an existing zone."
+  type        = bool
+  default     = true
+}
+
+variable "cloud_domain" {
+  description = "Tenant domain. *.<cloud_domain> points at the router NLB, e.g. cloud.staging.intentapp.dev."
+  type        = string
+}
+
+variable "accounts_domain" {
+  description = "Account API host name behind the ALB, e.g. accounts.staging.intentapp.dev."
+  type        = string
+}
+
+variable "router_port" {
+  description = "Port the intentd-router pods listen on for public TLS (INTENTD_ROUTER_PORT, default 5191)."
+  type        = number
+  default     = 5191
+}
+
+variable "router_ingress_cidrs" {
+  description = "Client CIDRs allowed to reach TCP 443 on the router NLB."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "accounts_port" {
+  description = "Port the intentd-accounts pods listen on (INTENTD_ACCOUNTS_LISTEN=0.0.0.0:<port>)."
+  type        = number
+  default     = 8080
+}
+
+variable "accounts_alb_idle_timeout" {
+  description = <<-EOT
+    ALB idle timeout in seconds. intentd-accounts drops a connection whose
+    headers or body take more than 10 s (HEADER_READ_TIMEOUT, BODY_READ_TIMEOUT
+    in intent-accounts http.rs). Keeping the ALB just under that closes idle
+    keep-alive connections at the ALB first, so the ALB never sends a request
+    on a connection the server is about to drop (a 502).
+  EOT
+  type        = number
+  default     = 9
+
+  validation {
+    condition     = var.accounts_alb_idle_timeout >= 1 && var.accounts_alb_idle_timeout < 10
+    error_message = "accounts_alb_idle_timeout must be 1-9 s, below the server's 10 s read timeouts."
+  }
+}
+
+variable "waf_rate_limit_per_ip" {
+  description = "Requests per client IP per 5 minutes across the whole accounts ALB before WAF blocks."
+  type        = number
+  default     = 2000
+}
+
+variable "waf_auth_rate_limit_per_ip" {
+  description = "Requests per client IP per 5 minutes to /v1/auth/<provider>/start and /v1/auth/<provider>/callback before WAF blocks."
+  type        = number
+  default     = 100
+}
+
+variable "load_balancer_deletion_protection" {
+  description = "Deletion protection on the NLB and ALB. The destroy runbook turns it off first."
+  type        = bool
+  default     = true
+}
+
+# --- Secrets -----------------------------------------------------------------
+
+variable "secret_names" {
+  description = <<-EOT
+    Secrets Manager secrets to create under intent/<environment>/. Terraform
+    creates empty containers only; an operator puts each value (README.md).
+    External Secrets reads them into the cluster.
+  EOT
+  type        = list(string)
+  default = [
+    "ghcr-pull",
+    "internal-ca",
+    "router-mtls",
+    "server-mtls",
+    "server-keyring",
+    "nats-creds",
+    "neki-pooler-url",
+    "neki-direct-url",
+    "accounts-db-pooler-url",
+    "accounts-db-direct-url",
+    "accounts-oauth",
+    "accounts-signing-keys",
+  ]
+
+  validation {
+    condition     = alltrue([for n in var.secret_names : can(regex("^[a-z0-9][a-z0-9-]*$", n))])
+    error_message = "Secret names must be lowercase letters, digits and dashes."
+  }
+}
+
+variable "secret_recovery_window_days" {
+  description = "Days a deleted secret stays recoverable. 0 deletes at once (lets a destroyed stack be recreated with the same names)."
+  type        = number
+  default     = 7
+}
+
+# --- Cluster add-ons ---------------------------------------------------------
+
+variable "aws_load_balancer_controller_chart_version" {
+  description = "aws-load-balancer-controller Helm chart version (https://aws.github.io/eks-charts)."
+  type        = string
+  default     = "3.8.0"
+}
+
+variable "external_secrets_chart_version" {
+  description = "external-secrets Helm chart version (https://charts.external-secrets.io)."
+  type        = string
+  default     = "3.0.0"
+}
+
+variable "extra_tags" {
+  description = "Extra tags for every resource."
+  type        = map(string)
+  default     = {}
+}
