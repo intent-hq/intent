@@ -50,6 +50,7 @@ wire fixtures. It is not a shipped-version claim.
 | §8 Permission Flow | [08-permission-flow.md](./08-permission-flow.md) |
 | §9 Error Codes (incl. 9.1) | [09-error-codes.md](./09-error-codes.md) |
 | §10 Thin-Client Guidance (10.1–10.4) | [10-thin-client.md](./10-thin-client.md) |
+| Cloud accounts: account API HTTP contract, desktop sign-in (loopback PKCE), refresh rotation, account error codes (prepared, separate from daemon RPC) | [cloud-accounts.md](./cloud-accounts.md) |
 | Owner-backend Keychain v1 payload, shared fixtures and distribution (separate from daemon RPC) | [backend-keychain.md](./backend-keychain.md) |
 | Suggested-prompts block cases shared by the desktop, daemon and iOS parsers (test contract, not wire) | [suggested-prompts.md](./suggested-prompts.md) |
 | Condensed timeline classification and surfacing cases shared by daemon and clients (test contract, prepared) | [condensed-timeline.md](./condensed-timeline.md) |
