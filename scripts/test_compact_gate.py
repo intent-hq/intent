@@ -16,7 +16,7 @@ from scripts import resumable_nextest as gate
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from make_fixture_env import fixture_env  # noqa: E402
-from test_check_changed import (  # noqa: E402
+from postgres_clippy_crates import (  # noqa: E402
     add_makefile_postgres_clippy_crate,
     extract_makefile_postgres_clippy_crates,
 )

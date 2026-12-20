@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import rust_test_policy_manifest  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
-from test_check_changed import (  # noqa: E402
+from postgres_clippy_crates import (  # noqa: E402
     add_makefile_postgres_clippy_crate,
     extract_makefile_postgres_clippy_crates,
 )
