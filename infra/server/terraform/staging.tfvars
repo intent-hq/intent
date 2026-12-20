@@ -27,3 +27,9 @@ planetscale_endpoint_services = {
 # Staging may be torn down and rebuilt; secrets are deleted at once so the
 # same names can be recreated.
 secret_recovery_window_days = 0
+
+# Keep-alive idle of the intent-accounts version deployed (README.md,
+# Timeouts). The current server closes idle connections after 10 s, below the
+# 60 s ALB idle timeout, so plan stops here until a server with a longer
+# keep-alive idle is released; then set its value (for example 75).
+accounts_server_keepalive_idle_seconds = 10

@@ -46,7 +46,7 @@ GHCR: the nodes pull over NAT. If the images are private, put a
 | Where | Value | Why |
 |---|---|---|
 | Accounts ALB idle timeout (`accounts_alb_idle_timeout`) | 60 s (AWS default) | Counts silence including the wait for a response. An OAuth callback makes provider calls of up to 10 s each, so a short value returns 504s. The ALB buffers request headers, and WAF rate-limits, so slow-header clients do not reach the pods. |
-| intent-accounts keep-alive idle | longer than 60 s | AWS guidance: the target must keep idle connections open longer than the ALB idle timeout, or the ALB can reuse a connection the server just closed (502). Raise both together. |
+| intent-accounts keep-alive idle (`accounts_server_keepalive_idle_seconds`) | must be above the ALB idle timeout | AWS guidance: the target keeps idle connections open longer than the ALB, or the ALB can reuse a connection the server just closed (502). The current server closes idle connections after 10 s (its header read timeout), so `plan` refuses the 60 s ALB default until an intent-accounts version with a longer keep-alive idle is deployed and this variable is raised to match. To deploy before that, set `accounts_alb_idle_timeout = 9` and accept 504s on sign-in callbacks slower than 9 s. |
 | Router NLB TCP idle timeout | 350 s (NLB default) | Clients and the router heartbeat every 30 s, so tenant connections never go idle that long. |
 | Router target deregistration delay | 90 s | Router pods drain on SIGTERM; after this the NLB resets what is left. |
 | Accounts target deregistration delay | 25 s | intent-accounts lets in-flight requests finish for up to 20 s on shutdown. |

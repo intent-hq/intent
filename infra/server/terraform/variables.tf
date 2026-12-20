@@ -178,19 +178,35 @@ variable "accounts_port" {
 variable "accounts_alb_idle_timeout" {
   description = <<-EOT
     ALB idle timeout in seconds (AWS default 60). It counts silence on a
-    connection, including the wait for a response, so it must exceed the
+    connection, including the wait for a response, so it should exceed the
     slowest handler: an OAuth callback makes provider calls of up to 10 s each
     (PROVIDER_TIMEOUT in intent-accounts). Slow-header clients are handled by
-    the ALB, which buffers request headers, and by WAF. intent-accounts must
-    keep idle keep-alive connections open longer than this value, or the ALB
-    can reuse a connection the server just closed (a 502).
+    the ALB, which buffers request headers, and by WAF. It must stay below
+    accounts_server_keepalive_idle_seconds (checked at plan).
   EOT
   type        = number
   default     = 60
 
   validation {
-    condition     = var.accounts_alb_idle_timeout >= 30 && var.accounts_alb_idle_timeout <= 4000
-    error_message = "accounts_alb_idle_timeout must be 30-4000 s: shorter values cut off slow sign-in callbacks."
+    condition     = var.accounts_alb_idle_timeout >= 1 && var.accounts_alb_idle_timeout <= 4000
+    error_message = "accounts_alb_idle_timeout must be 1-4000 s."
+  }
+}
+
+variable "accounts_server_keepalive_idle_seconds" {
+  description = <<-EOT
+    How long the deployed intent-accounts version keeps an idle keep-alive
+    connection open, in seconds. Today that is its 10 s header read timeout,
+    which hyper restarts when a connection goes idle. The ALB idle timeout must
+    be lower, or the ALB can send a request on a connection the server just
+    closed (a 502). Set this from the intent-accounts version you deploy; plan
+    refuses an ALB idle timeout that is not lower.
+  EOT
+  type        = number
+
+  validation {
+    condition     = var.accounts_server_keepalive_idle_seconds >= 2
+    error_message = "accounts_server_keepalive_idle_seconds must be at least 2 s."
   }
 }
 

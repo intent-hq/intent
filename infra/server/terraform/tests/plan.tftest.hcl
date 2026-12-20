@@ -52,7 +52,8 @@ mock_provider "null" {}
 mock_provider "cloudinit" {}
 
 variables {
-  cluster_admin_principal_arns = ["arn:aws:iam::111111111111:role/intent-admin"]
+  accounts_server_keepalive_idle_seconds = 75
+  cluster_admin_principal_arns           = ["arn:aws:iam::111111111111:role/intent-admin"]
   planetscale_endpoint_services = {
     planetscale = { service_name = "com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0" }
   }
@@ -148,4 +149,19 @@ run "domain_outside_zone_is_rejected" {
   }
 
   expect_failures = [terraform_data.dns_names_in_zones]
+}
+
+run "alb_idle_not_below_server_keepalive_is_rejected" {
+  command = plan
+
+  variables {
+    environment                            = "staging"
+    cloud_zone_name                        = "staging.intentapp.dev"
+    accounts_zone_name                     = "staging.intentapp.dev"
+    cloud_domain                           = "cloud.staging.intentapp.dev"
+    accounts_domain                        = "accounts.staging.intentapp.dev"
+    accounts_server_keepalive_idle_seconds = 10
+  }
+
+  expect_failures = [aws_lb.accounts]
 }
