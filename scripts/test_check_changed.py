@@ -649,11 +649,29 @@ def extract_planner_postgres_clippy_crates(
     return [crate for crate, feature, _flags in passes if _has_postgres_feature(feature)]
 
 
+# Crates whose Postgres Clippy pass intentd CI may run before the pinned
+# monorepo Makefile and planner list it: a new crate's step lands in intentd
+# first, and the Makefile cannot name a crate the pin lacks
+# (check-makefile-targets). Self-expiring: once the Makefile lists the crate
+# too, the parity check fails until it is removed here, and each entry
+# carries a backstop date after which it fails anyway, so a finalize step
+# that never happens cannot hide the drift for good.
+PENDING_CI_ONLY: dict[str, str] = {"intent-accounts": "2027-01-31"}
+
+
 def assert_postgres_clippy_parity(
     workflow_text: str,
     makefile_text: str,
     passes: tuple[tuple[str, str, tuple[str, ...]], ...],
+    pending_ci_only: dict[str, str] | None = None,
+    today: str | None = None,
 ) -> None:
+    if pending_ci_only is None:
+        pending_ci_only = PENDING_CI_ONLY
+    if today is None:
+        import datetime
+
+        today = datetime.date.today().isoformat()
     ci_crates = extract_ci_postgres_clippy_crates(workflow_text)
     makefile_crates = extract_makefile_postgres_clippy_crates(makefile_text)
     planner_crates = extract_planner_postgres_clippy_crates(passes)
@@ -668,11 +686,21 @@ def assert_postgres_clippy_parity(
 
     ci_set = set(ci_crates)
     problems: list[str] = []
+    for crate in sorted(set(pending_ci_only) & ci_set & set(makefile_crates)):
+        problems.append(
+            f"remove {crate} from PENDING_CI_ONLY: intentd CI and the Makefile both lint it now"
+        )
+    for crate, until in sorted(pending_ci_only.items()):
+        if today > until:
+            problems.append(
+                f"PENDING_CI_ONLY entry {crate} expired on {until}: add its Makefile "
+                "clippy-postgres line and FEATURE_CLIPPY_PASSES row and remove the entry"
+            )
     for label, local_set in (
         ("Makefile clippy-postgres", set(makefile_crates)),
         ("scripts/check_changed.py FEATURE_CLIPPY_PASSES", set(planner_crates)),
     ):
-        missing = sorted(ci_set - local_set)
+        missing = sorted(ci_set - local_set - set(pending_ci_only))
         extra = sorted(local_set - ci_set)
         if missing:
             problems.append(f"{label} is missing CI crate(s): {', '.join(missing)}")
@@ -777,6 +805,45 @@ shear:
                 self.SAMPLE_MAKEFILE,
                 (*self.SAMPLE_PASSES, ("stale-crate", "postgres", ("--all-targets",))),
             )
+
+    def test_pending_ci_only_crate_may_lead_in_ci_then_must_be_removed(self):
+        pending = {"intent-accounts": "2999-12-31"}
+        ci_with_accounts = self.SAMPLE_CI.replace(
+            "  passkey:\n",
+            "      - name: Clippy (account API)\n"
+            "        run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-accounts --features postgres --all-targets --no-deps -- -D warnings\n"
+            "  passkey:\n",
+        )
+        self.assertIn("intent-accounts", extract_ci_postgres_clippy_crates(ci_with_accounts))
+        # Before the pin has the crate: CI only, Makefile and planner without it.
+        assert_postgres_clippy_parity(self.SAMPLE_CI, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, pending)
+        # After intentd adds the step: CI leads, still green.
+        assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, pending)
+        # Without the allowance the same state is drift.
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI crate\(s\): intent-accounts"):
+            assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, {})
+        # Finalized in the Makefile: the stale allowance fails until removed.
+        makefile_with_accounts = self.SAMPLE_MAKEFILE.replace(
+            "\nshear:",
+            '\tcd "$(INTENTD_DIR)" && cargo clippy -p intent-accounts --features postgres --all-targets --no-deps -- -D warnings\n\nshear:',
+        )
+        passes_with_accounts = (*self.SAMPLE_PASSES, ("intent-accounts", "postgres", ("--all-targets",)))
+        with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
+            assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, pending)
+        assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, {})
+        # Past its backstop date the allowance fails even with CI alone.
+        with self.assertRaisesRegex(AssertionError, r"PENDING_CI_ONLY entry intent-accounts expired on 2027-01-31"):
+            assert_postgres_clippy_parity(
+                ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+                {"intent-accounts": "2027-01-31"}, today="2027-02-01",
+            )
+        assert_postgres_clippy_parity(
+            ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+            {"intent-accounts": "2027-01-31"}, today="2027-01-31",
+        )
+        # An allowance never hides a Makefile entry the CI lacks.
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres has extra crate\(s\) not in CI: intent-accounts"):
+            assert_postgres_clippy_parity(self.SAMPLE_CI, makefile_with_accounts, self.SAMPLE_PASSES, pending)
 
     def test_missing_job_target_or_crates_fails_loudly(self):
         with self.assertRaisesRegex(AssertionError, "store-postgres-clippy job not found"):
