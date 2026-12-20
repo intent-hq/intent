@@ -144,16 +144,19 @@ class TallyTests(unittest.TestCase):
                               "        PASS [   0.002s] [1/3] (2/2) probe stable\n")
         self.assertEqual(result.failed, 1)
         result.cut()
-        for line in ("  Cancelling due to signal: 2 tests still running\n",
+        for line in ("  Cancelling due to signal: 3 tests still running\n",
                      "     SIGTERM [   1.092s] [2/3] (1/2) probe flaky\n",
                      "        PASS [   0.400s] [2/3] (2/2) probe stable\n",
-                     "     Summary [   4.135s] 2/3 stress run iterations: 1 passed; cancelled due to signal\n",
+                     # A real result read after the cut (buffered, or finished during the drain) still counts.
+                     "        FAIL [   0.002s] [3/3] (2/2) probe stable\n",
+                     "     SIGKILL [   9.000s] [3/3] (1/2) probe flaky\n",
+                     "     Summary [   4.135s] 3/3 stress run iterations: 1 passed; cancelled due to signal\n",
                      "        FAIL [   0.002s] [1/3] (1/2) probe flaky\n",
                      "     SIGTERM [   1.092s] [2/3] (1/2) probe flaky\n"):
             result.feed(line)
         counts = result.counts()
-        self.assertEqual((counts["passed"], counts["failed"], counts["iterations"]), (2, 1, 2))
-        self.assertEqual(result.cancelled, {(2, "probe", "flaky")})
+        self.assertEqual((counts["passed"], counts["failed"], counts["iterations"]), (2, 2, 3))
+        self.assertEqual(result.cancelled, {(2, "probe", "flaky"), (3, "probe", "flaky")})
         stopped = stress.summary_line("s", counts, "LOAD=0", 0, stopped="MAX_FAILS=1 reached")
         self.assertIn("; stopped early: MAX_FAILS=1 reached", stopped)
         self.assertNotIn("WARNING", stopped, "nextest's own totals include the cancelled iteration")
@@ -588,6 +591,21 @@ class StallTargetTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
+class StallHaltTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "stalls find processes through /proc")
+    def test_halting_the_stalls_before_an_early_stop_is_not_a_helper_failure(self):
+        # An early stop halts the stalls first, so nextest's SIGTERM reaches running tests.
+        with tempfile.TemporaryDirectory() as record:
+            stall = stress.Stall(50, 100, Path(record))
+            root = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.addCleanup(root.kill)
+            with stall.attach(root.pid) as helper:
+                stall.halt()
+                self.assertIsNotNone(helper.poll(), "the helper exited")
+                time.sleep(0.2)
+            self.assertEqual(stall.failures, [])
+
+
 class StallProcessTests(unittest.TestCase):
     def tree(self):
         root = subprocess.Popen([sys.executable, "-c", TREE], stdout=subprocess.PIPE, text=True)
@@ -969,17 +987,35 @@ class RunStressTests(unittest.TestCase):
         summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
         self.assertEqual((summary["stopped"], summary["max_fails"], summary["failed"]), ("max_fails", 2, 2))
 
-    def test_the_time_budget_stops_a_clean_run_without_failing_it(self):
+    def test_the_time_budget_stops_a_clean_run_as_incomplete(self):
+        # Agents read the exit code: 40/200 clean iterations is not the proof COUNT=200 asked for.
         output = "        PASS [   0.002s] [1/200] (1/1) probe one\n"
         on_term = ("  Cancelling due to signal: 1 test still running\n"
                    "     SIGTERM [   1.092s] [2/200] (1/1) probe one\n")
         with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
             status, stdout, _ = self.run_stress(output, stress_count=200, max_minutes=1, on_term=on_term)
-        self.assertEqual(status, 0, stdout)
+        self.assertEqual(status, stress.INCOMPLETE_EXIT, stdout)
         self.assertIn("1/200 iterations (0 failed), 1 test, LOAD=0, STALL=0: 1 passed, 0 failed", stdout)
         self.assertIn("; stopped early: MAX_MINUTES=1 time budget", stdout)
+        self.assertIn("INCOMPLETE: no failure in 1 of 200 iterations", stdout)
         summary = json.loads((next((self.cache / "stress").iterdir()) / "summary.json").read_text())
-        self.assertEqual((summary["stopped"], summary["exit_code"]), ("time_budget", 0))
+        self.assertEqual((summary["stopped"], summary["exit_code"]), ("time_budget", stress.INCOMPLETE_EXIT))
+
+    def test_a_budget_that_fires_before_any_result_is_incomplete_not_unparsed(self):
+        on_term = "     SIGTERM [  30.000s] [1/200] (1/1) probe one\n"
+        with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
+            status, stdout, _ = self.run_stress("", stress_count=200, max_minutes=1, on_term=on_term)
+        self.assertEqual(status, stress.INCOMPLETE_EXIT, stdout)
+        self.assertNotIn("no test status line was recognised", stdout)
+
+    def test_a_real_failure_read_after_the_time_budget_fails_the_run(self):
+        output = "        PASS [   0.002s] [1/200] (1/1) probe one\n"
+        on_term = ("        FAIL [   0.010s] [2/200] (1/1) probe one\n"
+                   "  stderr ───\n    thread 'one' panicked at src/lib.rs:4:1:\n    boom\n")
+        with mock.patch.object(stress, "SECONDS_PER_MINUTE", 0.5):
+            status, stdout, _ = self.run_stress(output, stress_count=200, max_minutes=1, on_term=on_term)
+        self.assertEqual(status, 100, stdout)
+        self.assertIn("1 passed, 1 failed; failures: src/lib.rs:4 ×1; stopped early: MAX_MINUTES=1", stdout)
 
     def test_without_load_nothing_is_pinned(self):
         status, _, calls = self.run_stress(OUTPUT, exit_code=100, load_cores="1")

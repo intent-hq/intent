@@ -28,8 +28,15 @@ Concurrent runs share the host instead of stacking (on 2026-12-20 five runs put
   fsync on the host.
 - The run stops once MAX_FAILS test runs failed (default 10; all = never) or
   after MAX_MINUTES (default 60; 0 = no limit). nextest's --max-fail counts per
-  stress iteration, so the runner stops nextest itself; tests that stop kills
-  are not counted, and the summary says why the run ended early.
+  stress iteration, so the runner stops nextest itself (halting STALL=1 first,
+  so no test is frozen when the stop arrives). A test that stop kills (SIGTERM,
+  or SIGKILL after nextest's grace period) is not counted; every other result,
+  failures included, still is. The summary says why the run ended early, and a
+  run the time budget cut short without a failure exits INCOMPLETE_EXIT (6),
+  not 0: fewer iterations than COUNT are not the evidence COUNT asked for.
+- LOAD_CORES=all claims nothing and loads every CPU, so it still stacks on
+  other runs: keep it for a quiet host. Claims drop the moment the runner dies,
+  even if its tests outlive it for a moment.
 
 It reuses the gate's fixture preparation, caller environment and isolated Cargo
 outputs, so fixture tests behave as under `make test-select`. It never reads
@@ -105,6 +112,8 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # is not progress (SLOW, START, TERMINATING, ...) is a failure: FAIL, FAIL + LEAK,
 # LEAK-FAIL/LKFAIL, XFAIL (could not execute), TIMEOUT, ABORT, SIG*, ABORT SIG <n>.
 PASS_STATUSES = {"PASS", "LEAK", "TIMEOUT-PASS", "TMPASS"}
+# How nextest reports a test the runner's own SIGTERM stopped (SIGKILL once its grace period ran out).
+STOP_STATUSES = {"SIGTERM", "SIGKILL"}
 PROGRESS_PREFIXES = ("SLOW", "START", "TERMINATING", "DELAY", "RETRY", "TRY ", "SETUP", "CANCEL", "KILL")
 PANIC_RE = re.compile(r"panicked at (?P<file>[^\s:][^:]*):(?P<line>\d+)(?::\d+)?")
 LOAD_CHUNK_MB = 64
@@ -156,7 +165,7 @@ class StressTally:
         self._cut = False
 
     def cut(self) -> None:
-        """The runner is stopping nextest: a run first reported failing from now on was killed by that stop."""
+        """The runner is stopping nextest: a run killed by a signal from now on was killed by that stop."""
         self._cut = True
 
     def feed(self, line: str) -> None:
@@ -176,7 +185,7 @@ class StressTally:
                 self.total_iterations = int(match["total"])
             if key in self.runs:
                 return
-            if self._cut and status not in PASS_STATUSES:
+            if self._cut and status in STOP_STATUSES:
                 self.cancelled.add(key)
                 return
             self.runs[key] = status
@@ -380,7 +389,7 @@ def summary_line(label: str, counts: dict[str, object], conditions: str, status:
     elif status == UNPARSED_EXIT and not counts["tests"]:
         text += ("; ERROR: nextest exited 0 but no test status line was recognised "
                  "(new nextest output format?), so nothing is counted")
-    elif status != 0 and not failures:
+    elif status != 0 and status != INCOMPLETE_EXIT and not failures:
         text += f"; ERROR: exited {status} without a test failure (build, selection or setup; see output above)"
     if host and status != 0:
         text += (f"; NOTE: host load was {host['load1']:g} on {host['cpus']} CPUs at the start "
@@ -395,6 +404,8 @@ INVALID_EXIT = 3
 NO_TESTS_EXIT = 4
 # nextest exited 0 for a selection with tests, but no status line was recognised.
 UNPARSED_EXIT = 5
+# MAX_MINUTES stopped the run before COUNT iterations, with no failure so far.
+INCOMPLETE_EXIT = 6
 
 
 def selected_tests(listing: str, gate) -> int:
@@ -532,22 +543,26 @@ def claim_cores(lock_dir: Path, count: int, allowed: list[int], owner: str) -> C
     # One scan at a time: two runs each taking half the free CPUs would both give up.
     with open(lock_dir / "claim.lock", "w") as scan:
         fcntl.flock(scan, fcntl.LOCK_EX)
-        cores: list[int] = []
-        descriptors: list[int] = []
-        for core in claim_pool(count, allowed):
-            descriptor = os.open(_lock_path(lock_dir, core), os.O_RDWR | os.O_CREAT, 0o644)
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                os.close(descriptor)
-                continue
-            os.ftruncate(descriptor, 0)
-            os.pwrite(descriptor, stamp, 0)
-            cores.append(core)
-            descriptors.append(descriptor)
-            if len(cores) == count:
-                return CoreClaim(sorted(cores), descriptors)
-        CoreClaim(cores, descriptors).release()
+        claim = CoreClaim([], [])
+        try:
+            for core in claim_pool(count, allowed):
+                descriptor = os.open(_lock_path(lock_dir, core), os.O_RDWR | os.O_CREAT, 0o644)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    os.close(descriptor)
+                    continue
+                claim._descriptors.append(descriptor)
+                os.ftruncate(descriptor, 0)
+                os.pwrite(descriptor, stamp, 0)
+                claim.cores.append(core)
+                if len(claim.cores) == count:
+                    claim.cores.sort()
+                    return claim
+        except BaseException:
+            claim.release()
+            raise
+        claim.release()
         return None
 
 
@@ -819,6 +834,21 @@ class Stall:
         self.log_path = record_dir / "stall.log"
         self.err_path = record_dir / "stall.err"
         self.failures: list[str] = []
+        self._halted = False
+        self._helper: subprocess.Popen | None = None
+        self._root: int | None = None
+
+    def halt(self) -> None:
+        """Stop stalling for good and resume every test (an early stop is about to SIGTERM nextest)."""
+        self._halted = True
+        helper, root = self._helper, self._root
+        if helper is None or root is None:
+            return
+        if helper.poll() is None:
+            helper.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                helper.wait(timeout=10)
+        resume_all(root)
 
     def settings(self) -> str:
         return f"STALL=1 ({self.pause_ms} ms pauses every ~{self.every_ms} ms)"
@@ -842,6 +872,7 @@ class Stall:
                 [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--stall-helper",
                  str(root), str(self.pause_ms), str(self.every_ms), str(self.log_path)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors, preexec_fn=preexec)
+            self._helper, self._root = helper, root
             # The runner blocks in stream() until nextest exits, so a helper
             # killed mid-stall (e.g. by the OOM killer) is noticed here, not at
             # exit: otherwise its frozen tests would wait for a nextest timeout.
@@ -851,6 +882,8 @@ class Stall:
             def watch() -> None:
                 while not stopping.wait(HELPER_POLL_SECONDS):
                     if helper.poll() is not None:
+                        if self._halted:
+                            return
                         self._helper_died(helper)
                         resume_all(root)
                         return
@@ -862,7 +895,8 @@ class Stall:
                 stopping.set()
                 watcher.join()
                 if helper.poll() is not None:
-                    self._helper_died(helper)
+                    if not self._halted:
+                        self._helper_died(helper)
                 else:
                     helper.terminate()
                     try:
@@ -913,6 +947,9 @@ class EarlyStop:
         self.max_minutes = max_minutes
         self.reason: str | None = None
         self._lock = threading.Lock()
+        self._finished = False
+        # Called before nextest gets SIGTERM: STALL=1 halts, so no test is frozen when it arrives.
+        self.before_stop = None
 
     def describe(self) -> str | None:
         if self.reason == "max_fails":
@@ -923,10 +960,13 @@ class EarlyStop:
 
     def stop(self, reason: str, process: subprocess.Popen, tally: StressTally) -> None:
         with self._lock:
-            if self.reason is not None or process.poll() is not None:
+            if self.reason is not None or self._finished or process.poll() is not None:
                 return
             self.reason = reason
             tally.cut()
+            if self.before_stop is not None:
+                with contextlib.suppress(Exception):
+                    self.before_stop()
             # nextest cancels on SIGTERM: it signals the running tests and prints its summary.
             with contextlib.suppress(OSError):
                 process.terminate()
@@ -942,6 +982,9 @@ class EarlyStop:
         try:
             yield
         finally:
+            # nextest's output ended: it finished on its own, so a late timer must not claim the run.
+            with self._lock:
+                self._finished = True
             if timer is not None:
                 timer.cancel()
 
@@ -965,13 +1008,14 @@ def stream(command: list[str], cwd: Path, env: dict[str, str], log, tally: Stres
     early = early or EarlyStop(None, None)
     try:
         # Exiting `during` first resumes any frozen test before nextest is told to cancel.
-        with during(process.pid) if during else contextlib.nullcontext(), early.watch(process, tally):
-            for line in process.stdout:
-                log.write(ANSI_RE.sub("", line))
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                tally.feed(line)
-                early.check(process, tally)
+        with during(process.pid) if during else contextlib.nullcontext():
+            with early.watch(process, tally):
+                for line in process.stdout:
+                    log.write(ANSI_RE.sub("", line))
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                    tally.feed(line)
+                    early.check(process, tally)
             return process.wait()
     except BaseException:
         # Keep draining nextest's output while it cancels: a full pipe would block
@@ -1102,6 +1146,8 @@ def run_stress(args, gate) -> int:
                 print(f"[{label}] the load spans every CPU (LOAD_CORES={load_cores or len(allowed)}); "
                       "other workspaces on this host will slow down", flush=True)
             run_env = {**env, TEMPDIR_RECORD_ENV: str(tempdir_record)}
+            if stall:
+                early.before_stop = stall.halt
             with open(record_dir / "output.log", "w", encoding="utf-8") as log, \
                     tempfile.TemporaryDirectory(prefix="load-", dir=stress_dir) as scratch, \
                     (stress_load(cpus, Path(scratch), record_dir / "load.err", cores, nice, io_mbps) if loaded
@@ -1122,8 +1168,9 @@ def run_stress(args, gate) -> int:
             if gate_lock is not None:
                 gate.release_gate_lock(gate_lock)
             counts = tally.counts()
-            if early.reason == "time_budget" and status not in (None, 0) and not counts["failed"]:
-                status = 0  # nextest's exit reports the cancel, not a test failure
+            incomplete = early.reason == "time_budget" and status is not None and not counts["failed"]
+            if incomplete:
+                status = INCOMPLETE_EXIT  # nextest's exit reports the cancel, not a test failure
             if status == 0 and counts["failed"]:
                 status = 1
             if status == 0 and not counts["tests"]:
@@ -1136,6 +1183,9 @@ def run_stress(args, gate) -> int:
                 print(report, end="", flush=True)
             line = summary_line(label, counts, f"{load}, {stall.describe() if stall else 'STALL=0'}", status,
                                 host, early.describe())
+            if incomplete:
+                line += (f"; INCOMPLETE: no failure in {counts['iterations']} of {args.stress_count} iterations "
+                         "before the time budget (raise MAX_MINUTES, or MAX_MINUTES=0, for the full COUNT)")
             if killed:
                 kept = sum(1 for entry in killed for folder in entry["folders"] if folder["exists"])
                 line += (f"; {len(killed)} killed run{'' if len(killed) == 1 else 's'} kept {kept} temp "

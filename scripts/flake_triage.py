@@ -856,8 +856,13 @@ def stop(process: subprocess.Popen) -> None:
 
 
 def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir: Path) -> None:
+    # The verdicts compare per-test rates over fixed sample sizes, so no early stop unless asked:
+    # MAX_FAILS counts every test's failures and would cut the run short for one noisy test.
+    named = {item.partition("=")[0] for item in stress_args}
+    fixed = [f"{name}={value}" for name, value in (("MAX_FAILS", "all"), ("MAX_MINUTES", "0")) if name not in named]
     command = ["make", "-C", str(args.repo_root), "--no-print-directory", "test-stress",
-               f"INTENTD_DIR={path}", f"E={args.filterset}", f"GATE_CACHE_DIR={args.cache_dir}", *stress_args]
+               f"INTENTD_DIR={path}", f"E={args.filterset}", f"GATE_CACHE_DIR={args.cache_dir}", *stress_args,
+               *fixed]
     record = None
     with open(run_dir / f"{revision.role}.log", "w", encoding="utf-8") as log:
         # A stop signal during Popen would leave a build nothing stops: hold it until `process` exists.
@@ -895,7 +900,8 @@ def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir
     revision.summary = summary
     status = summary.get("exit_code")
     failed = any(entry.get("failed") for entry in summary.get("by_test", {}).values())
-    # nextest_stress keeps exit 1 when a test failed, even if the load or stalls did not hold.
+    # A failed test exits 100 (nextest's code) or 1 (a failure nextest itself exited 0 on), even if
+    # the load or stalls did not hold.
     if summary.get("load_failures"):
         invalid = "a load worker stopped early"
     elif summary.get("stall_failures"):
@@ -908,7 +914,7 @@ def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir
         revision.state = "absent"
     elif invalid:
         revision.state, revision.detail = "invalid", f"INVALID: {invalid}; see {revision.record}"
-    elif status == 0 or (status == 1 and failed):
+    elif status == 0 or (status in (1, 100) and failed):
         revision.state = "ran"
     else:
         revision.state, revision.detail = "error", f"exit {status}; see {revision.record}"

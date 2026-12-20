@@ -1335,7 +1335,8 @@ update-surface-goldens: ensure-intentd-submodule ## Refresh ws.* help-text golde
 # (default 10, below intentd's agents at 5); the fsync writer is held to
 # LOAD_IO_MBPS (default 32; 0 = unbounded, which once took 249 MB/s); and the
 # run stops after MAX_FAILS failed test runs (default 10; all = never) or
-# MAX_MINUTES (default 60; 0 = no limit), saying so on the summary line.
+# MAX_MINUTES (default 60; 0 = no limit), saying so on the summary line; a
+# clean run the time budget cut short exits 6 (incomplete), not 0.
 # Prints one summary line (iterations, passes, failures, distinct panic
 # locations, load and stall settings) and the record path; never writes resume
 # records, so RESUME/GATE_FORCE/NO_FAIL_FAST do not apply.
@@ -1389,7 +1390,7 @@ $(error make test-stress needs MAX_FAILS to be a positive integer or all, got '$
 endif
 endif
 ifneq ($(strip $(MAX_MINUTES)),)
-ifeq ($(if $(call POSITIVE_INT,$(MAX_MINUTES)),ok,$(filter 0,$(strip $(MAX_MINUTES)))),)
+ifeq ($(if $(call POSITIVE_INT,$(MAX_MINUTES)),ok,$(if $(word 2,$(MAX_MINUTES)),,$(filter 0,$(strip $(MAX_MINUTES))))),)
 $(error make test-stress needs MAX_MINUTES to be 0 or a positive integer, got '$(MAX_MINUTES)')
 endif
 endif
@@ -1399,7 +1400,7 @@ $(error make test-stress needs NICE to be an integer from 0 to 19, got '$(NICE)'
 endif
 endif
 ifneq ($(strip $(LOAD_IO_MBPS)),)
-ifeq ($(if $(call POSITIVE_INT,$(LOAD_IO_MBPS)),ok,$(filter 0,$(strip $(LOAD_IO_MBPS)))),)
+ifeq ($(if $(call POSITIVE_INT,$(LOAD_IO_MBPS)),ok,$(if $(word 2,$(LOAD_IO_MBPS)),,$(filter 0,$(strip $(LOAD_IO_MBPS))))),)
 $(error make test-stress needs LOAD_IO_MBPS to be 0 or a positive integer, got '$(LOAD_IO_MBPS)')
 endif
 endif

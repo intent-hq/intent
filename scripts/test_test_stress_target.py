@@ -169,7 +169,9 @@ class TestStressTargetTests(unittest.TestCase):
                  (("E=test(/x/)", "NICE=20"), None, "NICE to be an integer from 0 to 19"),
                  (("E=test(/x/)", "NICE=-5"), None, "NICE to be an integer from 0 to 19"),
                  (("E=test(/x/)", "NICE=1 2"), None, "NICE to be an integer from 0 to 19"),
-                 (("E=test(/x/)", "LOAD_IO_MBPS=fast"), None, "LOAD_IO_MBPS to be 0 or a positive integer"))
+                 (("E=test(/x/)", "LOAD_IO_MBPS=fast"), None, "LOAD_IO_MBPS to be 0 or a positive integer"),
+                 (("E=test(/x/)", "LOAD_IO_MBPS=0 0"), None, "LOAD_IO_MBPS to be 0 or a positive integer"),
+                 (("E=test(/x/)", "MAX_MINUTES=0 0"), None, "MAX_MINUTES to be 0 or a positive integer"))
         for arguments, env, reason in cases:
             with self.subTest(arguments=arguments, env=env):
                 result, calls = self.run_make(*arguments, env=env)
