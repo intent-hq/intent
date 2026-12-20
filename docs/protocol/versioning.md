@@ -1837,6 +1837,24 @@ the method and event catalogs and the surface counts are unchanged, and no
 `AgentLite` or `Workspace` field is added. The public protocol version is
 unchanged.
 
+**NoMac cloud machines — `"nomac"` in `providerKinds` (additive).**
+`CloudProviderKind` adds `"nomac"` and `CloudMachineSize` adds `"6x10"`, so an
+entry's `provider` (and `cloud.provider`, and `provider` on the three cloud
+error datas) can be `"nomac"`. A [NoMac entry](./methods/nodes.md#cloud-machines-on-nomac)
+runs each sandbox as a named NoMac drive on a NoMac cloud Mac (macOS), with
+intentd installed on the drive from the macOS release. New optional members:
+`cloudMachines.configure` `provider: "nomac"` (`apiKey` and `apiKeyFrom` carry
+the NoMac API key); a NoMac entry has no provider settings object. NoMac
+entries offer only `"6x10"`; no error reason is added. A NoMac machine pauses
+by stopping the Mac and keeping the drive, so every resume relaunches the
+agents with the disk resume notice, as on Northflank. The backend advertises
+NoMac only by listing it in `providerKinds`; no flag is added. Clients that do
+not know `"nomac"` skip its entries and show its machine rows without
+provider details, and show `"6x10"` by its id. No method or event is added or
+renamed, so the method and event catalogs and the surface counts are
+unchanged, and no `AgentLite` or `Workspace` field is added. The public
+protocol version is unchanged.
+
 **Vercel cloud machines — `"vercel"` in `providerKinds` (additive).**
 `CloudProviderKind` adds `"vercel"`, so an entry's `provider` (and
 `cloud.provider`, and `provider` on the three cloud error datas) can be
