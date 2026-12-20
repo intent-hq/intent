@@ -29,7 +29,8 @@ planetscale_endpoint_services = {
 secret_recovery_window_days = 0
 
 # Keep-alive idle of the intent-accounts version deployed (README.md,
-# Timeouts). The current server closes idle connections after 10 s, below the
-# 60 s ALB idle timeout, so plan stops here until a server with a longer
-# keep-alive idle is released; then set its value (for example 75).
-accounts_server_keepalive_idle_seconds = 10
+# Timeouts). 75 s is the server default (INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS)
+# from intentd ff3e454f (#4602) on; deploy that commit's images or later.
+# Older images close idle connections after 10 s: set 10 here for them, and
+# plan refuses the 60 s ALB idle timeout.
+accounts_server_keepalive_idle_seconds = 75

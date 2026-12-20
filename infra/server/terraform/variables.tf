@@ -196,8 +196,9 @@ variable "accounts_alb_idle_timeout" {
 variable "accounts_server_keepalive_idle_seconds" {
   description = <<-EOT
     How long the deployed intent-accounts version keeps an idle keep-alive
-    connection open, in seconds. Today that is its 10 s header read timeout,
-    which hyper restarts when a connection goes idle. The ALB idle timeout must
+    connection open, in seconds: INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS, default
+    75 s from intentd ff3e454f (#4602) on. Older versions close idle
+    connections after their 10 s header read timeout. The ALB idle timeout must
     be lower, or the ALB can send a request on a connection the server just
     closed (a 502). Set this from the intent-accounts version you deploy; plan
     refuses an ALB idle timeout that is not lower.
