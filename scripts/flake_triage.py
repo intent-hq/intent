@@ -82,7 +82,7 @@ ALPHA = 0.05
 ROLES = ("main", "merged", "pr")
 # make test-stress knobs passed through unchanged; make test-stress validates the rest.
 STRESS_ARGS = ("COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES", "STALL", "STALL_MS", "STALL_EVERY_MS",
-               "PG", "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
+               "MAX_FAILS", "MAX_MINUTES", "NICE", "LOAD_IO_MBPS", "PG", "FEATURES", "HERMETIC", "TEST_THREADS", "BUILD_JOBS")
 MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_REPO = "intent-hq/intentd"
 OVERLAP_PR_LIMIT = "100"

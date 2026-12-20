@@ -15,6 +15,22 @@ them. LOAD_CORES=all restores the whole-host load. A host already loaded well
 past its CPU count is reported before the run (scripts/host_load.py) and again
 on the summary line when the run failed.
 
+Concurrent runs share the host instead of stacking (on 2026-12-20 five runs put
+80 spinners on the same 8 CPUs of a 32-CPU host, at load 140):
+- A pinned run claims its CPUs with one flock per CPU under
+  CACHE_DIR/stress-cpus, from the top half of the host, and waits, naming the
+  holders, while too few are free. A dead runner's locks drop with it.
+- The tests, spinners and fsync writer run at NICE (default 10). They share one
+  nice value, so the tests contend with the load as before, but intentd's
+  agent CLIs (nice 5) and the daemon now outrank the whole run.
+- The fsync writer is held to LOAD_IO_MBPS (default 32 MB/s; 0 = unbounded):
+  unbounded, one writer took 249 of the disk's 374 MB/s and stalled every
+  fsync on the host.
+- The run stops once MAX_FAILS test runs failed (default 10; all = never) or
+  after MAX_MINUTES (default 60; 0 = no limit). nextest's --max-fail counts per
+  stress iteration, so the runner stops nextest itself; tests that stop kills
+  are not counted, and the summary says why the run ended early.
+
 It reuses the gate's fixture preparation, caller environment and isolated Cargo
 outputs, so fixture tests behave as under `make test-select`. It never reads
 or writes the resume journal or completion markers: a stress pass is not
@@ -44,6 +60,10 @@ the run prints it next to the summary, so a record ties to a commit.
 from __future__ import annotations
 
 import contextlib
+try:
+    import fcntl
+except ImportError:  # Windows: no claims, no pinning either
+    fcntl = None
 import json
 import os
 from pathlib import Path
@@ -88,20 +108,34 @@ PASS_STATUSES = {"PASS", "LEAK", "TIMEOUT-PASS", "TMPASS"}
 PROGRESS_PREFIXES = ("SLOW", "START", "TERMINATING", "DELAY", "RETRY", "TRY ", "SETUP", "CANCEL", "KILL")
 PANIC_RE = re.compile(r"panicked at (?P<file>[^\s:][^:]*):(?P<line>\d+)(?::\d+)?")
 LOAD_CHUNK_MB = 64
+# A bounded writer's chunk: write, fsync, then sleep to LOAD_IO_MBPS.
+LOAD_IO_CHUNK_MB = 16
+DEFAULT_IO_MBPS = 32
+DEFAULT_NICE = 10
+DEFAULT_MAX_FAILS = 10
+DEFAULT_MAX_MINUTES = 60
+SECONDS_PER_MINUTE = 60
+# A waiting run retries its CPU claim this often and repeats who holds them this rarely.
+CORE_POLL_SECONDS = 5
+CORE_REPORT_SECONDS = 300
 MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
-# The disk half of LOAD=1: write LOAD_CHUNK_MB, fsync, delete, repeat.
-FSYNC_WRITER = """import os, sys
-path = sys.argv[1]
+# The disk half of LOAD=1: write a chunk, fsync, delete, then sleep so the
+# average stays under MB_PER_S (0: no sleep).
+FSYNC_WRITER = """import os, sys, time
+path, chunk, rate = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 block = b"\\0" * (1024 * 1024)
 while True:
+    started = time.monotonic()
     with open(path, "wb") as handle:
-        for _ in range(int(sys.argv[2])):
+        for _ in range(chunk):
             handle.write(block)
         handle.flush()
         os.fsync(handle.fileno())
     os.unlink(path)
+    if rate > 0:
+        time.sleep(max(0.0, chunk / rate - (time.monotonic() - started)))
 """
 
 
@@ -116,6 +150,14 @@ class StressTally:
         self.total_iterations: int | None = None
         self.nextest_summary: tuple[int, int] | None = None
         self._current: tuple[int, str, str] | None = None
+        self.failed = 0
+        # Runs the runner's own stop killed: not evidence either way.
+        self.cancelled: set[tuple[int, str, str]] = set()
+        self._cut = False
+
+    def cut(self) -> None:
+        """The runner is stopping nextest: a run first reported failing from now on was killed by that stop."""
+        self._cut = True
 
     def feed(self, line: str) -> None:
         line = ANSI_RE.sub("", line).replace("\r", "")
@@ -132,8 +174,14 @@ class StressTally:
             key = (int(match["iteration"]), match["binary"], match["test"])
             if match["total"].isdigit():
                 self.total_iterations = int(match["total"])
-            self.runs.setdefault(key, status)
+            if key in self.runs:
+                return
+            if self._cut and status not in PASS_STATUSES:
+                self.cancelled.add(key)
+                return
+            self.runs[key] = status
             if status not in PASS_STATUSES:
+                self.failed += 1
                 self._current = key
             return
         if self._current is not None and self._current not in self.locations:
@@ -309,7 +357,7 @@ def killed_report(label: str, tally: StressTally, record: Path,
 
 
 def summary_line(label: str, counts: dict[str, object], conditions: str, status: int | None = 0,
-                 host: dict[str, object] | None = None) -> str:
+                 host: dict[str, object] | None = None, stopped: str | None = None) -> str:
     total = counts["total_iterations"] or counts["iterations"]
     tests = counts["tests"]
     text = (
@@ -320,8 +368,11 @@ def summary_line(label: str, counts: dict[str, object], conditions: str, status:
     failures = counts["failures"]
     if failures:
         text += "; failures: " + ", ".join(f"{reason} ×{count}" for reason, count in failures.items())
+    if stopped:
+        text += f"; stopped early: {stopped}"
     reported = counts.get("nextest_summary")
-    if reported and tuple(reported) != (counts["iterations"], counts["failed_iterations"]):
+    # A stopped run's nextest totals include the iteration the stop cancelled.
+    if reported and not stopped and tuple(reported) != (counts["iterations"], counts["failed_iterations"]):
         text += (f"; WARNING: nextest reported {reported[0]} iterations with {reported[1]} failed, "
                  "so the counts above missed status lines (new nextest output format?)")
     if status is None:
@@ -366,7 +417,7 @@ def _libc_prctl():
 
 
 def die_with_parent(parent_pid: int, prctl, death_signal: int = signal.SIGKILL, *,
-                    cores: list[int] | None = None):
+                    cores: list[int] | None = None, nice: int | None = None):
     """preexec_fn: signal the load process when the runner dies without cleanup (Linux).
 
     Load workers get SIGKILL; the stall helper gets SIGTERM, which it handles by
@@ -378,7 +429,7 @@ def die_with_parent(parent_pid: int, prctl, death_signal: int = signal.SIGKILL, 
     starting a load process nothing can reap. With `cores`, the process is also
     pinned to them (see pin_to); a failed pin exits rather than load every CPU.
     """
-    pin = pin_to(cores)
+    pin = pin_to(cores, nice)
 
     def preexec() -> None:
         if pin is not None:
@@ -390,23 +441,29 @@ def die_with_parent(parent_pid: int, prctl, death_signal: int = signal.SIGKILL, 
     return preexec
 
 
-def pin_to(cores: list[int] | None):
-    """preexec_fn pinning the child (and everything it starts) to `cores`, or None.
+def pin_to(cores: list[int] | None, nice: int | None = None):
+    """preexec_fn pinning the child (and everything it starts) to `cores` and
+    raising its niceness to at least `nice`, or None when there is nothing to do.
 
-    Children inherit the affinity, so pinning nextest pins every test process.
+    Children inherit both, so pinning nextest pins every test process.
     The cores come from this process's own affinity, so the kernel only refuses
     them if the cpuset shrank meanwhile; the child then exits instead of
     running unconfined (a load worker that exits invalidates the run).
+    Niceness is only ever raised: a caller already below the agents stays there.
     """
-    if not cores:
+    if not cores and not nice:
         return None
-    cpu_set = frozenset(cores)
+    cpu_set = frozenset(cores or ())
 
     def preexec() -> None:
-        try:
-            os.sched_setaffinity(0, cpu_set)
-        except OSError:
-            os._exit(1)
+        if nice:
+            with contextlib.suppress(OSError):
+                os.nice(max(0, nice - os.getpriority(os.PRIO_PROCESS, 0)))
+        if cpu_set:
+            try:
+                os.sched_setaffinity(0, cpu_set)
+            except OSError:
+                os._exit(1)
     return preexec
 
 
@@ -443,6 +500,98 @@ def choose_load_cores(requested: str | None, allowed: list[int] | None = None) -
     return allowed[-count:]
 
 
+class CoreClaim:
+    """One flock per claimed CPU; the kernel drops them when the runner dies."""
+
+    def __init__(self, cores: list[int], descriptors: list[int]) -> None:
+        self.cores = cores
+        self._descriptors = descriptors
+
+    def release(self) -> None:
+        for descriptor in self._descriptors:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+        self._descriptors = []
+
+
+def claim_pool(count: int, allowed: list[int]) -> list[int]:
+    """The CPUs pinned runs may claim, highest first: the top half of the host, or the top `count`."""
+    return list(reversed(allowed[-max(count, len(allowed) // 2):]))
+
+
+def _lock_path(lock_dir: Path, core: int) -> Path:
+    return lock_dir / f"cpu-{core}.lock"
+
+
+def claim_cores(lock_dir: Path, count: int, allowed: list[int], owner: str) -> CoreClaim | None:
+    """Claim `count` free CPUs of the pool without waiting, or None when too few are free."""
+    if fcntl is None:
+        return CoreClaim(allowed[-count:], [])
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    stamp = f"pid {os.getpid()} since {time.strftime('%H:%M')}: {owner}\n".encode()
+    # One scan at a time: two runs each taking half the free CPUs would both give up.
+    with open(lock_dir / "claim.lock", "w") as scan:
+        fcntl.flock(scan, fcntl.LOCK_EX)
+        cores: list[int] = []
+        descriptors: list[int] = []
+        for core in claim_pool(count, allowed):
+            descriptor = os.open(_lock_path(lock_dir, core), os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(descriptor)
+                continue
+            os.ftruncate(descriptor, 0)
+            os.pwrite(descriptor, stamp, 0)
+            cores.append(core)
+            descriptors.append(descriptor)
+            if len(cores) == count:
+                return CoreClaim(sorted(cores), descriptors)
+        CoreClaim(cores, descriptors).release()
+        return None
+
+
+def core_holders(lock_dir: Path, allowed: list[int]) -> list[str]:
+    """Who holds the pool's CPUs: one line per run, from the stamps in the held lock files."""
+    holders: dict[str, list[int]] = {}
+    if fcntl is None:
+        return []
+    for core in sorted(claim_pool(1, allowed)):
+        path = _lock_path(lock_dir, core)
+        try:
+            descriptor = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            continue  # free
+        except OSError:
+            stamp = os.pread(descriptor, 512, 0).decode(errors="replace").strip() or "unknown run"
+            holders.setdefault(stamp, []).append(core)
+        finally:
+            os.close(descriptor)
+    return [f"CPUs {cpu_list(cores)} by {stamp}" for stamp, cores in holders.items()]
+
+
+def wait_for_cores(lock_dir: Path, count: int, allowed: list[int], owner: str, label: str,
+                   say=print, sleep=time.sleep, clock=time.monotonic) -> CoreClaim:
+    """Claim `count` CPUs, waiting while other stress runs hold the pool."""
+    began = clock()
+    reported = None
+    while True:
+        claim = claim_cores(lock_dir, count, allowed, owner)
+        if claim is not None:
+            if reported is not None:
+                say(f"[{label}] got CPUs {cpu_list(claim.cores)} after {round(clock() - began)} s")
+            return claim
+        if reported is None or clock() - reported >= CORE_REPORT_SECONDS:
+            reported = clock()
+            pool = claim_pool(count, allowed)
+            say(f"[{label}] waiting for {count} free CPUs among {cpu_list(pool)} (stress runs share the "
+                f"top half of the host); held: {'; '.join(core_holders(lock_dir, allowed)) or 'unknown'}")
+        sleep(CORE_POLL_SECONDS)
+
+
 def cpu_list(cores: list[int]) -> str:
     """Kernel cpulist notation, e.g. [0, 1, 2, 5] -> "0-2,5"."""
     ranges: list[str] = []
@@ -475,10 +624,13 @@ def exited_early(processes: list[subprocess.Popen]) -> list[str]:
 
 
 @contextlib.contextmanager
-def stress_load(cpus: int, scratch: Path, stderr_path: Path | None = None, cores: list[int] | None = None):
-    """Run `cpus` CPU spinners plus one fsync writer for the duration, pinned to `cores` if given."""
+def stress_load(cpus: int, scratch: Path, stderr_path: Path | None = None, cores: list[int] | None = None,
+                nice: int | None = None, io_mbps: int = DEFAULT_IO_MBPS):
+    """Run `cpus` CPU spinners plus one fsync writer (held to `io_mbps`, 0 = unbounded) for the
+    duration, pinned to `cores` and at niceness `nice` if given."""
     processes: list[subprocess.Popen] = []
-    preexec = die_with_parent(os.getpid(), _libc_prctl(), cores=cores)
+    preexec = die_with_parent(os.getpid(), _libc_prctl(), cores=cores, nice=nice)
+    chunk = LOAD_IO_CHUNK_MB if io_mbps else LOAD_CHUNK_MB
     errors = open(stderr_path, "w", encoding="utf-8") if stderr_path else subprocess.DEVNULL
     try:
         for _ in range(cpus):
@@ -486,7 +638,7 @@ def stress_load(cpus: int, scratch: Path, stderr_path: Path | None = None, cores
                 ["yes"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=errors, preexec_fn=preexec))
         processes.append(subprocess.Popen(
-            [sys.executable, "-I", "-c", FSYNC_WRITER, str(scratch / "load.bin"), str(LOAD_CHUNK_MB)],
+            [sys.executable, "-I", "-c", FSYNC_WRITER, str(scratch / "load.bin"), str(chunk), str(io_mbps)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors, preexec_fn=preexec))
         yield processes
     finally:
@@ -753,23 +905,73 @@ def default_load_cpus(cores: list[int] | None = None) -> int:
     return 2 * (len(cores) if cores else usable_cpus())
 
 
+class EarlyStop:
+    """Stops nextest once `max_fails` runs failed or `budget` seconds passed; `reason` says which."""
+
+    def __init__(self, max_fails: int | None, max_minutes: int | None) -> None:
+        self.max_fails = max_fails
+        self.max_minutes = max_minutes
+        self.reason: str | None = None
+        self._lock = threading.Lock()
+
+    def describe(self) -> str | None:
+        if self.reason == "max_fails":
+            return f"MAX_FAILS={self.max_fails} reached"
+        if self.reason == "time_budget":
+            return f"MAX_MINUTES={self.max_minutes} time budget"
+        return None
+
+    def stop(self, reason: str, process: subprocess.Popen, tally: StressTally) -> None:
+        with self._lock:
+            if self.reason is not None or process.poll() is not None:
+                return
+            self.reason = reason
+            tally.cut()
+            # nextest cancels on SIGTERM: it signals the running tests and prints its summary.
+            with contextlib.suppress(OSError):
+                process.terminate()
+
+    @contextlib.contextmanager
+    def watch(self, process: subprocess.Popen, tally: StressTally):
+        timer = None
+        if self.max_minutes:
+            timer = threading.Timer(self.max_minutes * SECONDS_PER_MINUTE, self.stop,
+                                    ("time_budget", process, tally))
+            timer.daemon = True
+            timer.start()
+        try:
+            yield
+        finally:
+            if timer is not None:
+                timer.cancel()
+
+    def check(self, process: subprocess.Popen, tally: StressTally) -> None:
+        if self.max_fails and tally.failed >= self.max_fails:
+            self.stop("max_fails", process, tally)
+
+
 def stream(command: list[str], cwd: Path, env: dict[str, str], log, tally: StressTally,
-           during=None, cores: list[int] | None = None) -> int:
+           during=None, cores: list[int] | None = None, nice: int | None = None,
+           early: EarlyStop | None = None) -> int:
     """Run nextest, teeing its output into the tally; `during(pid)` wraps the run (stalls).
 
-    With `cores`, nextest and so every test process it starts is pinned to them.
+    With `cores`, nextest and so every test process it starts is pinned to them;
+    with `nice`, they all run at that niceness. `early` may stop the run first.
     """
     process = subprocess.Popen(command, cwd=cwd, env=env, text=True, errors="replace",
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=pin_to(cores))
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               preexec_fn=pin_to(cores, nice))
     assert process.stdout is not None
+    early = early or EarlyStop(None, None)
     try:
         # Exiting `during` first resumes any frozen test before nextest is told to cancel.
-        with during(process.pid) if during else contextlib.nullcontext():
+        with during(process.pid) if during else contextlib.nullcontext(), early.watch(process, tally):
             for line in process.stdout:
                 log.write(ANSI_RE.sub("", line))
                 sys.stdout.write(line)
                 sys.stdout.flush()
                 tally.feed(line)
+                early.check(process, tally)
             return process.wait()
     except BaseException:
         # Keep draining nextest's output while it cancels: a full pipe would block
@@ -783,6 +985,12 @@ def stream(command: list[str], cwd: Path, env: dict[str, str], log, tally: Stres
             process.kill()
             process.communicate()
         raise
+
+
+def option(args, name: str, default):
+    """A stress knob, or its default when the caller left it unset."""
+    value = getattr(args, name, None)
+    return default if value is None else value
 
 
 def tree_dirty(tree: Path) -> bool | None:
@@ -813,6 +1021,12 @@ def run_stress(args, gate) -> int:
     allowed = allowed_cpus()
     cores = choose_load_cores(load_cores, allowed) if loaded else None
     cpus = args.load_cpus if args.load_cpus is not None else default_load_cpus(cores)
+    nice = option(args, "nice", DEFAULT_NICE)
+    nice = max(os.getpriority(os.PRIO_PROCESS, 0), nice) if hasattr(os, "getpriority") else nice
+    io_mbps = option(args, "load_io_mbps", DEFAULT_IO_MBPS)
+    max_fails = option(args, "max_fails", DEFAULT_MAX_FAILS)
+    early = EarlyStop(None if max_fails == "all" else int(max_fails),
+                      option(args, "max_minutes", DEFAULT_MAX_MINUTES) or None)
     if not loaded:
         load = "LOAD=0"
     elif cores:
@@ -829,6 +1043,7 @@ def run_stress(args, gate) -> int:
     load_failures: list[str] = []
     status: int | None = None
     gate_lock = None
+    claim: CoreClaim | None = None
     with gate.terminate_on_signal():
         try:
             output_args = gate.isolated_output_args(intentd_dir, cargo_config, env)
@@ -865,8 +1080,18 @@ def run_stress(args, gate) -> int:
                 *cargo_config, *output_args,
             ]
             (record_dir / "command.json").write_text(json.dumps(command, indent=2) + "\n")
+            if cores:
+                # Claimed after the build, which the load never slows: only the run holds CPUs.
+                claim = wait_for_cores(stress_dir.parent / "stress-cpus", len(cores), allowed,
+                                       f"{label} {intentd_dir} {record_dir.name}", label)
+                cores = claim.cores
+            limits = ", ".join(filter(None, (
+                f"nice {nice}" if nice else None,
+                f"fsync <= {io_mbps} MB/s" if loaded and io_mbps else None,
+                f"stops after {early.max_fails} failed runs" if early.max_fails else None,
+                f"or {early.max_minutes} min" if early.max_minutes else None)))
             print(f"[{label}] {load}, {stall.settings() if stall else 'STALL=0'}; "
-                  f"running {args.stress_count} iterations with retries off", flush=True)
+                  f"running {args.stress_count} iterations with retries off ({limits})", flush=True)
             if cores:
                 print(f"[{label}] the load and the tests under stress run on CPUs {cpu_list(cores)} "
                       f"({len(cores)} of {len(allowed)}) so other workspaces keep the rest; "
@@ -879,9 +1104,10 @@ def run_stress(args, gate) -> int:
             run_env = {**env, TEMPDIR_RECORD_ENV: str(tempdir_record)}
             with open(record_dir / "output.log", "w", encoding="utf-8") as log, \
                     tempfile.TemporaryDirectory(prefix="load-", dir=stress_dir) as scratch, \
-                    (stress_load(cpus, Path(scratch), record_dir / "load.err", cores) if loaded
+                    (stress_load(cpus, Path(scratch), record_dir / "load.err", cores, nice, io_mbps) if loaded
                      else contextlib.nullcontext([])) as workers:
-                status = stream(command, intentd_dir, run_env, log, tally, stall.attach if stall else None, cores)
+                status = stream(command, intentd_dir, run_env, log, tally, stall.attach if stall else None, cores,
+                                nice, early)
                 # A worker that died mid-run means the advertised load did not hold.
                 load_failures = exited_early(workers)
         except subprocess.CalledProcessError as error:
@@ -891,9 +1117,13 @@ def run_stress(args, gate) -> int:
             print(f"[{label}] ERROR: interrupted: {error}", file=sys.stderr, flush=True)
             status = gate.failure_exit_code(error)
         finally:
+            if claim is not None:
+                claim.release()
             if gate_lock is not None:
                 gate.release_gate_lock(gate_lock)
             counts = tally.counts()
+            if early.reason == "time_budget" and status not in (None, 0) and not counts["failed"]:
+                status = 0  # nextest's exit reports the cancel, not a test failure
             if status == 0 and counts["failed"]:
                 status = 1
             if status == 0 and not counts["tests"]:
@@ -905,7 +1135,7 @@ def run_stress(args, gate) -> int:
                 killed_path.write_text(full_report, encoding="utf-8")
                 print(report, end="", flush=True)
             line = summary_line(label, counts, f"{load}, {stall.describe() if stall else 'STALL=0'}", status,
-                                host)
+                                host, early.describe())
             if killed:
                 kept = sum(1 for entry in killed for folder in entry["folders"] if folder["exists"])
                 line += (f"; {len(killed)} killed run{'' if len(killed) == 1 else 's'} kept {kept} temp "
@@ -935,7 +1165,9 @@ def run_stress(args, gate) -> int:
                 "load_failures": load_failures, "stall": stall is not None,
                 "stall_ms": stall.pause_ms if stall else 0, "stall_every_ms": stall.every_ms if stall else 0,
                 "stalls": stall.count() if stall else 0, "stall_failures": stall.failures if stall else [],
-                "killed": killed,
+                "killed": killed, "nice": nice, "load_io_mbps": io_mbps if loaded else 0,
+                "max_fails": early.max_fails, "max_minutes": early.max_minutes, "stopped": early.reason,
+                "cancelled": len(tally.cancelled),
                 "exit_code": status, "test_timeout_multiplier": env.get(gate.TIMEOUT_MULTIPLIER_ENV),
             }, indent=2) + "\n", encoding="utf-8")
             print(f"[{label}] tested intentd: {tested['path']} "

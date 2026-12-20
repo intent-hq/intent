@@ -1328,7 +1328,15 @@ update-surface-goldens: ensure-intentd-submodule ## Refresh ws.* help-text golde
 # (default 2000), like a briefly frozen CI runner: it reproduces flakes that
 # need one long pause at an exact point, which LOAD rarely produces
 # (intentd#2917). A host already far busier than its CPU count is reported
-# first. Prints one summary line (iterations, passes, failures, distinct panic
+# first. Concurrent runs share a host instead of stacking (five runs once put
+# 80 spinners on the same 8 of 32 CPUs, at load 140, and agents stopped
+# answering): a pinned run claims its CPUs from the top half of the host and
+# waits while other runs hold them; the tests and the load run at NICE
+# (default 10, below intentd's agents at 5); the fsync writer is held to
+# LOAD_IO_MBPS (default 32; 0 = unbounded, which once took 249 MB/s); and the
+# run stops after MAX_FAILS failed test runs (default 10; all = never) or
+# MAX_MINUTES (default 60; 0 = no limit), saying so on the summary line.
+# Prints one summary line (iterations, passes, failures, distinct panic
 # locations, load and stall settings) and the record path; never writes resume
 # records, so RESUME/GATE_FORCE/NO_FAIL_FAST do not apply.
 COUNT ?= 100
@@ -1338,7 +1346,11 @@ LOAD_CORES ?=
 STALL ?= 0
 STALL_MS ?=
 STALL_EVERY_MS ?=
-unexport COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS
+MAX_FAILS ?=
+MAX_MINUTES ?=
+NICE ?=
+LOAD_IO_MBPS ?=
+unexport COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS MAX_FAILS MAX_MINUTES NICE LOAD_IO_MBPS
 # Non-empty when $(1) is one positive decimal integer (checked without a shell).
 POSITIVE_INT = $(and $(strip $(1)),$(if $(word 2,$(1)),,ok),$(if $(filter 0%,$(1)),,ok),$(if $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1))))))))))),,ok))
 ifneq ($(filter test-stress,$(MAKECMDGOALS)),)
@@ -1371,9 +1383,29 @@ ifeq ($(call POSITIVE_INT,$(STALL_EVERY_MS)),)
 $(error make test-stress needs STALL_EVERY_MS to be a positive integer, got '$(STALL_EVERY_MS)')
 endif
 endif
+ifneq ($(strip $(MAX_FAILS)),)
+ifeq ($(if $(call POSITIVE_INT,$(MAX_FAILS)),ok,$(if $(filter-out all,$(MAX_FAILS)),,$(if $(word 2,$(MAX_FAILS)),,ok))),)
+$(error make test-stress needs MAX_FAILS to be a positive integer or all, got '$(MAX_FAILS)')
+endif
+endif
+ifneq ($(strip $(MAX_MINUTES)),)
+ifeq ($(if $(call POSITIVE_INT,$(MAX_MINUTES)),ok,$(filter 0,$(strip $(MAX_MINUTES)))),)
+$(error make test-stress needs MAX_MINUTES to be 0 or a positive integer, got '$(MAX_MINUTES)')
+endif
+endif
+ifneq ($(strip $(NICE)),)
+ifeq ($(if $(word 2,$(NICE)),,$(filter 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19,$(strip $(NICE)))),)
+$(error make test-stress needs NICE to be an integer from 0 to 19, got '$(NICE)')
+endif
+endif
+ifneq ($(strip $(LOAD_IO_MBPS)),)
+ifeq ($(if $(call POSITIVE_INT,$(LOAD_IO_MBPS)),ok,$(filter 0,$(strip $(LOAD_IO_MBPS)))),)
+$(error make test-stress needs LOAD_IO_MBPS to be 0 or a positive integer, got '$(LOAD_IO_MBPS)')
+endif
+endif
 endif
 
-test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rust tests matching E='<filterset>' COUNT times (default 100) with retries off (FEATURES=<crate/feature> enables Cargo features, PG=1 a throwaway Postgres; fails when E selects nothing), LOAD=1 adds CPU + disk load pinned to LOAD_CORES CPUs, STALL=1 freezes tests at random (STALL_MS, STALL_EVERY_MS); prints passes, failures and panic locations, and the kept temp folder and log tails of each test killed for running too long
+test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rust tests matching E='<filterset>' COUNT times (default 100) with retries off (FEATURES=<crate/feature> enables Cargo features, PG=1 a throwaway Postgres; fails when E selects nothing), LOAD=1 adds CPU + disk load pinned to LOAD_CORES CPUs it claims from other stress runs, STALL=1 freezes tests at random (STALL_MS, STALL_EVERY_MS); runs at NICE (10), stops after MAX_FAILS (10) failures or MAX_MINUTES (60); prints passes, failures and panic locations, and the kept temp folder and log tails of each test killed for running too long
 	@python3 scripts/check_watch_capacity.py --quiet
 	@cargo nextest --version >/dev/null 2>&1 || { \
 		echo "[test-stress] ERROR: cargo-nextest is not installed — run 'cargo install cargo-nextest --locked'"; \
@@ -1384,7 +1416,8 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
 	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-stress --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		--stress-count '$(COUNT)' --load '$(strip $(LOAD))'$(if $(strip $(LOAD_CPUS)), --load-cpus '$(strip $(LOAD_CPUS))')$(if $(strip $(LOAD_CORES)), --load-cores '$(strip $(LOAD_CORES))') \
-		--stall '$(strip $(STALL))'$(if $(strip $(STALL_MS)), --stall-ms '$(strip $(STALL_MS))')$(if $(strip $(STALL_EVERY_MS)), --stall-every-ms '$(strip $(STALL_EVERY_MS))')
+		--stall '$(strip $(STALL))'$(if $(strip $(STALL_MS)), --stall-ms '$(strip $(STALL_MS))')$(if $(strip $(STALL_EVERY_MS)), --stall-every-ms '$(strip $(STALL_EVERY_MS))') \
+		$(if $(strip $(MAX_FAILS)), --max-fails '$(strip $(MAX_FAILS))')$(if $(strip $(MAX_MINUTES)), --max-minutes '$(strip $(MAX_MINUTES))')$(if $(strip $(NICE)), --nice '$(strip $(NICE))')$(if $(strip $(LOAD_IO_MBPS)), --load-io-mbps '$(strip $(LOAD_IO_MBPS))')
 
 # Whose fault is a merge-queue ejection? Runs make test-stress on main (BASE,
 # default a fresh origin/main), main merged with the intentd PR, and the PR
@@ -1397,7 +1430,7 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 # for a warm rerun.
 # E, PR, BRANCH, RUN, BASE, KEEP and the knobs count only from the make command
 # line. See the header of scripts/flake_triage.py.
-FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS PG HERMETIC TEST_THREADS BUILD_JOBS
+FLAKE_TRIAGE_ARGS = COUNT LOAD LOAD_CPUS LOAD_CORES STALL STALL_MS STALL_EVERY_MS MAX_FAILS MAX_MINUTES NICE LOAD_IO_MBPS PG HERMETIC TEST_THREADS BUILD_JOBS
 CLI_VALUE = $(if $(filter command line,$(origin $(1))),$(subst ','\'',$(value $(1))))
 unexport PR BRANCH RUN KEEP
 flake-triage: ensure-intentd-submodule ## Stress E='<filterset>' (or the failing tests of RUN=<merge_group run URL>) on main, main + PR=<n> (or BRANCH=<ref>) and the PR alone, then print whether it fails on main or is caused by the PR (BASE, COUNT, LOAD, STALL, FEATURES, PG as for test-stress; a postgres FEATURES defaults to PG=1; KEEP=1 keeps the builds)

@@ -21,7 +21,9 @@ RUNNER_STUB = """import json, os, sys
 with open(os.environ["TEST_STRESS_LOG"], "a") as log:
     log.write(json.dumps({"runner": sys.argv[1:], "policy": os.environ.get("POLICY_WRAPPED"),
                           "leaked": {k: os.environ.get(k) for k in ("E", "COUNT", "LOAD", "LOAD_CPUS", "LOAD_CORES",
-                                                                     "STALL", "STALL_MS", "STALL_EVERY_MS")},
+                                                                     "STALL", "STALL_MS", "STALL_EVERY_MS",
+                                                                     "MAX_FAILS", "MAX_MINUTES", "NICE",
+                                                                     "LOAD_IO_MBPS")},
                           "multiplier": os.environ.get("INTENTD_TEST_TIMEOUT_MULTIPLIER")}) + "\\n")
 """
 POLICY_STUB = """#!/usr/bin/env bash
@@ -84,6 +86,7 @@ class TestStressTargetTests(unittest.TestCase):
         expression = "test(/it's a $/) | (package(intent-acp) & test(=a  b))"
         result, calls = self.run_make(f"E={expression}", "COUNT=200", "LOAD=1", "LOAD_CPUS=64",
                                       "LOAD_CORES=8", "STALL=1", "STALL_MS=1100", "STALL_EVERY_MS=300",
+                                      "MAX_FAILS=all", "MAX_MINUTES=0", "NICE=19", "LOAD_IO_MBPS=64",
                                       "BUILD_JOBS=3", "TEST_THREADS=4")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls[0]["runner"], ["--check-transfer-fixture", str(self.root)],
@@ -93,14 +96,16 @@ class TestStressTargetTests(unittest.TestCase):
         for flag, value in (("--filterset", expression), ("--label", "test-stress"),
                             ("--stress-count", "200"), ("--load", "1"), ("--load-cpus", "64"), ("--load-cores", "8"),
                             ("--stall", "1"), ("--stall-ms", "1100"), ("--stall-every-ms", "300"),
-                            ("--build-jobs", "3"), ("--test-threads", "4"),
+                            ("--max-fails", "all"), ("--max-minutes", "0"), ("--nice", "19"),
+                            ("--load-io-mbps", "64"), ("--build-jobs", "3"), ("--test-threads", "4"),
                             ("--repo-root", str(self.root)), ("--intentd-dir", "packages/intentd")):
             self.assertEqual(argv[argv.index(flag) + 1], value, flag)
         self.assertEqual(call["policy"], "1", "the runner must run under with-test-policy.sh")
         self.assertEqual(call["multiplier"], "3", "same 3x time-limit default as test-select")
         self.assertEqual(call["leaked"], {"E": None, "COUNT": None, "LOAD": None, "LOAD_CPUS": None,
                                           "LOAD_CORES": None, "STALL": None, "STALL_MS": None,
-                                          "STALL_EVERY_MS": None})
+                                          "STALL_EVERY_MS": None, "MAX_FAILS": None, "MAX_MINUTES": None,
+                                          "NICE": None, "LOAD_IO_MBPS": None})
 
     def test_environment_and_command_line_intentd_dir_both_choose_the_tested_tree(self):
         # Regression: the environment form ran packages/intentd instead of the PR worktree.
@@ -136,6 +141,8 @@ class TestStressTargetTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--stall") + 1], "0")
         self.assertNotIn("--stall-ms", argv)
         self.assertNotIn("--stall-every-ms", argv)
+        for flag in ("--max-fails", "--max-minutes", "--nice", "--load-io-mbps"):
+            self.assertNotIn(flag, argv, "the runner owns the defaults")
 
     def test_bad_arguments_are_refused_before_anything_runs(self):
         cases = (((), None, "on the make command line"), (("E=",), None, "non-empty"),
@@ -155,7 +162,14 @@ class TestStressTargetTests(unittest.TestCase):
                  (("E=test(/x/)", "STALL=yes"), None, "STALL=0 or STALL=1"),
                  (("E=test(/x/)", "STALL="), None, "STALL=0 or STALL=1"),
                  (("E=test(/x/)", "STALL_MS=0.5"), None, "STALL_MS to be a positive integer"),
-                 (("E=test(/x/)", "STALL_EVERY_MS=0"), None, "STALL_EVERY_MS to be a positive integer"))
+                 (("E=test(/x/)", "STALL_EVERY_MS=0"), None, "STALL_EVERY_MS to be a positive integer"),
+                 (("E=test(/x/)", "MAX_FAILS=0"), None, "MAX_FAILS to be a positive integer or all"),
+                 (("E=test(/x/)", "MAX_FAILS=1'; touch pwned; '"), None, "MAX_FAILS to be a positive integer or all"),
+                 (("E=test(/x/)", "MAX_MINUTES=1.5"), None, "MAX_MINUTES to be 0 or a positive integer"),
+                 (("E=test(/x/)", "NICE=20"), None, "NICE to be an integer from 0 to 19"),
+                 (("E=test(/x/)", "NICE=-5"), None, "NICE to be an integer from 0 to 19"),
+                 (("E=test(/x/)", "NICE=1 2"), None, "NICE to be an integer from 0 to 19"),
+                 (("E=test(/x/)", "LOAD_IO_MBPS=fast"), None, "LOAD_IO_MBPS to be 0 or a positive integer"))
         for arguments, env, reason in cases:
             with self.subTest(arguments=arguments, env=env):
                 result, calls = self.run_make(*arguments, env=env)
