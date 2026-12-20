@@ -493,8 +493,9 @@ next time such a definition is saved through `script.create`.
 This contract addresses [intent-hq/intent#4256](https://github.com/intent-hq/intent/issues/4256).
 It leads implementation and does not establish that the issue is fixed.
 Advertise `client.hello.server.capabilities.scriptReadiness: 1` only after the
-whole contract, persistence and MCP bindings are implemented and tested. Allocate
-the next minor against main at implementation time; no new RPC or event names.
+whole contract, persistence and MCP bindings are implemented and tested. It ships
+within protocol 18.2 behind that capability, with no version bump and no new RPC
+or event names.
 This capability is independent of `scriptLifecycle`.
 
 **Configuration and compatibility.** `script.create` accepts mutually exclusive
