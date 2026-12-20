@@ -27,8 +27,9 @@ vendored path crates by their vendor/ content hash:
 
 On Linux the command runs as a child while the wrapper watches /proc/locks.
 When the child blocks on another worktree's `<build-dir>/<profile>/.cargo-build-lock`,
-it prints the holder (PID, make target, worktree, age) and the wait time every
-LOCK_WAIT_REPORT seconds (60), fallbacks after LOCK_WAIT_HINT minutes (10), and
+it prints the holder (PID, make target, worktree, age) and the wait time after
+LOCK_WAIT_GRACE seconds (5) and then every LOCK_WAIT_REPORT seconds (60),
+fallbacks after LOCK_WAIT_HINT minutes (10), and
 stops the command with exit 75 once LOCK_WAIT_MAX minutes (unset: never) pass.
 LOCK_WAIT_WATCH=0 restores the plain exec.
 
@@ -415,12 +416,38 @@ def _env_minutes(env: dict[str, str], name: str) -> float | None:
     return value * 60 if value > 0 else None
 
 
-def _env_seconds(env: dict[str, str], name: str, default: float) -> float:
+def _env_seconds(env: dict[str, str], name: str, default: float, *, allow_zero: bool = False) -> float:
     try:
         value = float(env.get(name, "").strip())
     except ValueError:
         return default
-    return value if value > 0 else default
+    return value if value > 0 or (allow_zero and value == 0) else default
+
+
+def _exit_status(code: int, *, reraise: bool) -> int:
+    """Shell-style status; with reraise, die of the child's signal as the old exec did."""
+    if code >= 0:
+        return code
+    if reraise:
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    return 128 - code
+
+
+def _die_with_parent(parent: int):
+    """preexec_fn: SIGTERM the child if the wrapper dies, as killing the exec'd PID used to."""
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, OSError, AttributeError):
+        return None
+
+    def arm() -> None:
+        prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    return arm
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -487,18 +514,29 @@ def _read_flocks() -> list[tuple[str, bool, int, int]]:
     return rows
 
 
-def _build_locks(lock_root: Path) -> dict[int, Path]:
-    locks: dict[int, Path] = {}
+def _subdirs(path: Path) -> list[Path]:
     try:
-        entries = list(lock_root.iterdir())
+        return [entry for entry in path.iterdir() if not entry.name.startswith(".") and entry.is_dir()]
     except OSError:
-        return locks
-    for entry in entries:
+        return []
+
+
+def _build_locks(lock_root: Path) -> dict[int, Path]:
+    """Inode -> lock path for `<root>/<profile>/` and, with --target, `<root>/<triple>/<profile>/`."""
+    locks: dict[int, Path] = {}
+    for entry in _subdirs(lock_root):
         lock = entry / BUILD_LOCK_NAME
         try:
             locks[os.stat(lock).st_ino] = lock
-        except OSError:
             continue
+        except OSError:
+            pass
+        for profile in _subdirs(entry):
+            lock = profile / BUILD_LOCK_NAME
+            try:
+                locks[os.stat(lock).st_ino] = lock
+            except OSError:
+                continue
     return locks
 
 
@@ -612,17 +650,22 @@ def run_command(
             if cwd:
                 os.chdir(cwd)
             os.execvpe(cmd[0], cmd, env)
-        return subprocess.run(cmd, env=env, cwd=cwd, check=False).returncode
+        return _exit_status(subprocess.run(cmd, env=env, cwd=cwd, check=False).returncode, reraise=False)
 
     env[WATCHER_ENV] = str(os.getpid())
     poll = _env_seconds(env, "LOCK_WAIT_POLL", 2.0)
+    grace = _env_seconds(env, "LOCK_WAIT_GRACE", 5.0, allow_zero=True)
     report_every = _env_seconds(env, "LOCK_WAIT_REPORT", 60.0)
     hint_after = _env_minutes(env, "LOCK_WAIT_HINT") or 600.0
     give_up_after = _env_minutes(env, "LOCK_WAIT_MAX")
 
-    child = subprocess.Popen(cmd, env=env, cwd=cwd)
+    child: subprocess.Popen | None = None
+    pending: list[int] = []
 
     def forward(signum: int, _frame: object) -> None:
+        if child is None:
+            pending.append(signum)
+            return
         try:
             child.send_signal(signum)
         except OSError:
@@ -630,9 +673,12 @@ def run_command(
 
     previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
+        child = subprocess.Popen(cmd, env=env, cwd=cwd, preexec_fn=_die_with_parent(os.getpid()))
+        for signum in pending:
+            forward(signum, None)
         wait_started: float | None = None
         next_report = 0.0
-        hinted = False
+        reported = hinted = False
         while True:
             try:
                 code = child.wait(timeout=poll)
@@ -641,14 +687,14 @@ def run_command(
             blocked = [] if code is not None else find_blocked(lock_root, child.pid)
             now = time.monotonic()
             if not blocked:
-                if wait_started is not None:
+                if reported and wait_started is not None:
                     _lock_say(f"{label}: got the shared Cargo build-dir lock after {_fmt_duration(now - wait_started)}.")
                 wait_started = None
                 if code is not None:
                     break
                 continue
             if wait_started is None:
-                wait_started, next_report, hinted = now, now, False
+                wait_started, next_report, reported, hinted = now, now + grace, False, False
             waited = now - wait_started
             if now >= next_report:
                 _, holder, lock = blocked[0]
@@ -656,7 +702,7 @@ def run_command(
                     f"{label}: waiting {_fmt_duration(waited)} for the shared Cargo build-dir lock "
                     f"{lock}; {describe_holder(holder)}"
                 )
-                next_report = now + report_every
+                next_report, reported = now + report_every, True
             if not hinted and (waited >= hint_after or (give_up_after is not None and waited >= give_up_after)):
                 _lock_say(_lock_hint(label, env))
                 hinted = True
@@ -680,7 +726,7 @@ def run_command(
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    return 128 - code if code < 0 else code
+    return _exit_status(code, reraise=exec_unwatched)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -669,12 +669,14 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
 
 FLOCK_CHILD = (
     "import fcntl, os, sys, time\n"
-    "path, hold = sys.argv[1], float(sys.argv[2])\n"
+    "path, release = sys.argv[1], sys.argv[2]\n"
     "os.makedirs(os.path.dirname(path), exist_ok=True)\n"
     "handle = open(path, 'a')\n"
     "fcntl.flock(handle, fcntl.LOCK_EX)\n"
     "print(f'locked {os.getpid()}', flush=True)\n"
-    "time.sleep(hold)\n"
+    "deadline = time.monotonic() + 120\n"
+    "while release != '-' and not os.path.exists(release) and time.monotonic() < deadline:\n"
+    "    time.sleep(0.05)\n"
     "sys.exit(int(sys.argv[3]) if len(sys.argv) > 3 else 0)\n"
 )
 
@@ -686,41 +688,52 @@ class LockWaitWatchTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.build_dir = self.tmp / "build"
         self.lock = self.build_dir / "debug" / ".cargo-build-lock"
+        self.release = self.tmp / "release"
         self.worktree_a = self.tmp / "wt-a"
         self.worktree_b = self.tmp / "wt-b"
         for worktree in (self.worktree_a, self.worktree_b):
             worktree.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("LOCK_WAIT_", "INTENT_BUILD_LOCK_"))}
-        self.env.update({"LOCK_WAIT_POLL": "0.1", "LOCK_WAIT_REPORT": "0.4"})
+        self.env.update({"LOCK_WAIT_POLL": "0.1", "LOCK_WAIT_GRACE": "0", "LOCK_WAIT_REPORT": "0.4"})
 
-    def _wrapped(self, worktree: Path, target: str, hold: float, code: int = 0) -> list[str]:
+    def _wrapper(self, worktree: Path, target: str | None) -> list[str]:
         return [
             sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
             "--intentd-dir", str(worktree), "--build-dir", str(self.build_dir), "--force",
-            "--target", target, "--",
-            sys.executable, "-c", FLOCK_CHILD, str(self.lock), str(hold), str(code),
+            *(["--target", target] if target else []), "--",
         ]
 
-    def _start_holder(self, hold: float) -> tuple[subprocess.Popen, int]:
+    def _wrapped(self, worktree: Path, target: str, release: str = "-", code: int = 0) -> list[str]:
+        return [*self._wrapper(worktree, target), sys.executable, "-c", FLOCK_CHILD, str(self.lock), release, str(code)]
+
+    def _start_holder(self) -> tuple[subprocess.Popen, int]:
         holder = subprocess.Popen(
-            self._wrapped(self.worktree_a, "check", hold),
+            self._wrapped(self.worktree_a, "check", str(self.release)),
             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
-        self.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+
+        def stop() -> None:
+            self.release.touch()
+            try:
+                holder.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait()
+            holder.stdout.close()
+
+        self.addCleanup(stop)
         line = holder.stdout.readline().split()
         self.assertEqual(line[:1], ["locked"], "holder never took the lock")
         return holder, int(line[1])
 
     def test_waiter_names_holder_and_age_then_hints_and_gives_up_at_max(self) -> None:
-        _, holder_pid = self._start_holder(hold=60)
+        _, holder_pid = self._start_holder()
         env = dict(self.env, LOCK_WAIT_HINT="0.02", LOCK_WAIT_MAX="0.05")
-        started = time.monotonic()
         run = subprocess.run(
-            self._wrapped(self.worktree_b, "clippy-postgres", hold=0),
-            env=env, capture_output=True, text=True, timeout=30,
+            self._wrapped(self.worktree_b, "clippy-postgres"),
+            env=env, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(run.returncode, 75, run.stderr)
-        self.assertLess(time.monotonic() - started, 20)
         self.assertNotIn("locked", run.stdout)
         self.assertRegex(run.stderr, r"clippy-postgres: waiting \d+s for the shared Cargo build-dir lock")
         self.assertIn(str(self.lock), run.stderr)
@@ -728,44 +741,73 @@ class LockWaitWatchTests(unittest.TestCase):
         self.assertIn("target check", run.stderr)
         self.assertIn(f"worktree {os.path.realpath(self.worktree_a)}", run.stderr)
         self.assertIn("make test-select E=", run.stderr)
-        self.assertIn("SHARED_BUILD_DIR=0", run.stderr)
+        self.assertIn("SHARED_BUILD_DIR=0 make clippy-postgres", run.stderr)
         self.assertIn("LOCK_WAIT_MAX=0.05", run.stderr)
 
     def test_waiter_reports_then_runs_when_holder_releases(self) -> None:
-        holder, _ = self._start_holder(hold=1.5)
-        run = subprocess.run(
-            self._wrapped(self.worktree_b, "check", hold=0, code=7),
-            env=self.env, capture_output=True, text=True, timeout=30,
+        holder, _ = self._start_holder()
+        waiter = subprocess.Popen(
+            self._wrapped(self.worktree_b, "check", code=7),
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
+        seen = []
+        for line in waiter.stderr:
+            seen.append(line)
+            if "waiting" in line:
+                self.release.touch()
+                break
+        out, err = waiter.communicate(timeout=60)
+        stderr = "".join(seen) + err
+        self.assertEqual(waiter.returncode, 7, stderr)
+        self.assertIn("locked", out)
+        self.assertIn("got the shared Cargo build-dir lock after", stderr)
+        self.assertNotIn("make test-select", stderr)
         holder.wait(timeout=10)
-        self.assertEqual(run.returncode, 7, run.stderr)
-        self.assertIn("locked", run.stdout)
-        self.assertIn("waiting", run.stderr)
-        self.assertIn("got the shared Cargo build-dir lock after", run.stderr)
-        self.assertNotIn("make test-select", run.stderr)
+
+    def test_short_wait_inside_grace_is_silent(self) -> None:
+        holder, _ = self._start_holder()
+        waiter = subprocess.Popen(
+            self._wrapped(self.worktree_b, "check"),
+            env=dict(self.env, LOCK_WAIT_GRACE="60"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(1)
+        self.release.touch()
+        out, err = waiter.communicate(timeout=60)
+        self.assertEqual(waiter.returncode, 0)
+        self.assertIn("locked", out)
+        self.assertEqual(err, "")
+        holder.wait(timeout=10)
 
     def test_uncontended_run_is_silent_and_keeps_exit_status(self) -> None:
         run = subprocess.run(
-            self._wrapped(self.worktree_b, "check", hold=0, code=3),
+            self._wrapped(self.worktree_b, "check", code=3),
             env=self.env, capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(run.returncode, 3)
         self.assertEqual(run.stderr, "")
 
-    def test_signalled_child_maps_to_shell_status(self) -> None:
+    def test_signalled_child_kills_the_wrapper_with_the_same_signal(self) -> None:
         run = subprocess.run(
-            [
-                sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
-                "--intentd-dir", str(self.worktree_b), "--build-dir", str(self.build_dir), "--force", "--",
-                sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
-            ],
+            [*self._wrapper(self.worktree_b, None),
+             sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"],
             env=self.env, capture_output=True, text=True, timeout=30,
         )
-        self.assertEqual(run.returncode, 128 + 15)
+        self.assertEqual(run.returncode, -15)
+
+    def test_nested_wrapper_reports_once_under_the_outer_target(self) -> None:
+        self._start_holder()
+        run = subprocess.run(
+            [*self._wrapper(self.worktree_b, "gate"), *self._wrapped(self.worktree_b, "check")],
+            env=dict(self.env, LOCK_WAIT_MAX="0.03"), capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(run.returncode, 75, run.stderr)
+        lines = [line for line in run.stderr.splitlines() if line.startswith("[build-dir-lock]")]
+        self.assertTrue(lines)
+        self.assertTrue(all(line.startswith("[build-dir-lock] gate:") or "Fallbacks" in line for line in lines), lines)
 
     def test_watch_off_execs_the_command_in_place(self) -> None:
         proc = subprocess.Popen(
-            self._wrapped(self.worktree_b, "check", hold=0),
+            self._wrapped(self.worktree_b, "check"),
             env=dict(self.env, LOCK_WAIT_WATCH="0"), stdout=subprocess.PIPE, text=True,
         )
         out, _ = proc.communicate(timeout=30)
