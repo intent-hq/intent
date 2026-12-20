@@ -6,7 +6,7 @@ Daemon-owned disk-space monitoring, consumption-rate prediction, and prioritized
 
 | Method | Params | Result |
 | --- | --- | --- |
-| storage.status | `{ rangeHours?: number }` (1..=720, default 24) | `{ volume, rate, history, inventory, recentCleanups }` |
+| storage.status | `{ rangeHours?: number, category?: string, limit?: number }` (`rangeHours` 1..=720, default 24; `limit` 1..=200, default 200) | `{ volume, rate, history, inventory, recentCleanups }` |
 | storage.scan | `{ force?: boolean }` | `{ scanning: boolean, started: boolean }` |
 | storage.delete | `{ itemIds: string[] }` (req, 1..=100) | `{ deleted: StorageCleanupItemResult[], failed: StorageCleanupFailure[], totalBytesFreed: number }` |
 | storage.runCleanup | `{ dryRun?: boolean, includeArchivedWorkspaces?: boolean }` | `{ dryRun: boolean, deleted: StorageCleanupItemResult[], totalBytesFreed: number, remainingAvailableBytes: number \| null }` |
@@ -81,7 +81,7 @@ interface StorageInventorySnapshot {
   protectedDirtyCount: number;
   protectedTrackedCount: number;
   byCategory: StorageCategoryTotal[];
-  items: StorageReclaimableItem[];        // sorted by tier ASC, bytes DESC (capped at 200)
+  items: StorageReclaimableItem[];        // sorted by tier ASC, bytes DESC (capped at limit, default 200; fair per-category selection when category is omitted)
 }
 
 interface StorageCleanupLogEntry {
@@ -96,6 +96,8 @@ interface StorageCleanupLogEntry {
 ```
 
 History is downsampled to at most 288 points across `rangeHours`, keeping the wire payload bounded well under `READ_PAYLOAD_BUDGET_BYTES`.
+
+When `category` is omitted (or `"all"`), `inventory.items` returns up to `limit` items (default 200) allocated fairly across all non-empty categories (water-filling, prioritizing the largest categories on remainder slots) so large numbers of small Tier 1 temp directories cannot crowd out higher-tier categories such as `build_artifact` or `archived_workspace`. When `category` is specified, `inventory.items` returns up to `limit` items from that category. `inventory.byCategory` and `inventory.totalReclaimableBytes` always reflect the full cached inventory regardless of `category` or `limit`.
 
 #### `storage.scan`
 
