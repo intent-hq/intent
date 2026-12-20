@@ -32,6 +32,18 @@ carries optional `mcp: { server, tool }` and the `tool_use` block carries the sa
 `metadata.mcp`, taken only from adapter metadata, never from the display title. Older daemons
 omit both; clients fall back to title parsing.
 
+Also within 18.2 (additive create params, runtime fields and capability; capability-gated,
+so no version bump): **service readiness** ([§5.8](./methods/scripts.md#service-readiness-prepared-additive-extension)).
+`script.create` accepts mutually exclusive optional `healthUrl` and `readyPattern` on
+`mode: "service"`, persisted and returned on the definition, plus the input-only
+`clearReadiness: true` to remove an existing contract on upsert. For a configured service,
+`script.status`, each list entry's `runtime` and the `script:state` runtime snapshot carry
+`ready` and `readiness { state, checkedAt?, lastStatus?, lastError? }`; scripts without a
+contract omit both, and absent `ready` means unknown, never ready. Support is detected by
+exact integer `scriptReadiness: 1`, independent of `scriptLifecycle`. Older daemons may
+silently ignore the new create params, so clients send them only with the capability. Adds
+store columns for the contract (no backfill); no new methods or events.
+
 Also within 18.1 (additive optional fields, presence-detected; no method-catalog change, so no
 version bump): **persisted quota-failure classification on agent sessions** (§5.5
 `AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as
@@ -2026,8 +2038,9 @@ succeeded or falling back to a model message.
 
 The prepared [service readiness extension (§5.8)](./methods/scripts.md#service-readiness-prepared-additive-extension)
 adds optional service configuration and runtime readiness fields without new
-methods/events or a shipped version claim. Allocate the next minor at
-implementation time and advertise `scriptReadiness: 1` only for complete support.
+methods/events or a shipped version claim. It ships within 18.2 behind
+`scriptReadiness: 1`, with no version bump (see "Also within 18.2" above);
+advertise the capability only for complete support.
 It is independent of `scriptLifecycle`; no-contract scripts retain their wire
 shape, and absent readiness never means a service is ready.
 
