@@ -191,12 +191,40 @@ def add_makefile_postgres_clippy_crate(makefile_text: str, crate: str) -> str:
     """Return the Makefile with one more clippy-postgres line, a copy of the
     target's last one linting `crate`, for tests that must follow the list."""
     lines = makefile_text.splitlines(keepends=True)
-    start = next(i for i, line in enumerate(lines) if re.match(r"^clippy-postgres\s*:(?!=)", line))
-    last = max(i for i in range(start + 1, len(lines))
-               if lines[i].startswith("\t") and "cargo clippy -p " in lines[i]
-               and all(line.startswith("\t") for line in lines[start + 1:i + 1]))
-    added = re.sub(r"cargo clippy -p \S+", f"cargo clippy -p {crate}", lines[last])
-    return "".join(lines[:last + 1] + [added] + lines[last + 1:])
+    start = next((i for i, line in enumerate(lines) if re.match(r"^clippy-postgres\s*:(?!=)", line)), None)
+    if start is None:
+        raise AssertionError("clippy-postgres target not found in Makefile")
+    # Same recipe shape as extract_makefile_postgres_clippy_crates: tab lines,
+    # backslash continuations, and blank or comment lines between them.
+    commands: list[tuple[int, int]] = []
+    i = start + 1
+    while i < len(lines):
+        if lines[i].startswith("\t"):
+            first = i
+            while lines[i].rstrip("\n").endswith("\\") and i + 1 < len(lines):
+                i += 1
+            commands.append((first, i + 1))
+            i += 1
+        elif lines[i].strip() == "" or lines[i].lstrip().startswith("#"):
+            i += 1
+        else:
+            break
+    postgres = [
+        (first, end) for first, end in commands
+        if _extract_postgres_clippy_crates_from_command(
+            re.sub(r"^[\s@\-+]+", "", re.sub(r"\\\n\s*", " ", "".join(lines[first:end]))))
+    ]
+    if not postgres:
+        raise AssertionError("no postgres cargo clippy command in the Makefile clippy-postgres target")
+    first, end = postgres[-1]
+    block = "".join(lines[first:end])
+    added, count = re.subn(r"(-p|--package)(\s+|=)[^\s\\]+", rf"\g<1>\g<2>{crate}", block, count=1)
+    if count != 1:
+        raise AssertionError(f"no -p/--package in the last clippy-postgres command: {block!r}")
+    head = "".join(lines[:end])
+    if not head.endswith("\n"):
+        head += "\n"
+    return head + added + "".join(lines[end:])
 
 
 def extract_planner_postgres_clippy_crates(

@@ -16,6 +16,7 @@ import check_changed  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
 from postgres_clippy_crates import (  # noqa: E402
+    add_makefile_postgres_clippy_crate,
     assert_postgres_clippy_parity,
     extract_ci_postgres_clippy_crates,
     extract_makefile_postgres_clippy_crates,
@@ -609,6 +610,31 @@ shear:
             extract_makefile_postgres_clippy_crates("clippy:\n\tcargo clippy\n")
         with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy crates found"):
             extract_makefile_postgres_clippy_crates("clippy-postgres:\n\t@echo ok\n")
+
+    def test_added_makefile_crate_is_last_whatever_the_recipe_shape(self):
+        """The fixture tests that follow the Makefile add a crate with this
+        helper; a comment, blank line or continuation must not misplace it."""
+        recipes = {
+            "plain": "\tcargo clippy -p a --features postgres -- -D warnings\n"
+                     "\tcargo clippy -p b --features postgres -- -D warnings\n",
+            "comment and blank": "\tcargo clippy -p a --features postgres -- -D warnings\n"
+                                 "# b builds only with postgres\n\n"
+                                 "\tcargo clippy -p b --features postgres -- -D warnings\n",
+            "continuation": "\tcargo clippy -p a --features postgres -- -D warnings\n"
+                            "\tcd dir && cargo clippy \\\n\t\t--package=b --features postgres \\\n\t\t-- -D warnings\n",
+            "trailing unrelated": "\tcargo clippy -p a --features postgres -- -D warnings\n"
+                                  "\tcargo clippy -p b --features postgres -- -D warnings\n\t@echo done",
+        }
+        for shape, recipe in recipes.items():
+            with self.subTest(shape=shape):
+                makefile = f"clippy:\n\tcargo clippy\n\nclippy-postgres: x\n{recipe}\nnext:\n\t@true\n"
+                added = add_makefile_postgres_clippy_crate(makefile, "extra")
+                self.assertEqual(extract_makefile_postgres_clippy_crates(added), ["a", "b", "extra"])
+                self.assertIn("\nnext:\n\t@true\n", added)
+        with self.assertRaisesRegex(AssertionError, "clippy-postgres target not found"):
+            add_makefile_postgres_clippy_crate("clippy:\n\tcargo clippy\n", "extra")
+        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy command"):
+            add_makefile_postgres_clippy_crate("clippy-postgres:\n\t@echo ok\n", "extra")
 
 
 @skip_unless_intentd(".github/workflows/ci.yml", "initialize intentd to verify store-postgres-clippy parity")
