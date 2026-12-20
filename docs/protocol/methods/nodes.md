@@ -2854,8 +2854,15 @@ NoMac refusals map to:
 | `session_limit_reached` | `cloud-quota` `limit: "concurrency"` |
 | `429` | `cloud-quota` `limit: "rate"` |
 | `capacity_unavailable` | `cloud-machine-unavailable` `no-capacity`, retryable |
-| A failed install at create | `cloud-machine-unavailable` `template-missing` |
+| A failed install at create, with no macOS release for this version | `cloud-machine-unavailable` `template-missing` |
+| A failed install at create for another reason (a download or disk failure) | `cloud-machine-unavailable` `api-error`, retryable |
 | Any other `4xx` or `5xx` | `cloud-machine-unavailable` `api-error` with `status` |
+
+At a resume, only a drive that `GET /mac/drives/{name}` no longer finds is
+`sandbox-lost`. A Mac that stops or vanishes while it resumes (its spend cap,
+time limit or a NoMac failure) is a retryable `api-error`, and the machine
+stays paused with its drive. A failed create stops its Mac and deletes the
+drive; when that delete fails, the reaper deletes the drive later.
 
 ##### Node mode
 
