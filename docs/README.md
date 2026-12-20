@@ -158,6 +158,7 @@ migrated from `packages/cloudlands-fe/docs/` after an accuracy audit:
 - [SCCACHE_SERVER.md](./SCCACHE_SERVER.md) — self-hosted sccache WebDAV cache server: provisioning, tokens and rotation, prune tuning, health check, rollback (config in `infra/sccache/`)
 - [GITHUB_RUNNERS.md](./GITHUB_RUNNERS.md) — self-hosted GitHub Actions runner slots on the cache box: install, credential and rotation, slots, drain, runner upgrades, troubleshooting (config in `infra/runners/`)
 - [MONITORING.md](./MONITORING.md) — Grafana Cloud Free host monitoring via Grafana Alloy's trimmed Unix exporter: series budget, rollout, credentials, Datadog cutover (config in `infra/monitoring/`)
+- [Server stack on AWS EKS](../infra/server/terraform/README.md) — Terraform for the router, server, accounts and NATS stack: VPC, EKS, router NLB (TLS passthrough), accounts ALB with WAF, DNS, PlanetScale PrivateLink, secrets; plan, apply and destroy runbook
 
 ## Initial porting phase — **COMPLETE (historical)**
 

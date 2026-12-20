@@ -1,0 +1,7 @@
+# terraform init -backend-config=staging.s3.tfbackend
+# The bucket is created once by hand (README.md, step 1).
+bucket       = "intent-terraform-state-staging"
+key          = "server/staging.tfstate"
+region       = "us-east-2"
+encrypt      = true
+use_lockfile = true

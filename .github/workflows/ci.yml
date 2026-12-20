@@ -37,6 +37,7 @@ jobs:
         {"key":"shell-tests","label":"ubuntu-24.04","minutes":4,"events":["merge_group"]},
         {"key":"shell-tests-bash3","label":"ubuntu-24.04","minutes":3,"events":["merge_group"]},
         {"key":"python-tests","label":"ubuntu-24.04","minutes":1},
+        {"key":"terraform-check","label":"ubuntu-24.04","minutes":2},
         {"key":"docs-check","label":"ubuntu-24.04","minutes":1},
         {"key":"pr-title","label":"ubuntu-24.04","events":["pull_request"]},
         {"key":"bridge-test","label":"ubuntu-24.04","events":["merge_group"]},
@@ -205,6 +206,43 @@ jobs:
         env:
           INTENT_REQUIRE_INTENTD: ${{ steps.intentd.outputs.selected == 'true' && '1' || '0' }}
         run: make test-scripts
+
+  # Static checks for the EKS server stack (infra/server/terraform): fmt,
+  # validate, tflint and trivy config, with pinned, checksum-verified tools.
+  # CI has no AWS credentials, so there is no plan here; README.md there is
+  # the plan/apply/destroy runbook. A PR runs it only when the stack or this
+  # workflow changed; the queue always runs it.
+  terraform-check:
+    needs: [runner-route]
+    runs-on: ${{ fromJSON(needs.runner-route.outputs.slots || '{}')['terraform-check'] || fromJSON('["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 2
+      - name: Select Terraform changes
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          selected=true
+          # A PR checks out its merge commit: parent 1 is the base tip, so the
+          # diff to it is exactly the PR's change. Anything else runs the checks.
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- infra/server/terraform .github/workflows/ci.yml)
+            if [ -z "$changed" ]; then selected=false; fi
+          fi
+          echo "selected=$selected" >> "$GITHUB_OUTPUT"
+      - if: steps.select.outputs.selected == 'true'
+        env:
+          # tflint --init fetches the AWS ruleset from GitHub releases.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+          shellcheck -o check-set-e-suppressed infra/server/terraform/check.sh
+          infra/server/terraform/check.sh "$RUNNER_TEMP/terraform-tools"
 
   # Always prepare on both PR and queue runs. Read the pin from the same
   # tested tree as the local reusable call; a failed diff/read must fail CI,
@@ -719,7 +757,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.runner-route.outputs.runners || '{}')['ubuntu-24.04'] || fromJSON('["ubuntu-24.04"]') }}
     permissions: {}
     if: always()
-    needs: [ci-policy, bootstrap-install, pr-title, bridge-test, python-tests, docs-check, event-catalog-check, shell-tests, shell-lint, workflow-lint, shell-tests-bash3, repo-hygiene, ruleset-check, breaking-token, submodule-pins, triage-parser-test, consumer-checks-prepare, consumer-checks-exercise, runner-route]
+    needs: [ci-policy, bootstrap-install, pr-title, bridge-test, python-tests, terraform-check, docs-check, event-catalog-check, shell-tests, shell-lint, workflow-lint, shell-tests-bash3, repo-hygiene, ruleset-check, breaking-token, submodule-pins, triage-parser-test, consumer-checks-prepare, consumer-checks-exercise, runner-route]
     steps:
       - uses: actions/checkout@v7
         with:

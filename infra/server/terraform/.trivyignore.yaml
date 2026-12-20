@@ -1,0 +1,21 @@
+# Accepted trivy config findings for this stack. Each entry says why.
+misconfigurations:
+  - id: AWS-0053
+    paths:
+      - ingress.tf
+    statement: >-
+      Both load balancers are public on purpose: the router NLB is the tenant
+      entry point (*.cloud domain, TLS passthrough) and the ALB serves the
+      account API. Neither exposes an internal service.
+  - id: AWS-0040
+    statement: >-
+      Operators reach the EKS API over the public endpoint; IAM authenticates
+      every call. Nodes use the private endpoint.
+  - id: AWS-0041
+    statement: >-
+      cluster_endpoint_public_access_cidrs defaults to 0.0.0.0/0 because
+      operators have no fixed egress range yet; README.md asks to narrow it.
+  - id: AWS-0104
+    statement: >-
+      Node egress to the internet is required: agent providers, linked
+      machines (node links), GHCR image pulls and OAuth providers.
