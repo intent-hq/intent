@@ -5,7 +5,8 @@
 **Status:** prepared. Cloud tenants are not live. The account API runs in the
 cloud deployment only (intentd's `intent-accounts` crate, binary
 `intentd-accounts`); it is not part of the desktop daemon. The desktop sign-in
-that uses it is hidden behind a feature code and is not a user-facing option.
+that uses it is a Labs switch, off by default, and is not a user-facing option
+yet.
 Nothing here changes the daemon JSON-RPC surface or the self-hosted, paired and
 desktop connections in [§2](./02-authentication.md).
 
@@ -33,7 +34,7 @@ one place; sending one anywhere else is refused.
 
 | Credential | Form | Lifetime | Sent to | Never |
 |---|---|---|---|---|
-| **Refresh token** | Opaque, 32 random bytes, base64url. The server keeps only its SHA-256 | 30 days idle, rolling on each use; 180 days absolute per session | The `refresh_token` field of `POST /v1/session/refresh`, nothing else | In a header, a URL or a log. As a bearer anywhere (`401 invalid_token`) |
+| **Refresh token** | Opaque: `irt_` followed by 32 random bytes in base64url. Clients treat it as an opaque string. The server keeps only its SHA-256 | 30 days idle, rolling on each use; 180 days absolute per session | The `refresh_token` field of `POST /v1/session/refresh`, nothing else | In a header, a URL or a log. As a bearer anywhere (`401 invalid_token`) |
 | **Account access token** | JWT (ES256, header `kid`), `iss=https://accounts.intentapp.dev`, `aud=accounts`, `sub`=user id, `sid`=session id | 15 minutes | `Authorization: Bearer` on the account API endpoints in [§4](#4-endpoints) | To a tenant host (its `aud` is refused there) |
 | **Tenant access token** | JWT (ES256, `kid`), `aud=tenant:<tenant id>`, plus `tid`, `role` (`admin`/`member`), `sid`, `gen` | 24 hours, checked only at the WebSocket upgrade | The tenant host `<tenant id>.cloud.intentapp.dev`, [§7](#7-tenant-connections-prepared) | To the account API (`401 invalid_token`) or another tenant |
 
@@ -47,7 +48,7 @@ Sign-in follows RFC 8252 with PKCE (RFC 7636, `S256` only). The account API is
 the OAuth client of GitHub and Google and holds their client secrets; the
 desktop never sees a provider token. Provider scopes are sign-in only (GitHub
 `read:user user:email`, Google `openid email profile`) and never become
-repository credentials (repository connections stay separate, §2.5).
+repository credentials: repository and forge connections stay separate.
 
 1. The client starts a listener on `127.0.0.1`, port chosen by the OS, path
    `/callback`. It makes a fresh `code_verifier` (32 random bytes, base64url)
@@ -73,8 +74,10 @@ repository credentials (repository connections stay separate, §2.5).
 
    The one-time code lives 60 seconds and works once.
 4. The listener **must refuse** a callback whose `state` differs from the
-   attempt's, or that has neither `code` nor `error`: it answers `400`, ends the
-   attempt and exchanges nothing. It accepts only `GET /callback`.
+   attempt's, that has neither `code` nor `error`, or that has both: it answers
+   `400`, ends the attempt and exchanges nothing. It accepts only
+   `GET /callback`, and its pages are fixed text that never reflect query
+   values.
 5. The client exchanges the code:
 
    ```http
@@ -85,9 +88,14 @@ repository credentials (repository connections stay separate, §2.5).
    ```
 
    `200` answers the [token grant](#token-grant). A wrong verifier, a used or
-   expired code: `400 invalid_grant`.
-6. The client closes the listener after one accepted or refused callback, or
-   after a timeout of a few minutes.
+   expired code: `400 invalid_grant`; a wrong verifier also spends the code.
+   The exchange re-checks the account in its transaction, so it can also
+   answer `account_disabled`, `link_required`, `identity_in_use` or
+   `provider_already_linked` ([§6](#6-error-codes)).
+6. The client closes the listener after one accepted or refused callback, when
+   the user cancels in the app, or after 10 minutes (as long as the account API
+   keeps a pending sign-in). An invalid start request fails only in the
+   browser, so cancel and the timeout are the app's only way out of it.
 
 If the user cancels at the provider the callback carries
 `error=access_denied`. The callback page the account API serves when it has no
@@ -165,7 +173,8 @@ bearer and are documented here when a client uses them.
 
 An expired or revoked account access token, a refresh token or a tenant token
 on any account-bearer endpoint answers `401 invalid_token` and leaves the
-session as it was. Logout, refresh-reuse revocation and disabling the account
+session as it was: presenting a refresh token there neither rotates nor revokes
+it. Logout, refresh-reuse revocation and disabling the account
 end the account access token at once. A disabled account answers
 `403 account_disabled` on every account-bearer endpoint.
 
@@ -185,13 +194,16 @@ A client therefore must:
    result.
 2. **Persist before use.** Write the new refresh token to durable storage
    before handing out the new access token or starting another refresh. If the
-   write fails, treat the session as signed out.
+   write fails, call `POST /v1/session/logout` with the new access token (best
+   effort) and treat the session as signed out.
 3. **Refresh ahead of expiry.** Mint a new account access token when the held
    one has less than 60 seconds left, and once on a `401 invalid_token` from an
    account-bearer endpoint, then retry that request once.
-4. **Sign out on a terminal answer.** `invalid_grant`, `refresh_reused` and
-   `account_disabled` delete the stored refresh token and every access token.
-   `5xx`, a timeout or a network error keep them; retry later with backoff.
+4. **Sign out on a terminal answer.** `invalid_grant`, `refresh_reused`,
+   `invalid_token` and `account_disabled` delete the stored refresh token and
+   every access token. Every other answer keeps them: `429` from the load
+   balancer's rate limit (honor `Retry-After`), any other `4xx`, `5xx`, a
+   timeout or a network error. Retry later with backoff.
 
 A refresh whose answer was lost after the server committed it cannot be
 recovered: the retry presents the rotated token and ends the session
@@ -205,7 +217,7 @@ this rare.
 | `invalid_request` | 400 | A parameter is missing or malformed | Show a generic failure |
 | `invalid_grant` | 400 | The code or refresh token is unknown, used, expired, or fails PKCE | On refresh: signed out. On exchange: sign-in failed, try again |
 | `refresh_reused` | 400 | A rotated refresh token came back; the session is revoked | Signed out |
-| `access_denied` | 400 | The user cancelled at the provider (also on the callback) | Back to signed out, no error banner |
+| `access_denied` | — | The user cancelled at the provider. Only on the callback redirect, never an HTTP answer | Back to signed out, no error banner |
 | `last_identity` | 400 | Unlinking would leave no way to sign in | Explain |
 | `not_linked` | 400 | No identity from that provider | Explain |
 | `invalid_token` | 401 | The bearer is missing, expired, revoked or the wrong kind | Refresh once and retry; then signed out |
@@ -233,8 +245,8 @@ WebSocket subprotocol `intent.bearer.<jwt>` next to `intent.v1` (the server
 selects `intent.v1` and never echoes the bearer). A `?token=` query is refused
 for cloud hosts. A token for another tenant, an expired token or a revoked one
 is refused with `401`. Revocation (sign-out, removal from the tenant, a role
-change, a disabled account, refresh reuse) closes open sockets with `1008`
-(reason `access revoked`), as in §2.4. Token expiry closes nothing.
+change, a disabled account, refresh reuse) closes open sockets with `1008`,
+as in §2.4. Token expiry closes nothing.
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`
@@ -248,8 +260,12 @@ not in the desktop yet.
 - **Storage.** The refresh token is stored only encrypted with Electron
   `safeStorage`. When encryption is unavailable the client does not sign in.
   Access tokens live in main-process memory only.
-- **Sign-out** calls `POST /v1/session/logout` with a current account access
-  token when it has one, then deletes every stored token whatever the answer.
-- **Hidden.** The desktop shows sign-in only when the `cloud-accounts` feature
-  code is active, and reads the base URL from `INTENT_ACCOUNTS_URL` when set
-  (for development against a local account API).
+- **Sign-out** gets a current account access token (refreshing once, through
+  the shared single-flight refresh, when the held one is missing or about to
+  expire), deletes every stored token, then calls `POST /v1/session/logout`
+  with that token. A failed refresh or logout still leaves the app signed out;
+  the server session then ends on its own idle expiry.
+- **Labs, off by default.** Settings → Labs → Intent account. While it is off
+  the desktop shows no account UI, loads no session and makes no account API
+  request. The base URL comes from `INTENT_ACCOUNTS_URL` when set (for
+  development against a local account API).
