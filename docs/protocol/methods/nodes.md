@@ -352,7 +352,8 @@ provider-neutral `target: "cloud"`, and `cloudMachines.list` returns
 `providerKinds`; it is advertised only together with `cloudMachineEntries: 1`.
 A backend that can also use [Agent37](#cloud-machines-on-agent37) lists
 `"agent37"` in `providerKinds`, and one that can use
-[Vercel Sandbox](#cloud-machines-on-vercel) lists `"vercel"`; there is no
+[Vercel Sandbox](#cloud-machines-on-vercel) lists `"vercel"`, and one that
+can use [NoMac](#cloud-machines-on-nomac) lists `"nomac"`; there is no
 separate flag.
 
 ##### Machine methods: executor credentials
@@ -1810,7 +1811,9 @@ authority.
   `projectId`. An Agent37 entry's key is an Agent37 API key (`sk_live_…`),
   and its instances run in the Agent37 workspace that owns the key. A Vercel
   entry's key is a Vercel access token with access to the entry's `teamId`,
-  and its sandboxes run in the entry's `projectId`. All are
+  and its sandboxes run in the entry's `projectId`. A NoMac entry's key is a
+  NoMac API key (`nmk_…`), and its Macs and drives belong to the key's
+  account. All are
   kept the same way, as `apiKey`. The backend keeps
   each entry's key in its secret store under `cloudMachines.<cloudMachineId>.apiKey`
   (`cloudMachines.e2b.apiKey` for the entry `"e2b"`). An entry holds only this
@@ -1821,14 +1824,14 @@ authority.
   [excluded from workspace routing](../workspace-routing.md#excluded-methods-and-variants).
 
 ```ts
-type CloudProviderKind = "e2b" | "northflank" | "agent37" | "vercel"; // open: clients skip an entry whose kind they do not know
+type CloudProviderKind = "e2b" | "northflank" | "agent37" | "vercel" | "nomac"; // open: clients skip an entry whose kind they do not know
 
 interface CloudMachineProvider {               // one named entry
-  id: string;                              // the cloudMachineId: "e2b", "e2b-<12 lowercase hex>", "northflank-<12 lowercase hex>", "agent37-<12 lowercase hex>" or "vercel-<12 lowercase hex>"
+  id: string;                              // the cloudMachineId: "e2b", "e2b-<12 lowercase hex>", "northflank-<12 lowercase hex>", "agent37-<12 lowercase hex>", "vercel-<12 lowercase hex>" or "nomac-<12 lowercase hex>"
   provider: CloudProviderKind;             // the cloud provider kind
   name: string;                            // the entry's name, for example "E2B" or "Team project"
   state: "ready" | "key-rejected" | "unreachable"; // result of the last provider call
-  template: string;                        // what the backend starts: the E2B template "<templateProject>/intent-node-<size>:<intentdVersion>", the Northflank image "<image>:<intentdVersion>", the Agent37 template "intent-node-<intentdVersion, dots as hyphens>", or the Vercel image "<image>:<intentdVersion>"
+  template: string;                        // what the backend starts: the E2B template "<templateProject>/intent-node-<size>:<intentdVersion>", the Northflank image "<image>:<intentdVersion>", the Agent37 template "intent-node-<intentdVersion, dots as hyphens>", the Vercel image "<image>:<intentdVersion>", or on NoMac the intentd version "<intentdVersion>" every Mac installs
   templateProject?: string;                // E2B only: project slug that publishes the templates
   agentProviders: string[];                // base provider ids whose CLIs the templates or image install, for example "claude-code"
   sizes: CloudMachineSizeInfo[];           // sizes this entry can start, smallest first
@@ -1842,7 +1845,7 @@ interface CloudMachineProvider {               // one named entry
   vercel?: VercelEntrySettings;            // Vercel only
 }
 
-type CloudMachineSize = "2x4" | "4x8" | "8x16" | "16x32" | "4x16" | "4x32"; // <vCPU>x<GiB>; open: clients show an unknown size by its id
+type CloudMachineSize = "2x4" | "4x8" | "8x16" | "16x32" | "4x16" | "4x32" | "6x10"; // <vCPU>x<GiB>; open: clients show an unknown size by its id
 
 interface CloudMachineSizeInfo {
   id: CloudMachineSize;
@@ -1968,7 +1971,7 @@ that keeps entries advertises `cloudMachineEntries: 1`. Clients send
   Without both (the call an older
   client sends), the entry `"e2b"`; when it does not exist, the call creates it
   with the first free name of `"E2B"`, `"E2B 2"`, `"E2B 3"` and so on, so it
-  never fails on the name. `provider: "northflank"`, `"agent37"` or `"vercel"` without
+  never fails on the name. `provider: "northflank"`, `"agent37"`, `"vercel"` or `"nomac"` without
   `cloudMachineId` needs `name`, else `-32602` `invalid-params`. Creating needs `apiKey` or
   `apiKeyFrom`, else `cloud-machine-unavailable` reason `not-configured`, and a
   Northflank entry also needs `projectId`, and a Vercel entry `teamId` and
@@ -2790,6 +2793,76 @@ notice.
 **Version.** A sandbox keeps the image it started with (Vercel pins it by
 digest). It resumes and binds while the nodeProtocol ranges overlap; otherwise
 it is deleted without a final stop, as on E2B.
+
+<a id="cloud-machines-on-nomac"></a>
+
+###### Cloud machines on NoMac
+
+A backend that lists `"nomac"` in `providerKinds` accepts entries with
+`provider: "nomac"`. Each sandbox is one named NoMac drive, used by a
+[NoMac](https://nomac.app) cloud Mac: a macOS virtual machine (Apple
+silicon, user `agent`, home `/Users/agent`) with the drive mounted at
+`~/drive`. Everything above applies, with these differences:
+
+1. **Drive only.** Only `~/drive` (20 GiB) outlives a Mac. A pause stops the
+   Mac and NoMac saves the drive; a resume starts a new Mac with the same
+   drive, without memory or processes, as on Northflank. intentd, tailcat
+   and intentd's data dir (`~/drive/bin`, `~/drive/.intent`) live on the
+   drive, so the daemon id, certificate, tailcat key and executor credential
+   survive a resume. Files outside `~/drive` do not.
+2. **No image.** Every Mac starts from NoMac's macOS image. At create the
+   backend installs intentd and tailcat in `~/drive/bin` from this
+   version's macOS release (`intentd-aarch64-apple-darwin.tar.xz` on the
+   intentd GitHub release), unless the `intentd` first on `PATH` is already
+   this version. `template` is the intentd version.
+3. **No tags.** The `sandboxId` is the drive name
+   `intent.<backendId as base64url, 22 characters>.<entry's 12 hex>.<8 random hex>`;
+   the reaper reads the backend and entry from it. The other create metadata
+   is not kept.
+4. **One size.** NoMac entries offer `6x10` (6 vCPU, 10 GiB), NoMac's
+   standard Mac; `sizes` lists it with no `plan` and no `deploymentPlan`.
+   Every other size is `-32602` `invalid-params` on a NoMac entry.
+5. **No entry settings.** A NoMac entry has no `templateProject` and no
+   provider object; `teamId`, `projectId`, `image`, `plans`, `instanceType`,
+   `region` and `diskGiB` are `-32602` `invalid-params` on it.
+
+REST calls go to `https://nomac.app/api/v1` with the entry's key as a bearer
+token; it is never logged, returned, sent to the Mac or put in an error.
+
+`configure` with `apiKey` or `apiKeyFrom`, a create, and every
+`validateOnly` call test, in this order, before anything is saved:
+`GET /me` (`401` is `key-rejected`), `GET /mac/drives` (which the reaper
+needs), and `HEAD` of this version's macOS release (`404` is
+`template-missing`).
+
+| Event | Backend action |
+| --- | --- |
+| Create | `POST /mac/sessions` with `access.drive` (a new drive name), `limits` (`max_duration_seconds`: 30 minutes; `idle_timeout_seconds`: 3600; a spend cap), `queue_seconds` and an `Idempotency-Key`; wait until the Mac is `ready`, then the install. A failed install stops the Mac and deletes the drive. |
+| Commands | `POST /mac/sessions/{id}/jobs` with `argv` `/bin/zsh -lc <wrapper> <command> <args…>`, which puts `~/drive/bin` first on `PATH` and sets `INTENTD_DATA_DIR`, as user `agent`, never with `sudo`. |
+| Mac running | Every 10 minutes, and at each dial, a no-op job (NoMac stops a Mac it sees idle for an hour), and when the time limit is less than 30 minutes away, `POST /mac/sessions/{id}/extend` with the missing minutes. |
+| Idle for `idlePauseMinutes`, or `cloudMachines.pause` | `DELETE /mac/sessions/{id}?confirm=true`; the drive saves. Billing stops. |
+| New message on a paused machine | `GET /mac/drives/{name}` (a missing drive is `sandbox-lost`; a start would make a new, empty one), then `POST /mac/sessions` on the drive with `reuse: true`, and start intentd from the drive. The agents relaunch with [`resumedFromDisk`](../node-link.md#cloud-machines). |
+| Final delete | Stop the Mac, then `DELETE /mac/drives/{name}`. |
+
+NoMac refusals map to:
+
+| NoMac answer | Error |
+| --- | --- |
+| `401` | `cloud-machine-unavailable` `key-rejected` |
+| `403` | `cloud-machine-unavailable` `permission-denied` |
+| `402`, `insufficient_credit` or `drive_limit_reached` | `cloud-quota` `limit: "plan"` |
+| `session_limit_reached` | `cloud-quota` `limit: "concurrency"` |
+| `429` | `cloud-quota` `limit: "rate"` |
+| `capacity_unavailable` | `cloud-machine-unavailable` `no-capacity`, retryable |
+| A failed install at create, with no macOS release for this version | `cloud-machine-unavailable` `template-missing` |
+| A failed install at create for another reason (a download or disk failure) | `cloud-machine-unavailable` `api-error`, retryable |
+| Any other `4xx` or `5xx` | `cloud-machine-unavailable` `api-error` with `status` |
+
+At a resume, only a drive that `GET /mac/drives/{name}` no longer finds is
+`sandbox-lost`. A Mac that stops or vanishes while it resumes (its spend cap,
+time limit or a NoMac failure) is a retryable `api-error`, and the machine
+stays paused with its drive. A failed create stops its Mac and deletes the
+drive; when that delete fails, the reaper deletes the drive later.
 
 ##### Node mode
 

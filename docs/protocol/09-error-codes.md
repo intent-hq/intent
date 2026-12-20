@@ -296,7 +296,10 @@ self-hosted relay in `server.tunnel.derpUrl` could not be used from the
 sandbox; retryable; data adds `relayUrl`). With [Vercel entries](./methods/nodes.md#cloud-machines-on-vercel)
 (`"vercel"` in `providerKinds`), `provider` can be `"vercel"`, with no new
 reason: a missing Vercel project is `project-missing` and a token that cannot
-reach the team is `permission-denied`. No error carries a provider key or token.
+reach the team is `permission-denied`. With [NoMac entries](./methods/nodes.md#cloud-machines-on-nomac)
+(`"nomac"` in `providerKinds`), `provider` can be `"nomac"`, with no new
+reason: no NoMac credit is `cloud-quota` `limit: "plan"`, and no free Mac is
+`no-capacity`. No error carries a provider key or token.
 
 ### Truncated note read errors
 
