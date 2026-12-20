@@ -643,6 +643,18 @@ def extract_makefile_postgres_clippy_crates(makefile_text: str) -> list[str]:
     return crates
 
 
+def add_makefile_postgres_clippy_crate(makefile_text: str, crate: str) -> str:
+    """Return the Makefile with one more clippy-postgres line, a copy of the
+    target's last one linting `crate`, for tests that must follow the list."""
+    lines = makefile_text.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if re.match(r"^clippy-postgres\s*:(?!=)", line))
+    last = max(i for i in range(start + 1, len(lines))
+               if lines[i].startswith("\t") and "cargo clippy -p " in lines[i]
+               and all(line.startswith("\t") for line in lines[start + 1:i + 1]))
+    added = re.sub(r"cargo clippy -p \S+", f"cargo clippy -p {crate}", lines[last])
+    return "".join(lines[:last + 1] + [added] + lines[last + 1:])
+
+
 def extract_planner_postgres_clippy_crates(
     passes: tuple[tuple[str, str, tuple[str, ...]], ...],
 ) -> list[str]:

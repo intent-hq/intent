@@ -22,10 +22,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import rust_test_policy_manifest  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
+from test_check_changed import (  # noqa: E402
+    add_makefile_postgres_clippy_crate,
+    extract_makefile_postgres_clippy_crates,
+)
 
 COMPONENT = ROOT / "packages/intentd"
 POLICY = "INTENTD_ASSERT_BOUND_CALLER"
 TIMEOUT = "INTENTD_TEST_TIMEOUT_MULTIPLIER"
+# make clippy: the workspace pass, then intentd with repository-test-fixtures.
+WORKSPACE_CLIPPY_CALLS = 2
 
 
 @skip_unless_intentd("scripts/with-test-policy.sh", "initialize intentd for real launcher integration")
@@ -200,6 +206,9 @@ if is_test:
         path = self.bin / "python3"
         path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S -B "$@"\n')
         path.chmod(0o755)
+
+    def postgres_clippy_crates(self):
+        return extract_makefile_postgres_clippy_crates((self.root / "Makefile").read_text())
 
     def git(self, cwd, *args):
         subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
@@ -574,12 +583,14 @@ if is_test:
         intentd#4501. intent-accounts joined them with its account API. make
         check runs every one of store-postgres-clippy's Clippy steps in the
         component."""
+        crates = self.postgres_clippy_crates()
+        self.assertEqual(crates[0], 'intent-store', crates)
         for forwarded in (False, True):
             with self.subTest(forwarded=forwarded):
                 result, calls = self.make('check', forwarded=forwarded)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 clippy = [c for c in calls if c['args'][:1] == ['clippy']]
-                self.assertEqual(len(clippy), 6, calls)
+                self.assertEqual(len(clippy), WORKSPACE_CLIPPY_CALLS + len(crates), calls)
                 fixtures = clippy[1]['args']
                 self.assertEqual(fixtures[:5], ['clippy', '-p', 'intentd', '--tests', '--features'], fixtures)
                 self.assertEqual(fixtures[5], 'repository-test-fixtures', fixtures)
@@ -590,8 +601,7 @@ if is_test:
                 self.assertNotIn('--workspace', postgres)
                 self.assertEqual(postgres[postgres.index('--') + 1:], ['-D', 'warnings'])
                 self.assertEqual(Path(clippy[2]['cwd']).resolve(), self.component.resolve())
-                for call, crate in ((clippy[3], 'intentd-server'), (clippy[4], 'intentd-router'),
-                                    (clippy[5], 'intent-accounts')):
+                for call, crate in zip(clippy[3:], crates[1:]):
                     args = call['args']
                     self.assertEqual(args[:5], ['clippy', '-p', crate, '--features', 'postgres'], args)
                     self.assertIn('--all-targets', args)
@@ -602,8 +612,18 @@ if is_test:
         result, calls = self.make('clippy-postgres')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
-                         [['clippy', '-p', 'intent-store'], ['clippy', '-p', 'intentd-server'],
-                          ['clippy', '-p', 'intentd-router'], ['clippy', '-p', 'intent-accounts']])
+                         [['clippy', '-p', crate] for crate in crates])
+
+    def test_check_follows_a_crate_added_to_clippy_postgres(self):
+        """Adding a crate to the Makefile's clippy-postgres target needs no
+        edit here: the expectations above come from the Makefile they run
+        (intent#11783 had to edit literal counts and lists)."""
+        makefile = self.root / 'Makefile'
+        makefile.write_text(add_makefile_postgres_clippy_crate(makefile.read_text(), 'intent-fixture-extra'))
+        crates = self.postgres_clippy_crates()
+        self.assertEqual(crates[-1], 'intent-fixture-extra', crates)
+        self.test_check_lints_the_postgres_store_tests_like_store_postgres_ci()
+        self.test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks()
 
     def test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks(self):
         for forwarded in (False, True):
@@ -613,7 +633,8 @@ if is_test:
                                               override='0', extra=(goals[1], '-j4'))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assert_policy(calls, inherited='0')
-                    for command, count in (('fmt', 1), ('clippy', 6), ('test', 1)):
+                    clippy = WORKSPACE_CLIPPY_CALLS + len(self.postgres_clippy_crates())
+                    for command, count in (('fmt', 1), ('clippy', clippy), ('test', 1)):
                         self.assertEqual(sum(c['args'][0] == command for c in calls), count, calls)
 
 

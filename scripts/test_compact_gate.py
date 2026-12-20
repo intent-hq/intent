@@ -16,6 +16,13 @@ from scripts import resumable_nextest as gate
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from make_fixture_env import fixture_env  # noqa: E402
+from test_check_changed import (  # noqa: E402
+    add_makefile_postgres_clippy_crate,
+    extract_makefile_postgres_clippy_crates,
+)
+
+# make clippy: the workspace pass, then intentd with repository-test-fixtures.
+WORKSPACE_CLIPPY_CALLS = 2
 
 
 class VendoredTomlTests(unittest.TestCase):
@@ -346,17 +353,32 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
         calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         return result, calls
 
+    def postgres_clippy_crates(self):
+        return extract_makefile_postgres_clippy_crates((self.root / "Makefile").read_text())
+
+    def test_check_follows_a_crate_added_to_clippy_postgres(self):
+        """Adding a crate to the Makefile's clippy-postgres target needs no
+        edit here (intent#11783 had to edit literal counts)."""
+        makefile = self.root / "Makefile"
+        makefile.write_text(add_makefile_postgres_clippy_crate(makefile.read_text(), "intent-fixture-extra"))
+        self.assertEqual(self.postgres_clippy_crates()[-1], "intent-fixture-extra")
+        self.test_check_prerequisites_get_compact_settings_and_keep_rustflags()
+        self.test_gate_preserves_check_dependency_and_skip_semantics()
+
     def test_check_prerequisites_get_compact_settings_and_keep_rustflags(self):
+        crates = self.postgres_clippy_crates()
         for mode in (None, "0", "1"):
             with self.subTest(mode=mode):
                 result, calls = self.run_make("check", *([] if mode is None else [f"COMPACT={mode}"]),
                                                env={"RUSTFLAGS": "--cfg caller -C debuginfo=2"})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 # clippy (workspace, then intentd with repository-test-fixtures),
-                # then clippy-postgres (intent-store, intentd-server,
-                # intentd-router, then intent-accounts, under --features
-                # postgres).
-                self.assertEqual([call["args"][0] for call in calls], ["clippy"] * 6 + ["test"])
+                # then clippy-postgres (each of its crates under --features
+                # postgres, in Makefile order).
+                self.assertEqual([call["args"][0] for call in calls],
+                                 ["clippy"] * (WORKSPACE_CLIPPY_CALLS + len(crates)) + ["test"])
+                self.assertEqual([call["args"][call["args"].index("-p") + 1]
+                                  for call in calls[WORKSPACE_CLIPPY_CALLS:-1]], crates)
                 # Compact is the default; only an explicit COMPACT=0 opts out.
                 compact = mode != "0"
                 for call in calls:
@@ -391,8 +413,9 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
         self.assertIn("COMPACT=0", result.stdout)
 
     def test_gate_preserves_check_dependency_and_skip_semantics(self):
+        clippy = WORKSPACE_CLIPPY_CALLS + len(self.postgres_clippy_crates())
         for parallel in ([], ["-j2"]):
-            for goals, checks in ((["check", "gate"], 6), (["-o", "check", "gate"], 0)):
+            for goals, checks in ((["check", "gate"], clippy), (["-o", "check", "gate"], 0)):
                 with self.subTest(parallel=parallel, goals=goals):
                     result, calls = self.run_make("-n", *goals, *parallel)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
