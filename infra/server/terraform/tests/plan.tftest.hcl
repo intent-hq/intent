@@ -92,8 +92,8 @@ run "staging" {
   }
 
   assert {
-    condition     = aws_lb.accounts.idle_timeout < 10
-    error_message = "The ALB idle timeout must stay below the server's 10 s read timeouts."
+    condition     = aws_lb.accounts.idle_timeout == 60
+    error_message = "The ALB idle timeout defaults to 60 s so slow OAuth callbacks are not cut off."
   }
 
   assert {

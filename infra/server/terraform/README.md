@@ -30,7 +30,7 @@ flowchart LR
 | PlanetScale PrivateLink endpoints | `network.tf` | Ports 5432 and 6432 from the nodes. Empty until `planetscale_endpoint_services` is set |
 | EKS cluster and managed node group | `eks.tf` | AL2023, IMDSv2 with hop limit 1: pods use IRSA only |
 | Router NLB | `ingress.tf` | TCP:443 → router pods on 5191, target type ip. No TLS ends before the router |
-| Accounts ALB | `ingress.tf` | HTTPS with an ACM cert, idle timeout 9 s (below the server's 10 s read timeouts) |
+| Accounts ALB | `ingress.tf` | HTTPS with an ACM cert, idle timeout 60 s (see [Timeouts](#timeouts)) |
 | WAF on the ALB | `waf.tf` | Per-IP rate limits (tighter on `/v1/auth/<provider>/start` and `/callback`), AWS IP reputation and known-bad-inputs rules, blocked requests logged |
 | Route53 zones and records | `dns.tf` | `*.<cloud_domain>` → NLB, `<accounts_domain>` → ALB, ACM validation. Delegated from Cloudflare |
 | Secrets Manager containers | `secrets.tf` | `intent/<environment>/<name>`, KMS-encrypted. No values in Terraform |
@@ -40,6 +40,16 @@ flowchart LR
 
 GHCR: the nodes pull over NAT. If the images are private, put a
 `dockerconfigjson` in the `ghcr-pull` secret and reference it from the chart.
+
+## Timeouts
+
+| Where | Value | Why |
+|---|---|---|
+| Accounts ALB idle timeout (`accounts_alb_idle_timeout`) | 60 s (AWS default) | Counts silence including the wait for a response. An OAuth callback makes provider calls of up to 10 s each, so a short value returns 504s. The ALB buffers request headers, and WAF rate-limits, so slow-header clients do not reach the pods. |
+| intent-accounts keep-alive idle | longer than 60 s | AWS guidance: the target must keep idle connections open longer than the ALB idle timeout, or the ALB can reuse a connection the server just closed (502). Raise both together. |
+| Router NLB TCP idle timeout | 350 s (NLB default) | Clients and the router heartbeat every 30 s, so tenant connections never go idle that long. |
+| Router target deregistration delay | 90 s | Router pods drain on SIGTERM; after this the NLB resets what is left. |
+| Accounts target deregistration delay | 25 s | intent-accounts lets in-flight requests finish for up to 20 s on shutdown. |
 
 ## Checks
 

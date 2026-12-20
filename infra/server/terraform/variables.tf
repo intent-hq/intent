@@ -177,22 +177,20 @@ variable "accounts_port" {
 
 variable "accounts_alb_idle_timeout" {
   description = <<-EOT
-    ALB idle timeout in seconds. intentd-accounts drops a connection whose
-    headers or body take more than 10 s (HEADER_READ_TIMEOUT, BODY_READ_TIMEOUT
-    in intent-accounts http.rs). Keeping the ALB just under that closes idle
-    keep-alive connections at the ALB first, so the ALB never sends a request
-    on a connection the server is about to drop (a 502).
-
-    Trade-off: the ALB also answers 504 when a response sends nothing for this
-    long. An OAuth callback whose provider calls (PROVIDER_TIMEOUT, 10 s each)
-    stall past 9 s gets the ALB's 504 instead of the server's own error.
+    ALB idle timeout in seconds (AWS default 60). It counts silence on a
+    connection, including the wait for a response, so it must exceed the
+    slowest handler: an OAuth callback makes provider calls of up to 10 s each
+    (PROVIDER_TIMEOUT in intent-accounts). Slow-header clients are handled by
+    the ALB, which buffers request headers, and by WAF. intent-accounts must
+    keep idle keep-alive connections open longer than this value, or the ALB
+    can reuse a connection the server just closed (a 502).
   EOT
   type        = number
-  default     = 9
+  default     = 60
 
   validation {
-    condition     = var.accounts_alb_idle_timeout >= 1 && var.accounts_alb_idle_timeout < 10
-    error_message = "accounts_alb_idle_timeout must be 1-9 s, below the server's 10 s read timeouts."
+    condition     = var.accounts_alb_idle_timeout >= 30 && var.accounts_alb_idle_timeout <= 4000
+    error_message = "accounts_alb_idle_timeout must be 30-4000 s: shorter values cut off slow sign-in callbacks."
   }
 }
 
