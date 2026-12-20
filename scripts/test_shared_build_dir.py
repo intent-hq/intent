@@ -370,6 +370,34 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertIn("SPLIT_CLIPPY ", run.stdout)
         self.assertIn(shared_build_dir.worktree_key(self.wt_a), run.stdout)
 
+    def _make_db(self, goal: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        # make -n still runs recipe lines that call $(MAKE), such as check-changed's
+        # check_changed.py: DRY_RUN=1 keeps them to a plan, and the tripwire cargo
+        # fails fast instead of starting a real build. rustup "is absent" and
+        # CARGO_BIN_DIR is the stub dir, so the recipe PATH that the Makefile
+        # exports cannot route recipes around the tripwire.
+        stub_bin = self.root / "no-cargo-bin"
+        cargo_log = self.root / "no-cargo.log"
+        if not stub_bin.is_dir():
+            stub_bin.mkdir()
+            stubs = {
+                "cargo": 'echo "cargo $*" >> "$NO_CARGO_LOG"\nexit 97',
+                "rustup": "exit 1",
+            }
+            for tool, body in stubs.items():
+                stub = stub_bin / tool
+                stub.write_text(f"#!/bin/sh\n{body}\n")
+                stub.chmod(0o755)
+        cargo_log.unlink(missing_ok=True)
+        env = {**env, "PATH": f"{stub_bin}{os.pathsep}{env.get('PATH', '')}", "NO_CARGO_LOG": str(cargo_log)}
+        run = subprocess.run(
+            ["make", "-C", str(ROOT), "-pn", goal, "DRY_RUN=1", f"CARGO_BIN_DIR={stub_bin}"],
+            env=env, capture_output=True, text=True, check=False, timeout=120,
+        )
+        calls = cargo_log.read_text() if cargo_log.exists() else ""
+        self.assertEqual(calls, "", f"make -pn {goal} started cargo:\n{calls}")
+        return run
+
     def test_makefile_db_activates_only_shared_goals_and_ignores_junk_marker(self) -> None:
         for goal, expect_active in (
             ("build", True),
@@ -387,10 +415,7 @@ class SharedBuildDirContractTests(unittest.TestCase):
                     XDG_CACHE_HOME=str(self.cache),
                     INTENT_SHARED_BUILD_DIR="/nonexistent/make-fixture-junk",
                 )
-                run = subprocess.run(
-                    ["make", "-C", str(ROOT), "-pn", goal],
-                    env=env, capture_output=True, text=True, check=False,
-                )
+                run = self._make_db(goal, env)
                 active_line = "SHARED_BUILD_DIR_ACTIVE := 1"
                 if expect_active:
                     self.assertIn(active_line, run.stdout)
@@ -403,10 +428,7 @@ class SharedBuildDirContractTests(unittest.TestCase):
             CARGO_BUILD_BUILD_DIR=str(self.cache / "intent" / "cargo-build-dir"),
             INTENT_SHARED_BUILD_DIR="1",
         )
-        run = subprocess.run(
-            ["make", "-C", str(ROOT), "-pn", "check"],
-            env=env, capture_output=True, text=True, check=False,
-        )
+        run = self._make_db("check", env)
         self.assertIn("SHARED_BUILD_DIR_ACTIVE := 1", run.stdout)
 
         # Explicit caller CARGO_BUILD_BUILD_DIR without INTENT_SHARED_BUILD_DIR=1 opts out.
@@ -415,10 +437,7 @@ class SharedBuildDirContractTests(unittest.TestCase):
             CARGO_BUILD_BUILD_DIR=str(self.root / "caller-build"),
             INTENT_SHARED_BUILD_DIR="/nonexistent/make-fixture-junk",
         )
-        run_explicit = subprocess.run(
-            ["make", "-C", str(ROOT), "-pn", "check"],
-            env=env_explicit, capture_output=True, text=True, check=False,
-        )
+        run_explicit = self._make_db("check", env_explicit)
         self.assertNotIn("SHARED_BUILD_DIR_ACTIVE := 1", run_explicit.stdout)
 
 
