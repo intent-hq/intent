@@ -84,14 +84,14 @@ resource "aws_acm_certificate" "accounts" {
 }
 
 resource "aws_route53_record" "accounts_cert_validation" {
-  for_each = {
-    for o in aws_acm_certificate.accounts.domain_validation_options : o.domain_name => o
-  }
+  # Keyed by the configured name, not by the certificate's validation options,
+  # so for_each is known at plan time.
+  for_each = toset([var.accounts_domain])
 
   zone_id         = local.accounts_zone.id
-  name            = each.value.resource_record_name
-  type            = each.value.resource_record_type
-  records         = [each.value.resource_record_value]
+  name            = one([for o in aws_acm_certificate.accounts.domain_validation_options : o.resource_record_name if o.domain_name == each.key])
+  type            = one([for o in aws_acm_certificate.accounts.domain_validation_options : o.resource_record_type if o.domain_name == each.key])
+  records         = [one([for o in aws_acm_certificate.accounts.domain_validation_options : o.resource_record_value if o.domain_name == each.key])]
   ttl             = 60
   allow_overwrite = true
 }

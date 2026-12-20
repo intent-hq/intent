@@ -14,8 +14,13 @@ module "eks" {
   endpoint_public_access_cidrs = var.cluster_endpoint_public_access_cidrs
   endpoint_private_access      = true
 
-  enable_irsa                              = true
-  enable_cluster_creator_admin_permissions = true
+  enable_irsa = true
+
+  # Every admin, including whoever runs apply, is listed explicitly. The
+  # creator entry would follow whoever ran apply last and replace the previous
+  # one (or clash with a listed principal).
+  enable_cluster_creator_admin_permissions = false
+  kms_key_administrators                   = var.cluster_admin_principal_arns
 
   access_entries = {
     for i, arn in var.cluster_admin_principal_arns : "admin-${i}" => {

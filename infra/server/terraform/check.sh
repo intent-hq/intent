@@ -122,6 +122,11 @@ echo "== terraform init (no backend) and validate"
 "$terraform" init -backend=false -input=false -lockfile=readonly -no-color >/dev/null
 "$terraform" validate -no-color
 
+echo "== terraform test (plan against mocked providers)"
+# Plans with real variable values, so name length limits, preconditions and
+# plan-time for_each keys fail here instead of at the first real plan.
+"$terraform" test -no-color
+
 echo "== tflint"
 "$tflint" --init >/dev/null
 "$tflint" --format compact --var-file staging.tfvars

@@ -17,15 +17,50 @@ locals {
 }
 
 # --- AWS Load Balancer Controller --------------------------------------------
-# Terraform owns the NLB and ALB, so the controller gets the
-# TargetGroupBinding-only policy, limited to this stack's target groups: it can
-# register and deregister pod IPs and nothing else.
+# Terraform owns the NLB, the ALB and every security group rule, so the
+# controller only registers and deregisters pod IPs in this stack's two target
+# groups. The upstream TargetGroupBinding-only policy also grants security
+# group ingress changes on every group in the account; this one does not, so a
+# TargetGroupBinding must not set spec.networking.
+
+data "aws_iam_policy_document" "lbc" {
+  statement {
+    sid = "Describe"
+    actions = [
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeInstances",
+      "ec2:DescribeVpcs",
+      "ec2:DescribeVpcPeeringConnections",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSubnets",
+      "elasticloadbalancing:DescribeTargetGroups",
+      "elasticloadbalancing:DescribeTargetGroupAttributes",
+      "elasticloadbalancing:DescribeTargetHealth",
+    ]
+    resources = ["*"]
+  }
+
+  statement {
+    sid = "StackTargetGroups"
+    actions = [
+      "elasticloadbalancing:ModifyTargetGroup",
+      "elasticloadbalancing:ModifyTargetGroupAttributes",
+      "elasticloadbalancing:RegisterTargets",
+      "elasticloadbalancing:DeregisterTargets",
+    ]
+    resources = [
+      aws_lb_target_group.router.arn,
+      aws_lb_target_group.accounts.arn,
+    ]
+  }
+}
 
 module "lbc_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.12.0"
 
-  name = "${local.name}-aws-load-balancer-controller"
+  # IAM name prefixes are capped at 38 characters; keep role names short.
+  name = "${local.name}-lbc"
 
   oidc_providers = {
     this = merge(local.oidc_provider, {
@@ -33,11 +68,8 @@ module "lbc_irsa" {
     })
   }
 
-  attach_load_balancer_controller_targetgroup_binding_only_policy = true
-  load_balancer_controller_targetgroup_arns = [
-    aws_lb_target_group.router.arn,
-    aws_lb_target_group.accounts.arn,
-  ]
+  create_policy           = true
+  source_policy_documents = [data.aws_iam_policy_document.lbc.json]
 }
 
 resource "helm_release" "aws_load_balancer_controller" {
@@ -73,7 +105,7 @@ module "external_secrets_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.12.0"
 
-  name = "${local.name}-external-secrets"
+  name = "${local.name}-eso"
 
   oidc_providers = {
     this = merge(local.oidc_provider, {
@@ -154,7 +186,7 @@ module "cert_manager_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.12.0"
 
-  name = "${local.name}-cert-manager"
+  name = "${local.name}-certmgr"
 
   oidc_providers = {
     this = merge(local.oidc_provider, {

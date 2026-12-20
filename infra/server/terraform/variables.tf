@@ -3,8 +3,8 @@ variable "environment" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,15}$", var.environment))
-    error_message = "environment must be 2-16 lowercase letters, digits or dashes, starting with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{1,11}$", var.environment))
+    error_message = "environment must be 2-12 lowercase letters, digits or dashes, starting with a letter (IAM and load balancer name limits)."
   }
 }
 
@@ -80,9 +80,22 @@ variable "cluster_endpoint_public_access_cidrs" {
 }
 
 variable "cluster_admin_principal_arns" {
-  description = "IAM principals (roles or users) given cluster-admin through EKS access entries, besides the identity that creates the cluster."
+  description = <<-EOT
+    IAM role or user ARNs given EKS cluster-admin (access entries) and admin of
+    the cluster's KMS key. Must include the role that runs plan and apply: the
+    Helm releases reach the cluster with that identity.
+  EOT
   type        = list(string)
-  default     = []
+
+  validation {
+    condition     = length(var.cluster_admin_principal_arns) > 0 && alltrue([for a in var.cluster_admin_principal_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/", a))])
+    error_message = "List at least one IAM role or user ARN (the role that runs apply)."
+  }
+
+  validation {
+    condition     = alltrue([for a in var.cluster_admin_principal_arns : !strcontains(a, "REPLACE")])
+    error_message = "Replace the placeholder in cluster_admin_principal_arns with the real admin role ARNs."
+  }
 }
 
 variable "node_instance_types" {
@@ -169,6 +182,10 @@ variable "accounts_alb_idle_timeout" {
     in intent-accounts http.rs). Keeping the ALB just under that closes idle
     keep-alive connections at the ALB first, so the ALB never sends a request
     on a connection the server is about to drop (a 502).
+
+    Trade-off: the ALB also answers 504 when a response sends nothing for this
+    long. An OAuth callback whose provider calls (PROVIDER_TIMEOUT, 10 s each)
+    stall past 9 s gets the ALB's 504 instead of the server's own error.
   EOT
   type        = number
   default     = 9

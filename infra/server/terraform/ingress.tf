@@ -90,6 +90,10 @@ resource "aws_lb_listener" "router_tls_passthrough" {
   port              = 443
   protocol          = "TCP"
 
+  # The NLB drops a flow idle for this long. Clients and the router heartbeat
+  # every 30 s (intent-transport HEARTBEAT_INTERVAL), well inside it.
+  tcp_idle_timeout_seconds = 350
+
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.router.arn

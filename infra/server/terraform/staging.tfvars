@@ -2,6 +2,13 @@
 environment = "staging"
 region      = "us-east-2"
 
+# EKS cluster-admin and cluster KMS key admins. Must include the role that runs
+# plan and apply. ARNs are not secret; replace the placeholder in a PR before
+# the first plan.
+cluster_admin_principal_arns = [
+  "arn:aws:iam::111111111111:role/REPLACE-intent-staging-admin",
+]
+
 # One Route53 zone for both names, delegated once from Cloudflare.
 cloud_zone_name    = "staging.intentapp.dev"
 accounts_zone_name = "staging.intentapp.dev"

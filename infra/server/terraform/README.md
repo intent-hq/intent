@@ -34,7 +34,7 @@ flowchart LR
 | WAF on the ALB | `waf.tf` | Per-IP rate limits (tighter on `/v1/auth/<provider>/start` and `/callback`), AWS IP reputation and known-bad-inputs rules, blocked requests logged |
 | Route53 zones and records | `dns.tf` | `*.<cloud_domain>` → NLB, `<accounts_domain>` → ALB, ACM validation. Delegated from Cloudflare |
 | Secrets Manager containers | `secrets.tf` | `intent/<environment>/<name>`, KMS-encrypted. No values in Terraform |
-| AWS Load Balancer Controller | `addons.tf` | Helm. TargetGroupBinding-only IAM, limited to the two target groups |
+| AWS Load Balancer Controller | `addons.tf` | Helm. Own IAM policy: describe calls plus register/deregister on the two target groups only; no security group changes |
 | External Secrets | `addons.tf` | Helm. May read only this stack's secrets |
 | cert-manager IRSA role | `addons.tf` | Route53 DNS-01, only the `_acme-challenge.<cloud_domain>` TXT record |
 
@@ -43,8 +43,9 @@ GHCR: the nodes pull over NAT. If the images are private, put a
 
 ## Checks
 
-`./check.sh` runs `terraform fmt -check`, `terraform validate`, tflint (AWS
-ruleset) and `trivy config` with pinned, checksum-verified tools. It needs no
+`./check.sh` runs `terraform fmt -check`, `terraform validate`, `terraform test`
+(plans staging and a two-zone production shape against mocked providers, in
+`tests/`), tflint (AWS ruleset) and `trivy config` with pinned, checksum-verified tools. It needs no
 AWS credentials. CI runs it in the `terraform-check` job on every PR that
 touches this directory, and always in the merge queue. Accepted trivy findings
 are in `.trivyignore.yaml`, each with a reason.
@@ -135,6 +136,10 @@ with the stack's zones.
 
 ### 4. Plan and apply
 
+Replace the placeholder in `cluster_admin_principal_arns` (`staging.tfvars`)
+with the admin role ARNs, including the one you apply with. Plan refuses to run
+while the placeholder is there.
+
 ```bash
 terraform plan -var-file=staging.tfvars -out=tfplan
 terraform apply tfplan
@@ -149,8 +154,11 @@ kubectl -n kube-system get deploy aws-load-balancer-controller
 kubectl -n external-secrets get deploy
 ```
 
-To give other operators cluster-admin, add their IAM role ARNs to
-`cluster_admin_principal_arns` and apply again. Narrow
+Cluster access is only through `cluster_admin_principal_arns` (EKS access
+entries plus the cluster KMS key admins); there is no implicit creator entry,
+so the result does not depend on who ran apply last. The list must include the
+role that runs plan and apply, because the Helm releases reach the cluster with
+that identity. To add an operator, add their role ARN and apply again. Narrow
 `cluster_endpoint_public_access_cidrs` to operator networks once they are known.
 
 ### 5. Put secret values
