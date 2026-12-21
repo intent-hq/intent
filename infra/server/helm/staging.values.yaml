@@ -1,0 +1,21 @@
+# Staging overrides for the intentd chart (one EKS stack from
+# infra/server/terraform, staging.tfvars). Install:
+#   helm upgrade --install intentd infra/server/helm/intentd -n intentd \
+#     -f infra/server/helm/staging.values.yaml --set imageSha=<sha> \
+#     --set router.targetGroupBinding.targetGroupARN=$(terraform output -raw router_target_group_arn) \
+#     --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn)
+# README.md has the full runbook.
+
+# The names staging uses (A1e). The desktop app reaches this stack with
+# INTENT_ACCOUNTS_URL=https://accounts.staging.intentapp.dev.
+cloud:
+  domain: cloud.staging.intentapp.dev
+  issuer: https://accounts.staging.intentapp.dev
+  accountsPublicUrl: https://accounts.staging.intentapp.dev/
+
+server:
+  replicas: 2
+  maxTenants: 50
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {memory: 4Gi}

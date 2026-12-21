@@ -1,0 +1,18 @@
+{{- if .Values.router.targetGroupBinding.enabled }}
+{{- if not .Values.router.targetGroupBinding.targetGroupARN }}
+{{- fail "router.targetGroupBinding.targetGroupARN is required (terraform output router_target_group_arn)" }}
+{{- end }}
+# Registers router pod IPs in the Terraform-owned NLB target group.
+apiVersion: elbv2.k8s.aws/v1beta1
+kind: TargetGroupBinding
+metadata:
+  name: {{ include "intentd.name" (list . "router") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-router") | nindent 4 }}
+spec:
+  targetGroupARN: {{ .Values.router.targetGroupBinding.targetGroupARN | quote }}
+  targetType: ip
+  serviceRef:
+    name: {{ include "intentd.name" (list . "router") }}
+    port: {{ .Values.router.port }}
+{{- end }}

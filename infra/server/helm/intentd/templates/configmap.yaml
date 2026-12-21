@@ -1,0 +1,14 @@
+{{- include "intentd.checks" . -}}
+# Names the accounts, router and server pods share (A1e): one place, so the
+# issuer and the cloud domain cannot drift between them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "intentd.name" (list . "cloud") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd") | nindent 4 }}
+data:
+  INTENTD_ACCOUNTS_ISSUER: {{ .Values.cloud.issuer | quote }}
+  {{- with .Values.cloud.domain }}
+  INTENTD_CLOUD_DOMAIN: {{ . | quote }}
+  {{- end }}

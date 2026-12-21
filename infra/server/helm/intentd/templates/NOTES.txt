@@ -1,0 +1,11 @@
+intentd {{ .Values.imageSha }} in namespace {{ .Release.Namespace }}.
+
+Router: {{ include "intentd.name" (list . "router") }} (NLB target group {{ .Values.router.targetGroupBinding.targetGroupARN | default "not bound" }})
+Servers: {{ include "intentd.name" (list . "server") }}, dynamic placement, up to {{ .Values.server.maxTenants }} tenants each
+{{- if .Values.accounts.enabled }}
+Accounts: {{ include "intentd.name" (list . "accounts") }} at {{ .Values.cloud.accountsPublicUrl }}
+{{- end }}
+
+Watch the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "server") }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "router") }}

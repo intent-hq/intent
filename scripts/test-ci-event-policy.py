@@ -960,6 +960,66 @@ class EventPolicy(unittest.TestCase):
             git('checkout', '-q', 'main')
             self.assertEqual(run('pull_request'), 'selected=true\n', 'a non-merge checkout must run the checks')
 
+    def test_helm_check_runs_on_chart_changes_and_static_checks_always_in_the_queue(self):
+        doc = workflow('ci.yml')
+        job = doc['jobs']['helm-check']
+        self.assertNotIn('if', job)
+        self.assertIn('helm-check', doc['jobs']['gate']['needs'])
+        self.assertFalse(job.get('continue-on-error'))
+        route = next(line for line in (ROOT / '.github/workflows/ci.yml').read_text().splitlines()
+                     if '"key":"helm-check"' in line)
+        self.assertNotIn('"events"', route)
+        steps = job['steps']
+        self.assertEqual(steps[0]['with'].get('fetch-depth'), 2)
+        check = next(s for s in steps if 'infra/server/helm/check.sh' in s.get('run', '')
+                     and 'shellcheck' in s.get('run', ''))
+        self.assertEqual(check['if'], "steps.select.outputs.selected == 'true'")
+        smoke = next(s for s in steps if 'infra/server/helm/smoke-kind.sh "' in s.get('run', ''))
+        self.assertEqual(smoke['if'], "steps.select.outputs.smoke == 'true'")
+        for script in ('check.sh', 'tools.sh', 'smoke-kind.sh', 'contract.py'):
+            self.assertTrue((ROOT / 'infra/server/helm' / script).is_file(), script)
+        command = next(s['run'] for s in steps if s.get('name') == 'Select Helm changes')
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as out_dir:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', temp, *args], text=True, stderr=subprocess.DEVNULL).strip()
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'commit.gpgsign', 'false')
+            (root/'docs.md').write_text('a\n')
+            git('add', '.')
+            git('commit', '-qm', 'test: base')
+            def run(event):
+                # Outside the repository: pr_merge's `git add .` must not commit it.
+                output = Path(out_dir)/'output'
+                output.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', command], cwd=root,
+                    env={**os.environ, 'EVENT': event, 'GITHUB_OUTPUT': str(output)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return output.read_text()
+            def pr_merge(path, text):
+                git('checkout', '-q', '-B', 'pr', 'main')
+                (root/path).parent.mkdir(parents=True, exist_ok=True)
+                (root/path).write_text(text)
+                git('add', '.')
+                git('commit', '-qm', 'test: pr ' + path)
+                git('checkout', '-q', 'main')
+                git('checkout', '-q', '--detach', 'main')
+                git('merge', '-q', '--no-ff', '--no-edit', 'pr')
+            for path in ('docs.md', 'infra/server/terraform/eks.tf', 'infra/server/other.md'):
+                pr_merge(path, 'changed ' + path + '\n')
+                self.assertEqual(run('pull_request'), 'selected=false\nsmoke=false\n', path)
+                self.assertEqual(run('merge_group'), 'selected=true\nsmoke=false\n', path)
+            for path in ('infra/server/helm/intentd/values.yaml', 'infra/server/helm/smoke/values.yaml',
+                         '.github/workflows/ci.yml'):
+                pr_merge(path, 'changed ' + path + '\n')
+                self.assertEqual(run('pull_request'), 'selected=true\nsmoke=true\n', path)
+                self.assertEqual(run('merge_group'), 'selected=true\nsmoke=true\n', path)
+            git('checkout', '-q', 'main')
+            self.assertEqual(run('pull_request'), 'selected=true\nsmoke=true\n',
+                             'a non-merge checkout must run the checks')
+
     def test_python_tests_selection_covers_every_file_a_test_names(self):
         # intent PR 8294: test_compact_gate reads the vendored tomli files, but the
         # first pathspec omitted scripts/_vendor; only a review caught it.

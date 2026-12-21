@@ -1,0 +1,199 @@
+{{- $name := include "intentd.name" (list . "server") -}}
+# intentd-server with dynamic tenant placement (A4): each pod claims
+# tenants from tenant_placement up to server.maxTenants, rebalances on
+# scale-out and hands every tenant off on SIGTERM. Instance id = pod name,
+# internal address = pod IP. A Deployment, not a StatefulSet: no pod keeps
+# state across restarts (tenant state is in Postgres).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-server") | nindent 4 }}
+spec:
+  replicas: {{ .Values.server.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Start the new pod first so handed-off tenants have somewhere to go.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "intentd.labels" (list . "intentd-server") | nindent 8 }}
+    spec:
+      {{- include "intentd.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 14 }}
+      initContainers:
+        {{- include "intentd.keyringInit" . | nindent 8 }}
+      containers:
+        - name: intentd-server
+          image: {{ include "intentd.image" (list . "server") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: wss
+              containerPort: {{ .Values.server.port }}
+            - name: internal
+              containerPort: {{ .Values.server.internalPort }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "intentd.name" (list . "cloud") }}
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: INTENTD_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "tenant-db") }}
+                  key: pooler-url
+            - name: INTENTD_SECRETS_KEYS_FILE
+              value: /run/intent/keyring/keys
+            - name: INTENTD_SECRETS_ACTIVE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "tenant-keyring") }}
+                  key: active
+            - name: INTENTD_SERVER_PLACEMENT
+              value: dynamic
+            - name: INTENTD_SERVER_MAX_TENANTS
+              value: {{ .Values.server.maxTenants | quote }}
+            {{- with .Values.server.rebalanceSeconds }}
+            - name: INTENTD_SERVER_REBALANCE_SECS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: INTENTD_SERVER_INSTANCE
+              value: $(POD_NAME)
+            - name: INTENTD_SERVER_INTERNAL_ADDR
+              value: $(POD_IP):{{ .Values.server.internalPort }}
+            - name: INTENTD_SERVER_BIND
+              value: 0.0.0.0
+            - name: INTENTD_SERVER_WS_PORT
+              value: {{ .Values.server.port | quote }}
+            - name: INTENTD_SERVER_INTERNAL_BIND
+              value: 0.0.0.0
+            - name: INTENTD_SERVER_INTERNAL_PORT
+              value: {{ .Values.server.internalPort | quote }}
+            - name: INTENTD_SERVER_INTERNAL_CERT
+              value: /etc/intent/internal/tls.crt
+            - name: INTENTD_SERVER_INTERNAL_KEY
+              value: /etc/intent/internal/tls.key
+            - name: INTENTD_SERVER_INTERNAL_CA
+              value: /etc/intent/internal/ca.crt
+            - name: INTENTD_SERVER_PEER_SERVER_NAME
+              value: {{ .Values.internalServerName | quote }}
+            - name: INTENTD_SERVER_FORWARDING
+              value: {{ ternary "1" "0" .Values.server.forwarding | quote }}
+            {{- if .Values.accounts.enabled }}
+            - name: INTENTD_ACCOUNTS_INTERNAL_URL
+              value: https://{{ include "intentd.name" (list . "accounts-internal") }}:{{ .Values.accounts.internalPort }}
+            {{- end }}
+            {{- if .Values.nats.enabled }}
+            - name: INTENTD_NATS_URL
+              value: {{ include "intentd.natsUrl" . | quote }}
+            {{- if .Values.natsClient.creds }}
+            - name: INTENTD_NATS_CREDS
+              value: /etc/intent/nats/server.creds
+            {{- end }}
+            {{- include "intentd.caTrustEnv" . | nindent 12 }}
+            {{- end }}
+            - name: INTENTD_DATA_DIR
+              value: /home/nonroot
+            - name: TMPDIR
+              value: /tmp
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /ready, port: wss, scheme: HTTPS}
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: {path: /ready, port: wss, scheme: HTTPS}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health, port: wss, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - name: keyring
+              mountPath: /run/intent/keyring
+              readOnly: true
+            - name: internal-tls
+              mountPath: /etc/intent/internal
+              readOnly: true
+            {{- if .Values.nats.enabled }}
+            - name: internal-ca
+              mountPath: /etc/intent/internal-ca
+              readOnly: true
+            {{- if .Values.natsClient.creds }}
+            - name: nats-creds
+              mountPath: /etc/intent/nats
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            - name: data
+              mountPath: /home/nonroot
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- include "intentd.keyringVolumes" (list . "tenant-keyring") | nindent 8 }}
+        - name: internal-tls
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "server-internal-tls") }}
+            defaultMode: 0440
+        {{- if .Values.nats.enabled }}
+        {{- include "intentd.caTrustVolume" (list . "server-internal-tls") | nindent 8 }}
+        {{- if .Values.natsClient.creds }}
+        - name: nats-creds
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            defaultMode: 0440
+            items:
+              - key: server.creds
+                path: server.creds
+        {{- end }}
+        {{- end }}
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.server.dataSizeLimit }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

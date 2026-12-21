@@ -1,0 +1,172 @@
+{{- if .Values.accounts.enabled }}
+# intentd-accounts: the public account API behind the ALB (port
+# accounts.port), and an internal mTLS listener (accounts.internalPort) for
+# routers and servers: JWKS, revocation catch-up and tenant members.
+# Revocations publish on NATS (intent.auth.revocations).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "intentd.name" (list . "accounts") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+spec:
+  replicas: {{ .Values.accounts.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "intentd.labels" (list . "intentd-accounts") | nindent 8 }}
+    spec:
+      {{- include "intentd.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.accounts.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 14 }}
+      initContainers:
+        {{- include "intentd.keyringInit" . | nindent 8 }}
+      containers:
+        - name: intentd-accounts
+          image: {{ include "intentd.image" (list . "accounts") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.accounts.port }}
+            - name: internal
+              containerPort: {{ .Values.accounts.internalPort }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "intentd.name" (list . "cloud") }}
+            # INTENTD_ACCOUNTS_<PROVIDER>_CLIENT_ID and _CLIENT_SECRET.
+            - secretRef:
+                name: {{ include "intentd.secretName" (list . "accounts-oauth") }}
+          env:
+            - name: INTENTD_ACCOUNTS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "accounts-db") }}
+                  key: pooler-url
+            {{- if .Values.accounts.provisioner }}
+            - name: INTENTD_ACCOUNTS_TENANT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "accounts-db") }}
+                  key: provisioner-url
+            {{- end }}
+            - name: INTENTD_ACCOUNTS_LISTEN
+              value: 0.0.0.0:{{ .Values.accounts.port }}
+            - name: INTENTD_ACCOUNTS_PUBLIC_URL
+              value: {{ .Values.cloud.accountsPublicUrl | quote }}
+            - name: INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS
+              value: {{ .Values.accounts.keepAliveIdleSeconds | quote }}
+            {{- with .Values.accounts.extraRedirectUris }}
+            - name: INTENTD_ACCOUNTS_EXTRA_REDIRECT_URIS
+              value: {{ . | quote }}
+            {{- end }}
+            # The key file sealing the token signing keys (rotation needs
+            # several keys at once, so never the single-key pair).
+            - name: INTENTD_ACCOUNTS_KEYS_FILE
+              value: /run/intent/keyring/keys
+            - name: INTENTD_ACCOUNTS_ACTIVE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "accounts-keyring") }}
+                  key: active
+            - name: INTENTD_ACCOUNTS_INTERNAL_LISTEN
+              value: 0.0.0.0:{{ .Values.accounts.internalPort }}
+            - name: INTENTD_ACCOUNTS_INTERNAL_CERT
+              value: /etc/intent/internal/tls.crt
+            - name: INTENTD_ACCOUNTS_INTERNAL_KEY
+              value: /etc/intent/internal/tls.key
+            - name: INTENTD_ACCOUNTS_INTERNAL_CA
+              value: /etc/intent/internal/ca.crt
+            {{- if .Values.nats.enabled }}
+            - name: INTENTD_ACCOUNTS_NATS_URL
+              value: {{ include "intentd.natsUrl" . | quote }}
+            {{- if .Values.natsClient.creds }}
+            - name: INTENTD_ACCOUNTS_NATS_CREDS
+              value: /etc/intent/nats/accounts.creds
+            {{- end }}
+            {{- include "intentd.caTrustEnv" . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.accounts.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.accounts.resources | nindent 12 }}
+          volumeMounts:
+            - name: keyring
+              mountPath: /run/intent/keyring
+              readOnly: true
+            - name: internal-tls
+              mountPath: /etc/intent/internal
+              readOnly: true
+            {{- if .Values.nats.enabled }}
+            - name: internal-ca
+              mountPath: /etc/intent/internal-ca
+              readOnly: true
+            {{- if .Values.natsClient.creds }}
+            - name: nats-creds
+              mountPath: /etc/intent/nats
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      volumes:
+        {{- include "intentd.keyringVolumes" (list . "accounts-keyring") | nindent 8 }}
+        - name: internal-tls
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "accounts-internal-tls") }}
+            defaultMode: 0440
+        {{- if .Values.nats.enabled }}
+        {{- include "intentd.caTrustVolume" (list . "accounts-internal-tls") | nindent 8 }}
+        {{- if .Values.natsClient.creds }}
+        - name: nats-creds
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            defaultMode: 0440
+            items:
+              - key: accounts.creds
+                path: accounts.creds
+        {{- end }}
+        {{- end }}
+      {{- with .Values.accounts.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.accounts.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

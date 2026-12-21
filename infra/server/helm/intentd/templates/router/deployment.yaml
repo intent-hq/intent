@@ -1,0 +1,204 @@
+{{- $name := include "intentd.name" (list . "router") -}}
+# intentd-router: ends public TLS itself (the NLB passes TCP:443 through),
+# picks the tenant by SNI and Host, checks cloud tokens at the upgrade and
+# proxies to the tenant's holder over internal mTLS. INTENTD_ROUTER_MODE is
+# unset by default (holder-sticky).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-router") | nindent 4 }}
+spec:
+  replicas: {{ .Values.router.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "intentd.labels" (list . "intentd-router") | nindent 8 }}
+    spec:
+      {{- include "intentd.imagePullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.router.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 14 }}
+      initContainers:
+        {{- include "intentd.keyringInit" . | nindent 8 }}
+      containers:
+        - name: intentd-router
+          image: {{ include "intentd.image" (list . "router") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: tls
+              containerPort: {{ .Values.router.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "intentd.name" (list . "cloud") }}
+          env:
+            - name: INTENTD_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "tenant-db") }}
+                  key: pooler-url
+            # The router serves self-hosted tenants' certificates, sealed
+            # with the tenant keyring.
+            - name: INTENTD_SECRETS_KEYS_FILE
+              value: /run/intent/keyring/keys
+            - name: INTENTD_SECRETS_ACTIVE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "tenant-keyring") }}
+                  key: active
+            - name: INTENTD_ROUTER_BIND
+              value: 0.0.0.0
+            - name: INTENTD_ROUTER_PORT
+              value: {{ .Values.router.port | quote }}
+            {{- with .Values.router.mode }}
+            - name: INTENTD_ROUTER_MODE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.publicDomain }}
+            - name: INTENTD_ROUTER_PUBLIC_DOMAIN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.router.defaultTenant }}
+            - name: INTENTD_ROUTER_DEFAULT_TENANT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: INTENTD_ROUTER_INTERNAL_CERT
+              value: /etc/intent/internal/tls.crt
+            - name: INTENTD_ROUTER_INTERNAL_KEY
+              value: /etc/intent/internal/tls.key
+            - name: INTENTD_ROUTER_INTERNAL_CA
+              value: /etc/intent/internal/ca.crt
+            - name: INTENTD_ROUTER_INTERNAL_SERVER_NAME
+              value: {{ .Values.internalServerName | quote }}
+            {{- if .Values.cloud.domain }}
+            # Cloud tenants: <tenant>.<domain> with the wildcard certificate
+            # (reloaded when cert-manager renews it), tokens checked against
+            # the account API's keys, revocations over NATS plus catch-up.
+            - name: INTENTD_ROUTER_CLOUD_DOMAIN
+              value: {{ .Values.cloud.domain | quote }}
+            - name: INTENTD_ROUTER_CLOUD_CERT
+              value: /etc/intent/cloud/tls.crt
+            - name: INTENTD_ROUTER_CLOUD_KEY
+              value: /etc/intent/cloud/tls.key
+            - name: INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL
+              value: https://{{ include "intentd.name" (list . "accounts-internal") }}:{{ .Values.accounts.internalPort }}
+            {{- if .Values.nats.enabled }}
+            - name: INTENTD_ROUTER_NATS_URL
+              value: {{ include "intentd.natsUrl" . | quote }}
+            {{- if .Values.natsClient.creds }}
+            - name: INTENTD_ROUTER_NATS_CREDS
+              value: /etc/intent/nats/router.creds
+            {{- end }}
+            {{- include "intentd.caTrustEnv" . | nindent 12 }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.router.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.router.preStopSleepSeconds }}
+          startupProbe:
+            httpGet: {path: /ready, port: tls, scheme: HTTPS}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /ready, port: tls, scheme: HTTPS}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health, port: tls, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.router.resources | nindent 12 }}
+          volumeMounts:
+            - name: keyring
+              mountPath: /run/intent/keyring
+              readOnly: true
+            - name: internal-tls
+              mountPath: /etc/intent/internal
+              readOnly: true
+            {{- if .Values.cloud.domain }}
+            - name: cloud-tls
+              mountPath: /etc/intent/cloud
+              readOnly: true
+            {{- if .Values.nats.enabled }}
+            - name: internal-ca
+              mountPath: /etc/intent/internal-ca
+              readOnly: true
+            {{- if .Values.natsClient.creds }}
+            - name: nats-creds
+              mountPath: /etc/intent/nats
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- end }}
+      volumes:
+        {{- include "intentd.keyringVolumes" (list . "tenant-keyring") | nindent 8 }}
+        - name: internal-tls
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "router-internal-tls") }}
+            defaultMode: 0440
+        {{- if .Values.cloud.domain }}
+        # Mounted as a directory (no subPath), so a renewal reaches the pod
+        # and the router reloads it.
+        - name: cloud-tls
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "router-cloud-tls") }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- if .Values.nats.enabled }}
+        {{- include "intentd.caTrustVolume" (list . "router-internal-tls") | nindent 8 }}
+        {{- if .Values.natsClient.creds }}
+        - name: nats-creds
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            defaultMode: 0440
+            items:
+              - key: router.creds
+                path: router.creds
+        {{- end }}
+        {{- end }}
+        {{- end }}
+      {{- with .Values.router.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.router.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

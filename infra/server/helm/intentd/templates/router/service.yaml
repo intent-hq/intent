@@ -1,0 +1,17 @@
+# ClusterIP Service the TargetGroupBinding resolves to pod IPs (the NLB
+# target group is type ip). Not a LoadBalancer: Terraform owns the NLB.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "intentd.name" (list . "router") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-router") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 4 }}
+  ports:
+    - name: tls
+      port: {{ .Values.router.port }}
+      targetPort: tls
+      protocol: TCP

@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "intentd.name" (list . "server") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-server") | nindent 4 }}
+spec:
+  # One server at a time: its tenants are handed off before the next goes.
+  maxUnavailable: {{ .Values.server.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 6 }}

@@ -1,0 +1,153 @@
+{{/*
+Shared names and fragments. templates/certs and templates/secrets use
+intentd.secretName too, so a Secret's name is defined once.
+*/}}
+
+{{- define "intentd.fullname" -}}
+{{- .Values.fullnameOverride | default "intentd" | trunc 40 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* "<fullname>-<part>" */}}
+{{- define "intentd.name" -}}
+{{- $root := index . 0 -}}
+{{- printf "%s-%s" (include "intentd.fullname" $root) (index . 1) -}}
+{{- end -}}
+
+{{/*
+A Secret's name: (list . "<suffix>"). The suffixes are the Secret contract
+in README.md; workloads only reference them.
+*/}}
+{{- define "intentd.secretName" -}}
+{{- include "intentd.name" . -}}
+{{- end -}}
+
+{{- define "intentd.labels" -}}
+{{- $root := index . 0 -}}
+app.kubernetes.io/name: {{ index . 1 }}
+app.kubernetes.io/instance: {{ $root.Release.Name }}
+app.kubernetes.io/part-of: intentd
+app.kubernetes.io/managed-by: {{ $root.Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version }}
+intent.dev/image-sha: {{ $root.Values.imageSha | quote }}
+{{- end -}}
+
+{{- define "intentd.selectorLabels" -}}
+{{- $root := index . 0 -}}
+app.kubernetes.io/name: {{ index . 1 }}
+app.kubernetes.io/instance: {{ $root.Release.Name }}
+{{- end -}}
+
+{{/* The image of one binary: (list . "server"|"router"|"accounts"). */}}
+{{- define "intentd.image" -}}
+{{- $root := index . 0 -}}
+{{- $sha := $root.Values.imageSha | default "" -}}
+{{- if not (regexMatch "^[0-9a-f]{40}$" $sha) -}}
+{{- fail (printf "imageSha must be a full 40-character intentd commit, got %q" $sha) -}}
+{{- end -}}
+{{- printf "%s/%s:%s" $root.Values.images.registry (index $root.Values.images (index . 1)) $sha -}}
+{{- end -}}
+
+{{- define "intentd.natsUrl" -}}
+{{- .Values.natsClient.url | default (printf "tls://%s:4222" (include "intentd.name" (list . "nats"))) -}}
+{{- end -}}
+
+{{- define "intentd.imagePullSecrets" -}}
+{{- with .Values.images.pullSecrets }}
+imagePullSecrets:
+{{- range . }}
+  - name: {{ . }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+An init container that copies a keyring Secret's "keys" file into the
+"keyring" memory volume at mode 0400 (see keyFileCopyImage in values.yaml).
+*/}}
+{{- define "intentd.keyringInit" -}}
+- name: copy-keyring
+  image: {{ .Values.keyFileCopyImage }}
+  imagePullPolicy: IfNotPresent
+  command: ["/bin/sh", "-c", "cp /secret/keys /keyring/keys && chmod 0400 /keyring/keys"]
+  securityContext:
+    {{- toYaml .Values.containerSecurityContext | nindent 4 }}
+  resources:
+    requests: {cpu: 10m, memory: 8Mi}
+    limits: {memory: 32Mi}
+  volumeMounts:
+    - name: keyring-secret
+      mountPath: /secret
+      readOnly: true
+    - name: keyring
+      mountPath: /keyring
+{{- end -}}
+
+{{/* Volumes for intentd.keyringInit: (list . "<keyring secret suffix>"). */}}
+{{- define "intentd.keyringVolumes" -}}
+{{- $root := index . 0 -}}
+- name: keyring-secret
+  secret:
+    secretName: {{ include "intentd.secretName" (list $root (index . 1)) }}
+    items:
+      - key: keys
+        path: keys
+- name: keyring
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+{{- end -}}
+
+{{/*
+Trust the internal CA (NATS server certificate) next to the system roots:
+async-nats loads rustls-native-certs, which reads SSL_CERT_FILE and
+SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
+*/}}
+{{- define "intentd.caTrustEnv" -}}
+- name: SSL_CERT_FILE
+  value: /etc/ssl/certs/ca-certificates.crt
+- name: SSL_CERT_DIR
+  value: /etc/intent/internal-ca
+{{- end -}}
+
+{{/* The internal CA alone, from a kubernetes.io/tls Secret's ca.crt. */}}
+{{- define "intentd.caTrustVolume" -}}
+{{- $root := index . 0 -}}
+- name: internal-ca
+  secret:
+    secretName: {{ include "intentd.secretName" (list $root (index . 1)) }}
+    items:
+      - key: ca.crt
+        path: ca.crt
+{{- end -}}
+
+{{- define "intentd.checks" -}}
+{{- if .Values.nats.enabled -}}
+{{- $want := include "intentd.name" (list . "nats") -}}
+{{- if ne .Values.nats.fullnameOverride $want -}}
+{{- fail (printf "nats.fullnameOverride must be %q (\"<fullname>-nats\")" $want) -}}
+{{- end -}}
+{{- $tls := include "intentd.secretName" (list . "nats-tls") -}}
+{{- if or (ne .Values.nats.config.nats.tls.secretName $tls) (ne .Values.nats.config.cluster.tls.secretName $tls) (ne .Values.nats.tlsCA.secretName $tls) -}}
+{{- fail (printf "the nats TLS secretNames must be %q" $tls) -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.cloud.domain (not .Values.accounts.enabled) -}}
+{{- fail "cloud.domain needs accounts.enabled: the router reads keys and revocations from intentd-accounts" -}}
+{{- end -}}
+{{- if and .Values.cloud.issuer .Values.cloud.accountsPublicUrl -}}
+{{- $u := urlParse .Values.cloud.accountsPublicUrl -}}
+{{- $origin := printf "%s://%s" $u.scheme $u.host -}}
+{{- if ne (trimSuffix "/" .Values.cloud.issuer) $origin -}}
+{{- fail (printf "cloud.issuer (%s) must be the origin of cloud.accountsPublicUrl (%s); intentd-accounts refuses to start otherwise" .Values.cloud.issuer $origin) -}}
+{{- end -}}
+{{- end -}}
+{{- if lt (int .Values.server.terminationGracePeriodSeconds) 90 -}}
+{{- fail "server.terminationGracePeriodSeconds must be at least 90 (the hand-off on SIGTERM)" -}}
+{{- end -}}
+{{- if lt (int .Values.router.terminationGracePeriodSeconds) 60 -}}
+{{- fail "router.terminationGracePeriodSeconds must be at least 60" -}}
+{{- end -}}
+{{- if and (eq .Values.router.mode "spread") (not .Values.server.forwarding) -}}
+{{- fail "router.mode spread needs server.forwarding: replicas must forward to the holder" -}}
+{{- end -}}
+{{- end -}}

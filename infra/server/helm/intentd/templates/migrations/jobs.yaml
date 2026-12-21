@@ -1,0 +1,63 @@
+{{- /*
+Schema migrations as pre-install and pre-upgrade hooks: Helm runs them
+before it applies the new workloads and waits for them to finish, so new
+pods never start on an old schema. Each Job uses the database's direct
+port (5432): migrations hold pg_advisory_lock, a session lock the
+transaction pooler (6432) cannot keep. Old pods keep serving meanwhile, so
+every migration must stay compatible with the release before it.
+
+The Jobs read the tenant-db and accounts-db Secrets before the release's
+other resources exist, so on a first install those Secrets (and their
+store) must be hooks with a lower weight, or exist already (README.md,
+"Install order").
+*/ -}}
+{{- $jobs := list -}}
+{{- if .Values.migrations.tenant.enabled -}}
+{{- $jobs = append $jobs (dict "part" "migrate-tenant" "image" "server" "binary" "intentd-server" "secret" "tenant-db" "env" "INTENTD_POSTGRES_URL") -}}
+{{- end -}}
+{{- if and .Values.accounts.enabled .Values.migrations.accounts.enabled -}}
+{{- $jobs = append $jobs (dict "part" "migrate-accounts" "image" "accounts" "binary" "intentd-accounts" "secret" "accounts-db" "env" "INTENTD_ACCOUNTS_DATABASE_URL") -}}
+{{- end -}}
+{{- range $jobs }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "intentd.name" (list $ .part) }}
+  labels:
+    {{- include "intentd.labels" (list $ (printf "intentd-%s" .part)) | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # Keep a failed Job for its logs; the next run replaces it.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $.Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ $.Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "intentd.labels" (list $ (printf "intentd-%s" .part)) | nindent 8 }}
+    spec:
+      {{- include "intentd.imagePullSecrets" $ | nindent 6 }}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "intentd.image" (list $ .image) }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          args: [migrate]
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: {{ .env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list $ .secret) }}
+                  key: direct-url
+          resources:
+            {{- toYaml $.Values.migrations.resources | nindent 12 }}
+{{- end }}

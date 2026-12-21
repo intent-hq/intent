@@ -1,0 +1,27 @@
+{{- if .Values.networkPolicy.enabled }}
+# Server pods: the internal mTLS port admits router and server pods only.
+# The WSS port serves the kubelet probes; clients always come through the
+# router, so nothing else may reach it either.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "intentd.name" (list . "server") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-server") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 14 }}
+      ports:
+        - port: internal
+          protocol: TCP
+{{- end }}
