@@ -117,6 +117,10 @@ spec:
             - name: INTENTD_ACCOUNTS_INTERNAL_URL
               value: {{ include "intentd.accountsInternalUrl" . }}
             {{- end }}
+            {{- if .Values.repos.enabled }}
+            - name: INTENTD_REPOS_URL
+              value: {{ include "intentd.reposUrl" . | quote }}
+            {{- end }}
             {{- if include "intentd.natsOn" . }}
             - name: INTENTD_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}

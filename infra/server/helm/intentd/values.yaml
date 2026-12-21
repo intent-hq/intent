@@ -31,6 +31,7 @@ images:
   server: intentd-server
   router: intentd-router
   accounts: intentd-accounts
+  repos: intentd-repos
   pullPolicy: IfNotPresent
   pullSecrets: []
 
@@ -163,6 +164,47 @@ accounts:
     enabled: true
     # terraform output accounts_target_group_arn
     targetGroupARN: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+# Central repository service for cloud tenants (A3d). Disabled by default
+# until the intentd-repos binary ships; while disabled, intentd-server does
+# not receive INTENTD_REPOS_URL and no repos resources are rendered.
+repos:
+  enabled: false
+  replicas: 2
+  # Internal mTLS HTTP/2 port (ClusterIP only, never behind a load balancer;
+  # NetworkPolicy admits intentd-server pods alone).
+  port: 8444
+  # Pod-local HTTP port for kubelet /ready and /health probes (not admitted
+  # by the NetworkPolicy).
+  healthPort: 8081
+  serviceAccount:
+    create: true
+    # Defaults to <fullname>-repos (matching Terraform repos_service_account).
+    name: ""
+    # terraform output repos_role_arn (IRSA base role).
+    roleArn: ""
+    annotations: {}
+  # terraform output repos_bucket_name (intent-<env>-repos).
+  bucket: ""
+  # Defaults to global.region.
+  region: ""
+  # terraform output repos_tenant_role_arn (STS role assumed per tenant).
+  tenantRoleArn: ""
+  # terraform output repos_kms_key_arn (optional when bucket default SSE-KMS is used).
+  kmsKeyArn: ""
+  # Ephemeral local pack cache volume (/var/cache/intentd-repos).
+  cacheSizeLimit: 50Gi
+  # Ephemeral scratch volume for git receive-pack/clone/repack (/tmp).
+  tmpSizeLimit: 5Gi
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {memory: 4Gi}
+  podDisruptionBudget:
+    maxUnavailable: 1
   extraEnv: []
   nodeSelector: {}
   tolerations: []

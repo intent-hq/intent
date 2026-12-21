@@ -1,0 +1,20 @@
+{{- if .Values.repos.enabled }}
+# Internal mTLS listener for intentd-server pods: ClusterIP only, never bound
+# to a load balancer. Its certificate names this Service and carries URI SAN
+# urn:intent:peer:repos.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "intentd.name" (list . "repos") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-repos") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "intentd.selectorLabels" (list . "intentd-repos") | nindent 4 }}
+  ports:
+    - name: internal
+      port: {{ .Values.repos.port }}
+      targetPort: internal
+      protocol: TCP
+{{- end }}

@@ -54,9 +54,14 @@ echo "== helm template"
 render default "${required[@]}"
 render staging -f "$here/staging.values.yaml" "${required[@]}"
 render smoke -f "$here/smoke/values.yaml" --set "imageSha=$sha"
+render repos "${required[@]}" \
+  --set repos.enabled=true \
+  --set repos.serviceAccount.roleArn=arn:aws:iam::111111111111:role/intent-check-repos \
+  --set repos.bucket=intent-check-repos \
+  --set repos.tenantRoleArn=arn:aws:iam::111111111111:role/intent-check-repos-tenant
 
 echo "== kubeconform"
-for name in default staging smoke; do
+for name in default staging smoke repos; do
   "$kubeconform" -strict -summary -kubernetes-version "$kube_version" \
     -schema-location "$k8s_schemas/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
     -schema-location "$crd_schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
@@ -65,7 +70,7 @@ done
 
 echo "== Secret contract (README.md) against the rendered workloads"
 # With every optional Secret on, so each contract row must be referenced.
-render contract "${required[@]}" --set secrets.ghcrPull.enabled=true
+render contract "${required[@]}" --set secrets.ghcrPull.enabled=true --set repos.enabled=true
 python3 -I "$here/contract.py" "$here/README.md" "$work/contract.yaml"
 
 echo "== a change to the shared cloud ConfigMap rolls every workload"
@@ -151,5 +156,8 @@ expect_fail "secrets.oauthProviders: unknown provider" "${required[@]}" \
 
 echo "== certificates and secrets (tests/test_certs_secrets.py)"
 HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_certs_secrets.py"
+
+echo "== repository service (tests/test_repos.py)"
+HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_repos.py"
 
 echo "helm checks passed"
