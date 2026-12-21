@@ -5,8 +5,7 @@
 **Status:** prepared. Cloud tenants are not live. The account API
 (intentd's `intent-accounts` crate, binary `intentd-accounts`) and the router
 and server sides of cloud tenants are built but not deployed, and they are not
-part of the desktop daemon. Suspending a tenant does not yet stop it being
-served. The desktop sign-in that
+part of the desktop daemon. The desktop sign-in that
 uses the account API is a Labs switch, off by default, and is not a
 user-facing option yet.
 Nothing here changes the daemon JSON-RPC surface or the self-hosted, paired and

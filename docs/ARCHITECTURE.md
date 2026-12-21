@@ -2279,14 +2279,10 @@ and that the holder learns remote desktops on its 2 s cache refresh.
 ### Cloud accounts and cloud tenants
 
 **Status:** on intentd `main`, not deployed and not live. Cloud tenants need
-two things that are **not built yet**, and they must not serve real users
-until these exist:
+one thing that is **not built yet**, and they must not serve real users
+until it exists:
 
-1. **Suspending a tenant stops serving it.** Suspending a tenant in the
-   account API revokes every token for it and stops new tokens, but nothing
-   sets its `tenant_placement` row to `suspended`, so a dynamic server keeps
-   it mounted (see [Dynamic tenant placement](#dynamic-tenant-placement)).
-2. **Repository checkouts off the server.** `workspace.create` with a
+1. **Repository checkouts off the server.** `workspace.create` with a
    `githubUrl` and no machine home still checks the repository out on the
    shared `intentd-server` host, and `file.*` / `git.*` read that checkout.
    Until it moves, the clone URL is vetted (https, no credentials, no
@@ -2299,8 +2295,8 @@ This section covers the server side.
 | Piece | intentd PRs | Main files |
 |---|---|---|
 | Token crate | [intentd#4584](https://github.com/intent-hq/intentd/pull/4584), [#4619](https://github.com/intent-hq/intentd/pull/4619) | `intent-cloud-auth/src/{claims,verify,cache,revocation,feed,client}.rs` |
-| Account API (`intentd-accounts`) | [intentd#4585](https://github.com/intent-hq/intentd/pull/4585), [#4587](https://github.com/intent-hq/intentd/pull/4587), [#4590](https://github.com/intent-hq/intentd/pull/4590), [#4597](https://github.com/intent-hq/intentd/pull/4597), [#4601](https://github.com/intent-hq/intentd/pull/4601), [#4602](https://github.com/intent-hq/intentd/pull/4602), [#4611](https://github.com/intent-hq/intentd/pull/4611), [#4614](https://github.com/intent-hq/intentd/pull/4614), [#4618](https://github.com/intent-hq/intentd/pull/4618), [#4636](https://github.com/intent-hq/intentd/pull/4636) | `intent-accounts/src/{http,service,store,orgs,invites,keys,revocations,internal,provisioning,env}.rs`, `intent-accounts/migrations/` |
-| Tenant provisioning (store side) | [intentd#4616](https://github.com/intent-hq/intentd/pull/4616) | `intent-store/src/postgres/` (`provision_tenant`, `PROVISIONER_GRANTS`) |
+| Account API (`intentd-accounts`) | [intentd#4585](https://github.com/intent-hq/intentd/pull/4585), [#4587](https://github.com/intent-hq/intentd/pull/4587), [#4590](https://github.com/intent-hq/intentd/pull/4590), [#4597](https://github.com/intent-hq/intentd/pull/4597), [#4601](https://github.com/intent-hq/intentd/pull/4601), [#4602](https://github.com/intent-hq/intentd/pull/4602), [#4611](https://github.com/intent-hq/intentd/pull/4611), [#4614](https://github.com/intent-hq/intentd/pull/4614), [#4618](https://github.com/intent-hq/intentd/pull/4618), [#4636](https://github.com/intent-hq/intentd/pull/4636), [#4642](https://github.com/intent-hq/intentd/pull/4642) | `intent-accounts/src/{http,service,store,orgs,invites,keys,revocations,internal,provisioning,env}.rs`, `intent-accounts/migrations/` |
+| Tenant provisioning (store side) | [intentd#4616](https://github.com/intent-hq/intentd/pull/4616), [#4642](https://github.com/intent-hq/intentd/pull/4642) | `intent-store/src/postgres/` (`provision_tenant`, `PROVISIONER_GRANTS`) |
 | Router cloud auth | [intentd#4621](https://github.com/intent-hq/intentd/pull/4621) | `intentd-router/src/cloud.rs`, `proxy.rs`, `config.rs`, `main.rs` |
 | Server cloud caller | [intentd#4620](https://github.com/intent-hq/intentd/pull/4620), [#4623](https://github.com/intent-hq/intentd/pull/4623), [#4624](https://github.com/intent-hq/intentd/pull/4624) | `intentd-server/src/cloud_auth.rs`, `intent-services/src/{cloud_admission,cloud_membership_job}.rs`, `intent-core/src/cloud_session.rs`, `intent-transport/src/ws.rs` |
 | Cloud-tenant hardening | [intentd#4594](https://github.com/intent-hq/intentd/pull/4594) | `intent-core/src/tenant_kind.rs`, `intent-transport/src/catalog.rs` (`CLOUD_TENANT_REFUSED_METHODS`), `tests/goldens/cloud_tenant_methods.txt`, `intent-services/tests/cloud_head_execution_lint.rs` |
@@ -2359,15 +2355,18 @@ and, when configured, an **internal listener** for routers and servers.
 |---|---|
 | Key rotation | ES256 keys, private half sealed under the account keyring. A `next` key is published 24 h before the 30-day mark and becomes `active` at 30 days; a retired key stays published 25 h. Only one process rotates at a time (advisory lock) |
 | Outbox publisher | Sends outbox rows in id order to NATS: revocations on `intent.auth.revocations`, provisioned tenants on `intent.tenant.provisioned`. Marks rows published only after a round trip proves NATS has them (at least once; consumers drop repeated ids). One publisher at a time. Woken by each write, polls every 1 s, backs off to 30 s. Prunes revocations older than 25 h and published rows older than 1 h every 10 min. Without NATS it logs a warning; revocations are still served for catch-up |
-| Tenant provisioner | Takes `provisioning` tenants (oldest first, 50 per pass, 4 at a time), calls `provision_tenant` on the tenant database, then in one account transaction marks the tenant `active` and queues the `intent.tenant.provisioned` nudge. Woken by tenant creation on the same replica, else every minute. Failures back off per tenant from 1 s to 60 s. Without a tenant database URL, new tenants stay `provisioning` |
+| Tenant provisioner | Takes `provisioning` tenants (oldest first, 50 per pass, 4 at a time), calls `provision_tenant` on the tenant database, then in one account transaction marks the tenant `active` and queues the `intent.tenant.provisioned` nudge. Each pass also syncs suspended tenants: a suspension sets `tenant.placement_pending` in its transaction, and the provisioner moves the tenant's `tenant_placement` row to `suspended`, then clears the mark (the account row is held through the write, so a later change marks it again). Woken by tenant creation or suspension on the same replica, else every minute. Failures back off from 1 s to 60 s. Without a tenant database URL, new tenants stay `provisioning` and suspended tenants stay served |
 
 `provision_tenant` adds the tenant's `tenant_placement` row (`kind='cloud'`),
 then its `tenant_writer` row, each `INSERT … ON CONFLICT DO NOTHING`, so a
 retry is safe and a suspended row stays suspended. The router reaches a
 tenant only once its writer row exists (`tenant_exists`). Use a database role
-with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind)` and
-`SELECT (tenant)` on `tenant_placement`, and `INSERT (tenant_id)` and
-`SELECT (tenant_id)` on `tenant_writer`. Column grants are verified on plain
+with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind)`,
+`SELECT (tenant, status)` and `UPDATE (status)` on `tenant_placement`, and
+`INSERT (tenant_id)` and `SELECT (tenant_id)` on `tenant_writer`. A trigger
+on `tenant_placement` keeps `deleted` final (rows move between `active` and
+`suspended`, or to `deleted`), so the role cannot reopen a deleted tenant or
+touch the holder hint or kind. Column grants are verified on plain
 Postgres, not yet on Neki.
 
 **Internal listener.** A separate port, never behind the public load
@@ -2597,8 +2596,11 @@ static server, never a candidate), `served_tenants` and `draining`.
 5. **Drain.** On SIGTERM the server marks itself draining, deregisters and
    hands every tenant off; others claim them on their next tick.
 6. **Suspend or delete.** A tenant whose row is `suspended`, `deleted` or gone
-   is closed and unmounted by its holder. Nothing in the account API writes
-   this status yet (see [Cloud accounts and cloud tenants](#cloud-accounts-and-cloud-tenants)).
+   is closed and unmounted by its holder on its next tick, and no server
+   claims it; setting it back to `active` makes it claimable again.
+   Suspending a tenant in the account API writes `suspended` through the
+   tenant provisioner (see [Cloud accounts and cloud tenants](#cloud-accounts-and-cloud-tenants));
+   the account API has no resume yet.
 7. **Holder-sticky only.** `INTENTD_SERVER_REPLICA` with dynamic placement is
    a startup error, and dynamic placement needs `INTENTD_SERVER_INTERNAL_ADDR`.
    A dynamic server answers `GET /ready` `200` with no tenant mounted.
@@ -2637,7 +2639,7 @@ steps cover the services.
 | New tenant stays `provisioning` | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` is unset or its role lacks `PROVISIONER_GRANTS`; the provisioner retries with backoff | Accounts log; `GET /v1/tenants` shows `status` |
 | New tenant not served | No dynamic server has room, or none runs with `INTENTD_SERVER_PLACEMENT=dynamic` | `tenant_placement.holder_hint` is NULL; servers' `placement: serving tenant` log |
 | Remove a user's access | Remove them from the tenant or org (`DELETE /v1/tenants/{id}/members/{user}`, `DELETE /v1/orgs/{id}/members/{user}`), or disable the account. Revocation closes their sockets with `1008` | Router and server logs; the user's next upgrade gets `401` |
-| Suspend a tenant | `DELETE /v1/tenants/{id}` (org owner or admin): revokes every token and refuses new ones. The tenant stays mounted (not built yet) | Mint answers `409 tenant_unavailable` |
+| Suspend a tenant | `DELETE /v1/tenants/{id}` (org owner or admin): revokes every token (open sockets close with `1008`), refuses new ones, and the provisioner sets its `tenant_placement` row to `suspended`, so its holder unmounts it | Mint answers `409 tenant_unavailable`; `tenant.placement_pending` false and `tenant_placement.status` `suspended`; holder logs `placement: stopped serving tenant` |
 | Move tenants off a server | Send SIGTERM; the server hands every tenant off | Other servers log `placement: serving tenant` |
 | Signing-key rotation | Automatic; no manual or emergency rotation command exists yet | `GET /.well-known/jwks.json` lists `next` and `active` keys |
 | Renew internal certificates | Restart `intentd-accounts` (it reads its internal certificates at start). The router reloads the wildcard certificate files on its own | TLS handshake from a router |
