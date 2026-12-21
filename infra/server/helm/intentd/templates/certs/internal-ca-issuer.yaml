@@ -1,0 +1,14 @@
+{{- if .Values.certs.enabled }}
+# Signs every internal leaf certificate. The CA key pair comes from Secrets
+# Manager (<prefix>/internal-ca) through External Secrets, so it survives a
+# cluster rebuild and the leaves stay trusted across one.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "intentd.name" (list . "internal-ca") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ include "intentd.secretName" (list . "internal-ca") }}
+{{- end }}

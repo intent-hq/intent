@@ -241,12 +241,11 @@ variable "secret_names" {
   default = [
     "ghcr-pull",
     "internal-ca",
-    "router-mtls",
-    "server-mtls",
     "server-keyring",
     "nats-creds",
     "neki-pooler-url",
     "neki-direct-url",
+    "neki-provisioner-url",
     "accounts-db-pooler-url",
     "accounts-db-direct-url",
     "accounts-oauth",
@@ -277,6 +276,18 @@ variable "external_secrets_chart_version" {
   description = "external-secrets Helm chart version (https://charts.external-secrets.io)."
   type        = string
   default     = "3.0.0"
+}
+
+variable "cert_manager_chart_version" {
+  description = "cert-manager Helm chart version (https://charts.jetstack.io)."
+  type        = string
+  default     = "v1.21.4"
+}
+
+variable "reloader_chart_version" {
+  description = "Stakater Reloader Helm chart version (https://stakater.github.io/stakater-charts)."
+  type        = string
+  default     = "2.2.21"
 }
 
 variable "extra_tags" {

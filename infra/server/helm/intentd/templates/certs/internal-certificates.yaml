@@ -1,0 +1,85 @@
+{{- if .Values.certs.enabled }}
+# Router: client certificate for the router -> server hop and the account
+# API's internal listener. The server and the account API admit a peer by its
+# role SAN; a certificate without exactly one known role is refused.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "router-mtls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "router-mtls") }}
+  commonName: intentd-router
+  uris:
+    - urn:intent:peer:router
+  usages:
+    - digital signature
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "router") | nindent 2 }}
+---
+# Server: the internal listener's certificate (routers and peers verify the
+# name internalServerName), and the client certificate for peer forwarding
+# and the account API.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "server-mtls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "server-mtls") }}
+  commonName: {{ .Values.internalServerName }}
+  dnsNames:
+    - {{ .Values.internalServerName }}
+  uris:
+    - urn:intent:peer:server
+  usages:
+    - digital signature
+    - server auth
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "server") | nindent 2 }}
+{{- if .Values.accounts.enabled }}
+---
+# Account API internal listener (its ClusterIP Service). It identifies
+# callers by their role SAN; its own certificate carries none.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "accounts-internal-tls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "accounts-internal-tls") }}
+  commonName: {{ include "intentd.name" (list . "accounts-internal") }}
+  dnsNames:
+    {{- include "intentd.certs.serviceNames" (dict "root" . "name" (include "intentd.name" (list . "accounts-internal"))) | nindent 4 }}
+  usages:
+    - digital signature
+    - server auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "accounts") | nindent 2 }}
+{{- end }}
+{{- if .Values.nats.enabled }}
+---
+# NATS: client connections (Service <nats>) and cluster routes between the
+# pods (<nats>-headless), so client auth too.
+{{- $nats := .Values.nats.fullnameOverride }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "nats-tls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "nats-tls") }}
+  commonName: {{ $nats }}
+  dnsNames:
+    {{- include "intentd.certs.serviceNames" (dict "root" . "name" $nats) | nindent 4 }}
+    {{- include "intentd.certs.serviceNames" (dict "root" . "name" (printf "%s-headless" $nats) "wildcard" true) | nindent 4 }}
+  usages:
+    - digital signature
+    - server auth
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "nats") | nindent 2 }}
+{{- end }}
+{{- end }}

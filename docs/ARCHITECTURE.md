@@ -1501,7 +1501,10 @@ its log driver), `bus/nats/` (connection, publisher, receiver, envelope).
    `tls://host:port` or `host:port` servers. Unset or blank: the process
    keeps `LocalFabric`, and each process sees only its own events.
 2. `INTENTD_NATS_CREDS`: optional path to a `.creds` file (JWT and NKey).
-   It is an error without `INTENTD_NATS_URL`.
+   It is an error without `INTENTD_NATS_URL`. The server certificate is
+   checked against the system roots (rustls-native-certs): for a private
+   CA, set `SSL_CERT_FILE` to the system bundle and `SSL_CERT_DIR` to a
+   directory holding the CA, as the server Helm chart does.
 3. A server that is not on loopback must use `tls://` (event payloads carry
    user data). A `tls://` server makes the connection require TLS.
 4. `intentd-server` reads both once at start (`nats_from_env` in
@@ -1726,7 +1729,10 @@ outage stay ready.
    appended.
 4. NATS credentials are fleet-wide: one NATS user (`INTENTD_NATS_CREDS`)
    for every orchestrator process. Give it publish and subscribe on
-   `intentd.ev.v1.>` only, and no credentials to clients. All processes
+   `intentd.ev.v1.>`, subscribe on `intent.auth.revocations` and
+   `intent.tenant.provisioned` (cloud accounts), and no credentials to
+   clients. The router's and the account API's users are separate
+   (`infra/server/terraform/README.md`, step 5). All processes
    already share Postgres access to all tenants, so per-tenant NATS limits
    add no isolation today. Per-shard subject limits are planned for when
    tenants are split across process pools.
