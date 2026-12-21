@@ -1,0 +1,262 @@
+# Values for the intentd chart. Production defaults; staging.values.yaml
+# (next to this chart) overrides the names for staging. README.md in
+# infra/server/helm explains each workload and the install order.
+#
+# Ownership: the workloads, NATS and the migrate Jobs belong to this file's
+# top-level blocks below. The certs: and secrets: blocks (cert-manager
+# Issuers and Certificates, ExternalSecrets) belong to templates/certs and
+# templates/secrets. Workloads only reference the Secrets by the names in
+# README.md, "Secret contract".
+
+# Read by templates/certs and templates/secrets (and the NATS subchart,
+# which ignores them): the stack's environment (Secrets Manager prefix
+# intent/<environment>) and AWS region.
+global:
+  environment: ""
+  region: ""
+
+# Every resource is named "<fullname>-<part>". Keep it short: NATS and
+# Secret names derive from it, and the nats.fullnameOverride below must be
+# "<fullname>-nats".
+fullnameOverride: intentd
+
+# The intentd commit to deploy (40 hex characters). One commit's images are
+# a set: ghcr.io/intent-hq/{intentd-server,intentd-router,intentd-accounts}:<sha>.
+# The set is complete only once ghcr.io/intent-hq/intentd-server:complete-<sha>
+# exists; check it before you deploy (README.md, "Choosing imageSha").
+imageSha: ""
+
+images:
+  registry: ghcr.io/intent-hq
+  server: intentd-server
+  router: intentd-router
+  accounts: intentd-accounts
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Copies the key files into a memory volume at mode 0400 before the main
+# container starts. Kubernetes mounts Secret files group-readable (with
+# fsGroup) or root-owned (without), and intentd refuses a key file that
+# group or others can read. Needs cp and chmod; the intentd images have no
+# shell.
+keyFileCopyImage: docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d
+
+# Names shared by the accounts, router and server pods (one ConfigMap).
+cloud:
+  # INTENTD_CLOUD_DOMAIN and INTENTD_ROUTER_CLOUD_DOMAIN: tenants are
+  # <tenant id>.<domain>. Empty turns cloud tenants off on the router.
+  domain: cloud.intentapp.dev
+  # INTENTD_ACCOUNTS_ISSUER. intentd-accounts refuses to start unless it is
+  # the origin of accounts.publicUrl.
+  issuer: https://accounts.intentapp.dev
+  # INTENTD_ACCOUNTS_PUBLIC_URL (with the trailing slash).
+  accountsPublicUrl: https://accounts.intentapp.dev/
+
+# TLS server name the router and peer servers verify a server's internal
+# certificate against: they dial pod IPs, so the server certificate carries
+# this DNS name (README.md, "Secret contract").
+internalServerName: intentd-server.internal
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+router:
+  replicas: 2
+  # Public TLS port; the NLB target group forwards TCP:443 here.
+  port: 5191
+  # INTENTD_ROUTER_MODE. Empty: holder-sticky (start here). "spread" only
+  # after a soak, together with server.forwarding.
+  mode: ""
+  # INTENTD_ROUTER_PUBLIC_DOMAIN for self-hosted tenants; empty for cloud.
+  publicDomain: ""
+  # INTENTD_ROUTER_DEFAULT_TENANT for bare-IP requests; empty for cloud.
+  defaultTenant: ""
+  # Time the pod keeps serving after it is marked for deletion, so the NLB
+  # target is deregistered before the router drains.
+  preStopSleepSeconds: 15
+  # SIGTERM drains (new upgrades get 503) and closes clients; spec 5.1
+  # asks for at least 60 s.
+  terminationGracePeriodSeconds: 90
+  resources:
+    requests: {cpu: 250m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  # AWS Load Balancer Controller TargetGroupBinding to the Terraform-owned
+  # NLB target group (terraform output router_target_group_arn).
+  targetGroupBinding:
+    enabled: true
+    targetGroupARN: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+server:
+  replicas: 2
+  # WSS port: /health and /ready (HTTPS). Not exposed outside the pod
+  # network; clients come through the router.
+  port: 5191
+  # Internal mTLS port the router and peer servers dial
+  # (INTENTD_SERVER_INTERNAL_ADDR = <pod IP>:<internalPort>).
+  internalPort: 5192
+  # INTENTD_SERVER_MAX_TENANTS: the most tenants one pod holds.
+  maxTenants: 50
+  # INTENTD_SERVER_REBALANCE_SECS; empty keeps the binary's default (30).
+  rebalanceSeconds: ""
+  # INTENTD_SERVER_FORWARDING: replicas forward to the holder. Off until
+  # router.mode is "spread".
+  forwarding: false
+  # SIGTERM hands every tenant off; spec 5.1 asks for at least 60 s, the
+  # task for at least 90 s.
+  terminationGracePeriodSeconds: 90
+  # Data directory (INTENTD_DATA_DIR): the WSS certificate, the local
+  # socket and tenant work files. Pod-local; tenant state is in Postgres.
+  dataSizeLimit: 20Gi
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 8Gi}
+  podDisruptionBudget:
+    maxUnavailable: 1
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+accounts:
+  enabled: true
+  replicas: 2
+  # Public HTTP port behind the ALB (/healthz, /readyz, the account API).
+  port: 8080
+  # Internal mTLS listener (JWKS, revocation catch-up, tenant members) for
+  # routers and servers only: ClusterIP, never behind the ALB, and a
+  # NetworkPolicy admits router and server pods alone.
+  internalPort: 8443
+  # INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS. Must stay above the ALB idle
+  # timeout (Terraform accounts_alb_idle_timeout_seconds, 60 s; the
+  # Terraform variable accounts_server_keepalive_idle_seconds mirrors this).
+  keepAliveIdleSeconds: 75
+  # INTENTD_ACCOUNTS_EXTRA_REDIRECT_URIS, comma-separated.
+  extraRedirectUris: ""
+  # INTENTD_ACCOUNTS_TENANT_DATABASE_URL from the accounts-db Secret's
+  # provisioner-url: new tenants are seeded in the tenant database. Off:
+  # new tenants stay "provisioning".
+  provisioner: true
+  # Time the pod keeps serving after it is marked for deletion, so the ALB
+  # stops sending it new requests first (intentd-accounts refuses new
+  # connections at SIGTERM).
+  preStopSleepSeconds: 15
+  # Above preStopSleepSeconds plus intentd-accounts' 20 s in-flight grace;
+  # the chart refuses less.
+  terminationGracePeriodSeconds: 45
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  targetGroupBinding:
+    enabled: true
+    # terraform output accounts_target_group_arn
+    targetGroupARN: ""
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+# Schema migrations: one Job per database, on the direct Postgres port
+# (5432; they take pg_advisory_lock, which the transaction pooler cannot
+# hold), run as pre-install and pre-upgrade hooks so a rollout never starts
+# new pods on an old schema.
+migrations:
+  tenant:
+    enabled: true
+  accounts:
+    enabled: true
+  backoffLimit: 2
+  activeDeadlineSeconds: 900
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+networkPolicy:
+  # NetworkPolicies for the accounts internal listener and the server
+  # internal port. EKS enforces them once the VPC CNI network policy agent
+  # is on (Terraform addons.tf).
+  enabled: true
+
+# How the intentd pods reach NATS (revocations and the event fabric).
+natsClient:
+  # Empty: tls://<fullname>-nats.<namespace>.svc:4222 (the bundled cluster,
+  # nats.enabled). Set it to use an external NATS instead.
+  url: ""
+  # Off loopback intentd requires tls://. The pods trust the server
+  # certificate through the internal CA (ca.crt of their internal TLS
+  # Secret), added to the system roots with SSL_CERT_DIR.
+  # Mount each role's nats-creds-<role> Secret and set INTENTD_*_NATS_CREDS.
+  creds: true
+
+# Core NATS (official chart): 3 nodes, JetStream off, TLS on the client
+# port with the nats-tls Secret, and operator-mode auth from the nats-auth
+# Secret's auth.conf (README.md, "Secret contract"). The TLS Secret name
+# below must be "<fullname>-nats-tls"; the chart fails to render otherwise.
+nats:
+  enabled: true
+  fullnameOverride: intentd-nats
+  # The internal CA verifies cluster routes (ca_file in each tls block).
+  tlsCA:
+    enabled: true
+    secretName: intentd-nats-tls
+    key: ca.crt
+  config:
+    cluster:
+      enabled: true
+      replicas: 3
+      # Routes dial <pod>.intentd-nats-headless.<ns>.svc.cluster.local, a
+      # name the nats-tls certificate carries.
+      routeURLs:
+        useFQDN: true
+      tls:
+        enabled: true
+        secretName: intentd-nats-tls
+    jetstream:
+      enabled: false
+    nats:
+      tls:
+        enabled: true
+        secretName: intentd-nats-tls
+    merge:
+      00$include: ../nats-auth/auth.conf
+  container:
+    image:
+      digest: sha256:cfb8778d98230be90832bee7fec91ae04a230c11ed52646b6a65755f3e89f085
+    patch:
+      - op: add
+        path: /volumeMounts/-
+        value:
+          name: nats-auth
+          mountPath: /etc/nats-auth
+          readOnly: true
+  podTemplate:
+    patch:
+      - op: add
+        path: /spec/volumes/-
+        value:
+          name: nats-auth
+          secret:
+            secretName: intentd-nats-auth
+    topologySpreadConstraints:
+      kubernetes.io/hostname:
+        maxSkew: 1
+        whenUnsatisfiable: DoNotSchedule
+  natsBox:
+    enabled: false
+
+# templates/certs: cert-manager Issuers and Certificates.
+certs: {}
+
+# templates/secrets: ExternalSecrets.
+secrets: {}

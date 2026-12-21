@@ -1,0 +1,37 @@
+{{- if .Values.accounts.enabled }}
+# Public API: the ALB target group (type ip) reaches the pods through the
+# TargetGroupBinding.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "intentd.name" (list . "accounts") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.accounts.port }}
+      targetPort: http
+      protocol: TCP
+---
+# Internal listener for routers and servers: ClusterIP only, never bound to
+# a load balancer. Its certificate names this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "intentd.name" (list . "accounts-internal") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 4 }}
+  ports:
+    - name: internal
+      port: {{ .Values.accounts.internalPort }}
+      targetPort: internal
+      protocol: TCP
+{{- end }}

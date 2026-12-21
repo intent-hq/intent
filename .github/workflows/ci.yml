@@ -38,6 +38,7 @@ jobs:
         {"key":"shell-tests-bash3","label":"ubuntu-24.04","minutes":3,"events":["merge_group"]},
         {"key":"python-tests","label":"ubuntu-24.04","minutes":1},
         {"key":"terraform-check","label":"ubuntu-24.04","minutes":2},
+        {"key":"helm-check","label":"ubuntu-24.04","minutes":8},
         {"key":"docs-check","label":"ubuntu-24.04","minutes":1},
         {"key":"pr-title","label":"ubuntu-24.04","events":["pull_request"]},
         {"key":"bridge-test","label":"ubuntu-24.04","events":["merge_group"]},
@@ -243,6 +244,54 @@ jobs:
           command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
           shellcheck -o check-set-e-suppressed infra/server/terraform/check.sh
           infra/server/terraform/check.sh "$RUNNER_TEMP/terraform-tools"
+
+  # The intentd Helm chart (infra/server/helm): static checks on PRs that
+  # touch it and on every queue run; the kind smoke test (published images,
+  # local Postgres and NATS, one tenant through the router) whenever the
+  # change itself touches the chart, in both events.
+  helm-check:
+    needs: [runner-route]
+    runs-on: ${{ fromJSON(needs.runner-route.outputs.slots || '{}')['helm-check'] || fromJSON('["ubuntu-24.04"]') }}
+    # The kind smoke takes about 5 minutes; a stalled pull must not hold a
+    # queue slot for the 6 h default.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 2
+      - name: Select Helm changes
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          selected=true
+          smoke=true
+          # Parent 1 is the base of a PR's merge commit and of a queue entry,
+          # so the diff to it is exactly this change. Anything else (a PR
+          # checkout that is not a merge, no parent) runs everything.
+          base=
+          case "$EVENT" in
+            pull_request) git rev-parse -q --verify HEAD^2 >/dev/null && base=HEAD^1 ;;
+            merge_group) git rev-parse -q --verify HEAD^1 >/dev/null && base=HEAD^1 ;;
+          esac
+          if [ -n "$base" ] && [ -z "$(git diff --name-only "$base" HEAD -- infra/server/helm .github/workflows/ci.yml)" ]; then
+            smoke=false
+            if [ "$EVENT" = pull_request ]; then selected=false; fi
+          fi
+          echo "selected=$selected" >> "$GITHUB_OUTPUT"
+          echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
+      - if: steps.select.outputs.selected == 'true'
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+          shellcheck -x -o check-set-e-suppressed infra/server/helm/check.sh infra/server/helm/tools.sh infra/server/helm/smoke-kind.sh
+          infra/server/helm/check.sh "$RUNNER_TEMP/helm-tools"
+      - if: steps.select.outputs.smoke == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: infra/server/helm/smoke-kind.sh "$RUNNER_TEMP/helm-tools"
 
   # Always prepare on both PR and queue runs. Read the pin from the same
   # tested tree as the local reusable call; a failed diff/read must fail CI,
@@ -757,7 +806,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.runner-route.outputs.runners || '{}')['ubuntu-24.04'] || fromJSON('["ubuntu-24.04"]') }}
     permissions: {}
     if: always()
-    needs: [ci-policy, bootstrap-install, pr-title, bridge-test, python-tests, terraform-check, docs-check, event-catalog-check, shell-tests, shell-lint, workflow-lint, shell-tests-bash3, repo-hygiene, ruleset-check, breaking-token, submodule-pins, triage-parser-test, consumer-checks-prepare, consumer-checks-exercise, runner-route]
+    needs: [ci-policy, bootstrap-install, pr-title, bridge-test, python-tests, terraform-check, helm-check, docs-check, event-catalog-check, shell-tests, shell-lint, workflow-lint, shell-tests-bash3, repo-hygiene, ruleset-check, breaking-token, submodule-pins, triage-parser-test, consumer-checks-prepare, consumer-checks-exercise, runner-route]
     steps:
       - uses: actions/checkout@v7
         with:

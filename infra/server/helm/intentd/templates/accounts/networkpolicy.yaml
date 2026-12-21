@@ -1,0 +1,29 @@
+{{- if and .Values.accounts.enabled .Values.networkPolicy.enabled }}
+# The internal listener admits router and server pods only. The public port
+# is open to the VPC: the ALB reaches it from its own addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "intentd.name" (list . "accounts") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-router") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 14 }}
+      ports:
+        - port: internal
+          protocol: TCP
+{{- end }}

@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-always_on_jobs="runner-route docs-check event-catalog-check shell-lint workflow-lint repo-hygiene ruleset-check triage-parser-test consumer-checks-prepare ci-policy python-tests terraform-check"
+always_on_jobs="runner-route docs-check event-catalog-check shell-lint workflow-lint repo-hygiene ruleset-check triage-parser-test consumer-checks-prepare ci-policy python-tests terraform-check helm-check"
 queue_only_jobs="bridge-test shell-tests shell-tests-bash3 bootstrap-install"
 pull_request_only_jobs="pr-title breaking-token submodule-pins"
 path_selected_jobs="consumer-checks-exercise"

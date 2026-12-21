@@ -1,0 +1,13 @@
+{{- if .Values.accounts.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "intentd.name" (list . "accounts") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 6 }}
+{{- end }}

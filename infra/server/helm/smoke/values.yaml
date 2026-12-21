@@ -1,0 +1,49 @@
+# Values for the kind smoke test (smoke-kind.sh): the staging shape on one
+# node, with local Postgres and plain Secrets the test creates. No load
+# balancers (TargetGroupBindings off), no cert-manager or External Secrets,
+# and NATS without operator auth (the test has no nsc); TLS stays on
+# everywhere.
+cloud:
+  domain: cloud.smoke.test
+  issuer: https://accounts.smoke.test
+  accountsPublicUrl: https://accounts.smoke.test/
+
+router:
+  replicas: 1
+  # The test reaches its one tenant through the bare pod address.
+  defaultTenant: smoke
+  preStopSleepSeconds: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+  targetGroupBinding:
+    enabled: false
+
+server:
+  replicas: 2
+  maxTenants: 5
+  dataSizeLimit: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 2Gi}
+
+accounts:
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+  targetGroupBinding:
+    enabled: false
+
+migrations:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+
+# The test creates every Secret itself.
+certs:
+  enabled: false
+secrets:
+  enabled: false
+
+# NATS runs with an empty auth.conf (no operator), so clients present no
+# credentials.
+natsClient:
+  creds: false

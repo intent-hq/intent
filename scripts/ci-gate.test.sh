@@ -26,7 +26,7 @@ fail() {
   exit 1
 }
 
-always_on="runner-route docs-check event-catalog-check shell-lint workflow-lint repo-hygiene ruleset-check triage-parser-test consumer-checks-prepare ci-policy python-tests terraform-check"
+always_on="runner-route docs-check event-catalog-check shell-lint workflow-lint repo-hygiene ruleset-check triage-parser-test consumer-checks-prepare ci-policy python-tests terraform-check helm-check"
 queue_only="bridge-test shell-tests shell-tests-bash3 bootstrap-install"
 pr_only="pr-title breaking-token submodule-pins"
 path_selected="consumer-checks-exercise"
