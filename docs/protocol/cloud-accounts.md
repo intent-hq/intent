@@ -204,6 +204,9 @@ never in a URL.
   can now open. An unknown, used, expired or revoked code, or one whose org
   is gone, answers the same `400 invite_invalid`. A caller already in the
   org gets `409 already_member` and the code stays unused.
+- An invite lasts only while its maker still runs the org: when the maker
+  leaves or is removed from the org, or drops to `member`, their pending
+  invites are revoked. An org holds at most 200 pending invites.
 
 An expired or revoked account access token, a refresh token or a tenant token
 on any account-bearer endpoint answers `401 invalid_token` and leaves the
