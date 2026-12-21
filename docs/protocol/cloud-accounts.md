@@ -5,8 +5,8 @@
 **Status:** prepared. Cloud tenants are not live. The account API
 (intentd's `intent-accounts` crate, binary `intentd-accounts`) and the router
 and server sides of cloud tenants are built but not deployed, and they are not
-part of the desktop daemon. Cloud tenants also lack org invites, and
-suspending a tenant does not yet stop it being served. The desktop sign-in that
+part of the desktop daemon. Suspending a tenant does not yet stop it being
+served. The desktop sign-in that
 uses the account API is a Labs switch, off by default, and is not a
 user-facing option yet.
 Nothing here changes the daemon JSON-RPC surface or the self-hosted, paired and
@@ -171,8 +171,42 @@ answers `409 tenant_unavailable`.
 
 Org, member and tenant-lifecycle endpoints (`/v1/orgs…`,
 `/v1/tenants/{id}/members…`, `POST`/`PATCH`/`DELETE /v1/tenants…`) take the
-account bearer and are documented here when a client uses them. Org invites
-do not exist yet.
+account bearer and are documented here when a client uses them.
+
+### Org invites
+
+An org owner or admin makes an invite; anyone signed in who presents its code
+joins the org. The code is a credential: it travels only in JSON bodies,
+never in a URL.
+
+| Method and path | Auth | Body | Answer |
+|---|---|---|---|
+| `POST /v1/orgs/{org}/invites` | account bearer (org owner or admin) | `{role, tenants?, expires_in_days?}` | `200 {"code", "invite": <invite>}`; `400 invalid_request`; `403 forbidden` |
+| `GET /v1/orgs/{org}/invites` | account bearer (org owner or admin) | — | `200 {"invites": [<invite>]}`: pending invites only; `403 forbidden` |
+| `DELETE /v1/orgs/{org}/invites/{invite}` | account bearer (org owner or admin) | — | `204`; `404 not_found` when it is not pending; `403 forbidden` |
+| `POST /v1/invites/accept` | account bearer | `{code}` | `200 {"org": <org>, "tenants": [<tenant>]}`; `400 invite_invalid`; `409 already_member` |
+
+- `role` is the org role the invite grants: `member` or `admin`. Ownership is
+  never granted by a code: an owner promotes a member after they join.
+- `tenants` (only with `role: "member"`) is a list of
+  `{"tenant_id", "role"}` with tenant role `admin` or `member`; each tenant
+  belongs to the org. An org admin already administers every tenant, so an
+  admin invite takes no `tenants`.
+- `expires_in_days` is 1 to 30; the default is 7.
+- An `<invite>` is `{"id", "org_id", "role", "tenants", "created_by",
+  "created_at", "expires_at"}`. The `code` (`iinv_` and 43 base64url
+  characters) appears only in the create answer; the server keeps its
+  SHA-256 alone, so a lost code cannot be shown again: revoke it and make a
+  new one.
+- A code works once. Accepting adds the caller to the org with `role` and to
+  each listed tenant that still exists, and answers the org (`<org>` is
+  `{"id", "name", "role", "created_at"}`) with the org's tenants the caller
+  can now open. An unknown, used, expired or revoked code, or one whose org
+  is gone, answers the same `400 invite_invalid`. A caller already in the
+  org gets `409 already_member` and the code stays unused.
+- An invite lasts only while its maker still runs the org: when the maker
+  leaves or is removed from the org, or drops to `member`, their pending
+  invites are revoked. An org holds at most 200 pending invites.
 
 An expired or revoked account access token, a refresh token or a tenant token
 on any account-bearer endpoint answers `401 invalid_token` and leaves the
@@ -231,6 +265,8 @@ this rare.
 | `identity_in_use` | 409 | That provider account is linked to another user | Explain |
 | `provider_already_linked` | 409 | The user already has an identity from that provider | Explain |
 | `tenant_unavailable` | 409 | The tenant is provisioning or suspended | Show it as unavailable; try again later |
+| `invite_invalid` | 400 | The invite code is unknown, used, expired or revoked, or its org is gone | "This invite is no longer valid. Ask for a new one." |
+| `already_member` | 409 | The caller is already in the invite's org | Say so; open the org's tenants |
 | `provider_error` | 502 | The provider refused or answered badly | Try again later |
 | `server_error` | 500 | Internal failure | Try again later |
 | `not_found` / `method_not_allowed` | 404 / 405 | No such endpoint or method | Client bug |
