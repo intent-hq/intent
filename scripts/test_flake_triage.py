@@ -710,39 +710,61 @@ def running(pid):
 
 
 class StopSignalWindowTests(unittest.TestCase):
-    def test_a_stop_signal_right_after_the_handlers_are_restored_still_stops_the_build(self):
+    """A stop signal that fires the moment stress() restores a handler, once the build has a child."""
+
+    def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        tmp = Path(temporary.name)
-        pids = tmp / "pids"
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "make").write_text(f"""#!/bin/sh
+        self.tmp = Path(temporary.name)
+        self.pids = self.tmp / "pids"
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "bin" / "make").write_text(f"""#!/bin/sh
 (trap '' TERM; sleep 30) &
-echo $! > '{pids}'
+echo $! > '{self.pids}.tmp' && mv '{self.pids}.tmp' '{self.pids}'
 wait
 """)
-        (tmp / "bin" / "make").chmod(0o755)
-        real = signal.signal
-        hup_calls = []
+        (self.tmp / "bin" / "make").chmod(0o755)
+        for sig in triage.STOP_SIGNALS:
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+
+    def stress_firing(self, fired, error):
+        """Run stress(), raising error right after the second signal.signal(fired, ...): its restore."""
+        real, calls = signal.signal, []
 
         def restore(sig, handler):
             previous = real(sig, handler)
-            if sig == signal.SIGHUP:
-                hup_calls.append(handler)
-                if len(hup_calls) == 2:
-                    # The SIGHUP handler fires the moment it is restored, once the build has a child.
+            if sig == fired:
+                calls.append(handler)
+                if len(calls) == 2:
                     deadline = time.monotonic() + 10
-                    while not pids.exists() and time.monotonic() < deadline:
+                    while not self.pids.exists() and time.monotonic() < deadline:
                         time.sleep(0.01)
-                    raise SystemExit(128 + signal.SIGHUP)
+                    raise error
             return previous
 
-        args = types.SimpleNamespace(repo_root=tmp, filterset="test(=list_race)", cache_dir=tmp)
-        with mock.patch.dict(os.environ, PATH=f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"), \
-                mock.patch.object(triage.signal, "signal", restore), self.assertRaises(SystemExit):
-            triage.stress(triage.Revision("main", "c", "d"), tmp, args, [], tmp)
-        self.assertGreaterEqual(len(hup_calls), 2, "stress() restores the SIGHUP handler it replaced")
-        self.assertFalse(running(int(pids.read_text())), "the stress run's process group is stopped")
+        args = types.SimpleNamespace(repo_root=self.tmp, filterset="test(=list_race)", cache_dir=self.tmp)
+        with mock.patch.dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"), \
+                mock.patch.object(triage.signal, "signal", restore), self.assertRaises(type(error)):
+            triage.stress(triage.Revision("main", "c", "d"), self.tmp, args, [], self.tmp)
+        self.assertGreaterEqual(len(calls), 2, "stress() restores the handler it replaced")
+        self.assertFalse(running(int(self.pids.read_text())), "the stress run's process group is stopped")
+
+    def test_a_signal_right_after_the_handlers_are_restored_still_stops_the_build(self):
+        self.stress_firing(signal.SIGHUP, SystemExit(128 + signal.SIGHUP))
+
+    def test_a_signal_that_cuts_the_restore_short_leaves_no_handler_that_swallows_the_next(self):
+        class Terminated(Exception):
+            pass
+
+        def terminated(_signum, _frame):
+            raise Terminated
+
+        signal.signal(signal.SIGTERM, terminated)
+        # Ctrl-C right after SIGINT's handler is back, before SIGTERM's is.
+        self.stress_firing(signal.SIGINT, KeyboardInterrupt())
+        with self.assertRaises(Terminated, msg="a later kill still reaches the original handler"):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
 
 
 class EndToEndTests(unittest.TestCase):
