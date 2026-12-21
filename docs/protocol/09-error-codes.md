@@ -176,8 +176,11 @@ runs, with `-32003` and `data: { code: "cloud-managed", detail }`. No new
 numeric code. Clients match `data.code`, never the message. The refused
 methods are membership and invites (the account API owns who is in a
 tenant), pairing and server tokens (a cloud tenant has no owner token or
-per-principal credentials), and work that would run on or read the server
-host. `terminal.create`, `script.start`, `script.run`, `script.restart`,
+per-principal credentials), work that would run on or read the server
+host, and plugin changes (`plugin.install`, `plugin.update`,
+`plugin.uninstall`, `plugin.toggle`: the plugin folder is the server
+process's own, shared by its tenants; `plugin.list` answers an empty list,
+[§5.57](./methods/plugins.md#cloud-tenants-prepared)). `terminal.create`, `script.start`, `script.run`, `script.restart`,
 `host.exec` and `host.execStream` are served in a workspace with a machine
 home and refused with `cloud-managed` only where they would run on the server
 host. A repository workspace needs a machine or sandbox home too: a
