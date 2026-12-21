@@ -176,6 +176,7 @@
         "specialistProjectOnly": 1,
         "startupStatus": 1,
         "submissionCorrelation": 1,
+        "terminalTargets": 1,
         "workspaceAutoArchiveOptOut": 1,
         "workspaceCreateAtomic": 1,
         "workspaceGuestRoles": 1,
