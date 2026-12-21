@@ -114,4 +114,4 @@ admission at readiness. This is not an unauthenticated status endpoint.
 
 ### 2.7 Cloud tenants *(prepared)*
 
-Cloud tenants (`<tenant id>.cloud.intentapp.dev`) do not use the tokens above. A client signs in to the account API and presents a short-lived tenant access token (a JWT) at the upgrade, as `Authorization: Bearer` or the `intent.bearer.<jwt>` subprotocol; `?token=` is refused. The sign-in flow, the tokens and the account API are in [cloud-accounts.md](./cloud-accounts.md).
+Cloud tenants (`<tenant id>.cloud.intentapp.dev`) do not use the tokens above. A client signs in to the account API and presents a short-lived tenant access token (a JWT) at the upgrade, as `Authorization: Bearer` or the `intent.bearer.<jwt>` subprotocol; `?token=` is refused. Revocation closes open sockets with `1008`, as in §2.4. The sign-in flow, the tokens, the account API and the upgrade answers are in [cloud-accounts.md](./cloud-accounts.md).

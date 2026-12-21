@@ -2,11 +2,13 @@
 
 # Cloud accounts and desktop sign-in (prepared)
 
-**Status:** prepared. Cloud tenants are not live. The account API runs in the
-cloud deployment only (intentd's `intent-accounts` crate, binary
-`intentd-accounts`); it is not part of the desktop daemon. The desktop sign-in
-that uses it is a Labs switch, off by default, and is not a user-facing option
-yet.
+**Status:** prepared. Cloud tenants are not live. The account API
+(intentd's `intent-accounts` crate, binary `intentd-accounts`) and the router
+and server sides of cloud tenants are built but not deployed, and they are not
+part of the desktop daemon. Cloud tenants also lack org invites, and
+suspending a tenant does not yet stop it being served. The desktop sign-in that
+uses the account API is a Labs switch, off by default, and is not a
+user-facing option yet.
 Nothing here changes the daemon JSON-RPC surface or the self-hosted, paired and
 desktop connections in [§2](./02-authentication.md).
 
@@ -156,8 +158,8 @@ belongs to an existing user fails with `link_required` and
 | `GET /v1/me` | account bearer | — | `200` user |
 | `POST /v1/me/identities/{provider}/link` | account bearer | start parameters | `200 {authorize_url}` |
 | `DELETE /v1/me/identities/{provider}` | account bearer | — | `200` user; `400 last_identity` for the only one |
-| `GET /v1/tenants` | account bearer | — | `200 {"tenants": [<tenant>]}` *(prepared)* |
-| `POST /v1/tenants/{id}/token` | account bearer | — | `200 {"access_token", "expires_at", "tenant": <tenant>}`; `403 forbidden`; `409 tenant_unavailable` *(prepared)* |
+| `GET /v1/tenants` | account bearer | — | `200 {"tenants": [<tenant>]}` |
+| `POST /v1/tenants/{id}/token` | account bearer | — | `200 {"access_token", "expires_at", "tenant": <tenant>}`; `403 forbidden`; `409 tenant_unavailable` |
 | `GET /.well-known/jwks.json` | — | — | `200` JWKS |
 
 A `<tenant>` is `{"id", "org_id", "name", "status", "host", "role"}`: `status` is
@@ -167,9 +169,10 @@ A `<tenant>` is `{"id", "org_id", "name", "status", "host", "role"}`: `status` i
 same `403 forbidden`, so tenant ids do not leak; a tenant that is not `active`
 answers `409 tenant_unavailable`.
 
-Org, member, invite and tenant-lifecycle endpoints (`/v1/orgs…`,
-`/v1/tenants/{id}/members…`, `/v1/invites/{code}/accept`) take the account
-bearer and are documented here when a client uses them.
+Org, member and tenant-lifecycle endpoints (`/v1/orgs…`,
+`/v1/tenants/{id}/members…`, `POST`/`PATCH`/`DELETE /v1/tenants…`) take the
+account bearer and are documented here when a client uses them. Org invites
+do not exist yet.
 
 An expired or revoked account access token, a refresh token or a tenant token
 on any account-bearer endpoint answers `401 invalid_token` and leaves the
@@ -243,15 +246,29 @@ The client presents a tenant access token at the upgrade as
 `Authorization: Bearer <jwt>` or, where it cannot set headers, as the
 WebSocket subprotocol `intent.bearer.<jwt>` next to `intent.v1` (the server
 selects `intent.v1` and never echoes the bearer). A `?token=` query is refused
-for cloud hosts. A token for another tenant, an expired token or a revoked one
-is refused with `401`. Revocation (sign-out, removal from the tenant, a role
-change, a disabled account, refresh reuse) closes open sockets with `1008`,
-as in §2.4. Token expiry closes nothing.
+for cloud hosts. Two bearers, a bearer
+subprotocol without `intent.v1`, or a bearer in both places is refused with
+`400`. A token for another tenant, an expired token or a revoked one is
+refused with `401` and no body detail. An unknown tenant answers `401`
+without a token and `404` with a valid one. While the router or server has
+not yet loaded the account API's keys and revocations, the upgrade answers
+`503` (the router adds `Retry-After: 5`); retry. Revocation (sign-out, removal
+from the tenant or its org, a role change, a disabled account, refresh reuse,
+a suspended tenant) closes open sockets with `1008` (the router's reason is
+`access revoked`), as in §2.4. Token expiry closes nothing.
+
+On a cloud tenant, `/invite` answers `404` and `/tunnel` answers `403`.
+Methods for membership, invites, pairing, server tokens and work on the
+server host answer `-32003` with `data.code: "cloud-managed"`
+([§9](./09-error-codes.md#cloud-tenant-refusals-prepared)); terminals, scripts and
+`host.exec` work only in a workspace with a machine home.
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`
-at upgrade. Cloud tenant records, the machine rail and these connections are
-not in the desktop yet.
+at upgrade. On a `1008` close it reconnects once with a new token (a tenant
+the account API no longer lists is removed instead); a second `1008` puts the
+tenant in an access-removed state that mints no token and dials nothing until
+the user retries, signs in again, or turns the Labs switch off and on.
 
 ## 8. Desktop client rules
 
