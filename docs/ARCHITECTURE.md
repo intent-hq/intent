@@ -2626,7 +2626,7 @@ flowchart LR
   upload whose ref transaction fails leaves an orphan pack swept later.
 - **Registration and git sessions.** Cloud `workspace.create` validates the
   clone URL and repository size, then calls `repos.ensure` instead of cloning a
-  hub or creating a mirror worktree on the server (one copy per `(tenant,
+  hub or creating a mirror worktree on the server (one copy per `(tenant_id,
   hub_key)`). Node and home git sessions (`uploadPack` / `receivePack`) stream
   through the server to `intentd-repos` with a typed ref policy (a Rust
   `pre-receive` step replacing the shell `UPDATE_HOOK`), running in a
@@ -2648,7 +2648,7 @@ NVMe or a gp3 `emptyDir`), reads the live pack list from Postgres, downloads
 missing packs in parallel, and evicts LRU by repository under a per-replica
 disk budget. Refs are never cached; losing the cache costs only a re-download.
 Any replica can serve any repository; for cache hits, the server picks a
-replica by rendezvous hashing of `(tenant, repo_id)` over the live replicas in
+replica by rendezvous hashing of `(tenant_id, repo_id)` over the live replicas in
 the process address registry, skipping any replica that does not answer.
 
 **Compaction, retention, deletion, and orphan sweep.**
@@ -2673,7 +2673,7 @@ the process address registry, skipping any replica that does not answer.
   API's internal listener. `intentd-server` presents `urn:intent:peer:server`;
   `intentd-repos` presents `urn:intent:peer:repos` and accepts only
   `urn:intent:peer:server`. A Kubernetes `NetworkPolicy` admits only server
-  pods. Every path names the tenant and loads by `(tenant, repo_id)`
+  pods. Every path names the tenant and loads by `(tenant_id, repo_id)`
   (cross-tenant lookups return `404`).
 - **GitHub token per call.** The server resolves the tenant's GitHub token and
   passes it only on calls that talk to GitHub (`ensure`, `fetch`,
@@ -2683,10 +2683,12 @@ the process address registry, skipping any replica that does not answer.
 - **IRSA + STS session tag per tenant.** The `intentd-repos` service account's
   base IAM role can only call `sts:AssumeRole` and `sts:TagSession` on a second
   role, `repos-tenant`, with session tag `tenant=<id>` (cached up to 1 h).
-  `repos-tenant` scopes `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and
-  `s3:ListBucket` (with an `s3:prefix` condition) to
-  `arn:aws:s3:::intent-<env>-repos/tenants/${aws:PrincipalTag/tenant}/*` plus
-  `kms:GenerateDataKey` and `kms:Decrypt` on the bucket key.
+  `repos-tenant` grants `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`
+  on `arn:aws:s3:::intent-<env>-repos/tenants/${aws:PrincipalTag/tenant}/*`, a
+  separate `s3:ListBucket` statement on the bucket ARN
+  `arn:aws:s3:::intent-<env>-repos` with an `s3:prefix` condition scoped to
+  `tenants/${aws:PrincipalTag/tenant}/*`, and `kms:GenerateDataKey` and
+  `kms:Decrypt` on the bucket key.
 - **SSE-KMS with Bucket Keys and VPC endpoint.** The bucket blocks public
   access, enforces `BucketOwnerEnforced`, denies non-TLS and non-VPC-endpoint
   requests, enables versioning, and encrypts with one customer-managed KMS key
