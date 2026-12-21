@@ -233,9 +233,10 @@ run "repos_bucket_kms_endpoint_and_iam" {
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
       toset(s.Action) == toset(["s3:ListBucket"]) &&
+      toset(s.Resource) == toset(["arn:aws:s3:::intent-staging-repos"]) &&
       try(s.Condition.StringLike["s3:prefix"], "") == "tenants/$${aws:PrincipalTag/tenant}/*"
     ])
-    error_message = "repos-tenant must scope s3:ListBucket to prefix tenants/$${aws:PrincipalTag/tenant}/*."
+    error_message = "repos-tenant must scope s3:ListBucket on the bucket ARN to prefix tenants/$${aws:PrincipalTag/tenant}/*."
   }
 
   assert {
