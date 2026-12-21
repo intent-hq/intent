@@ -2518,7 +2518,9 @@ mirror worktree on the server (`methods/nodes.md`, "The home checkout"):
 `workspace.create`'s clone and worktree, the hub operations (`git.push`,
 `git.getConfig`, `git.getRemoteUrl`, `git.removeLockFile`, pull request
 create, merge and publish) and `accept-changes.*`. They are not head
-checkouts a client can write; a later change moves them off the server.
+checkouts a client can write;
+[Repository service (cloud tenants)](#repository-service-cloud-tenants) moves
+them off the server.
 
 **Config.**
 
@@ -2558,6 +2560,172 @@ provisioning, internal API, keep-alive), `intent-cloud-auth/tests/revocation_fee
 `intentd-server/tests/tenant_selection.rs` (cloud sign-ins, removal on holder
 and replica, reconcile), `server_forwarding_mux.rs` (forwarded cloud caller),
 and the cloud-tenant golden and lint above.
+
+### Repository service (cloud tenants)
+
+**Status:** prepared (not yet built). A separate stateless service,
+`intentd-repos`, holds every cloud tenant's repositories so `intentd-server`
+keeps no repository data on its disk and git runs on untrusted repository
+content in a pod without the tenant keyring, account secrets, or Postgres write
+access outside the repository tables.
+
+```mermaid
+flowchart LR
+  N[Machine or sandbox: home, remote agents] -->|node link git session| S[intentd-server holder]
+  D[Desktop] -->|WSS via router| S
+  S -->|internal mTLS, tenant, fence, token per call| R[intentd-repos replica]
+  R -->|packs: GET and PUT, tenant prefix| B[(S3 us-east-2, SSE-KMS)]
+  R -->|refs and pack list: CAS transaction| P[(Tenant DB, Neki)]
+  R -->|git fetch and push, REST| G[GitHub]
+  S -->|PR create and merge, REST| G
+```
+
+**Storage layout (S3 and Postgres).**
+
+- **S3 packfiles.** One bucket per environment (`intent-<env>-repos` in
+  `us-east-2`) stores immutable, content-addressed packfiles and their indices
+  under the tenant prefix:
+
+  ```text
+  tenants/<tenant>/repos/<repo id>/packs/pack-<sha>.pack
+  tenants/<tenant>/repos/<repo id>/packs/pack-<sha>.idx
+  ```
+
+  `<repo id>` is a random id, not the GitHub name, so object keys and logs do
+  not leak repository names. The same GitHub repository in two tenants is
+  stored twice (no cross-tenant object sharing).
+- **Postgres tables (tenant database, Neki, shard key `tenant`).**
+
+  ```sql
+  repository(tenant, repo_id, provider, host, owner, name, hub_key, remote_url,
+             default_branch, bytes_stored, state, created_at)          -- PK (tenant, repo_id)
+  repository_pack(tenant, repo_id, pack_sha, bytes, objects, generation,
+                  created_at, retired_at)                              -- PK (tenant, repo_id, pack_sha)
+  repository_ref(tenant, repo_id, name, target, updated_at)            -- PK (tenant, repo_id, name)
+  ```
+
+  `workspace` adds a nullable `repo_id`; a cloud workspace with a home has
+  `repo_id` and no `repository_path` or `worktree_path` on the server. The
+  service's database role has read/write grants on the three repository tables
+  and read on the tenant lease row only, with no access to tenant secrets or
+  the keyring.
+
+**Write order, fencing, and hub operations.**
+
+- **Pack upload then CAS ref transaction.** Every write uploads the new `.pack`
+  and `.idx` to S3 first, then commits in **one** Postgres transaction that:
+  1. checks the server's tenant-lease epoch fence (as a request write does, see
+     [What a request write checks instead](#what-a-request-write-checks-instead)),
+     failing a stale holder with `fenced`;
+  2. inserts the `repository_pack` row;
+  3. compare-and-swaps each ref (`UPDATE … WHERE target = $old`, or insert for
+     create-only), creating `home/rewritten/<old sha>` in the same transaction
+     for a superproject home push.
+
+  A ref therefore never points at an object missing from a committed pack. An
+  upload whose ref transaction fails leaves an orphan pack swept later.
+- **Registration and git sessions.** Cloud `workspace.create` validates the
+  clone URL and repository size, then calls `repos.ensure` instead of cloning a
+  hub or creating a mirror worktree on the server (one copy per `(tenant,
+  hub_key)`). Node and home git sessions (`uploadPack` / `receivePack`) stream
+  through the server to `intentd-repos` with a typed ref policy (a Rust
+  `pre-receive` step replacing the shell `UPDATE_HOOK`), running in a
+  per-session scratch repository whose `objects/info/alternates` points at the
+  replica cache and that holds only the session's visible refs. Forge sessions
+  call `repos.fetch` (with 5 s per-repository coalescing) then `uploadPack`.
+- **Hub operations and mirror removal.** For a cloud workspace with a home,
+  `git.push` and `accept-changes` push ask the home for a synchronous push and
+  then call `repos.pushToForge`; PR create and merge stay on the GitHub REST
+  API; `git.getRemoteUrl` and `git.getConfig` answer from the `repository` row;
+  `git.removeLockFile` is a no-op; `accept-changes` working-tree edits run on
+  the home; and the server's mirror follow (`settle_home_push` worktree reset),
+  git metadata watcher, git-root maintenance, git status cache, and attachment
+  short-circuit are off.
+
+**Replica cache and routing.** Each `intentd-repos` replica keeps
+`cache/<tenant>/<repo>/objects/pack/*` on a local ephemeral volume (instance
+NVMe or a gp3 `emptyDir`), reads the live pack list from Postgres, downloads
+missing packs in parallel, and evicts LRU by repository under a per-replica
+disk budget. Refs are never cached; losing the cache costs only a re-download.
+Any replica can serve any repository; for cache hits, the server picks a
+replica by rendezvous hashing of `(tenant, repo_id)` over the live replicas in
+the process address registry, skipping any replica that does not answer.
+
+**Compaction, retention, deletion, and orphan sweep.**
+
+- **Compaction.** A keyed job per repository merges small packs geometrically
+  when a repository exceeds 32 packs or 256 MiB in packs under 16 MiB, uploads
+  the merged pack, and in one transaction inserts the new `repository_pack` row
+  and sets `retired_at` on the merged packs. A full repack runs at most weekly
+  after a connectivity check from all refs.
+- **Retention.** Retired packs are deleted 7 days after `retired_at`; bucket
+  versioning keeps noncurrent versions for 7 days.
+- **Deletion and orphan sweep.** Workspace deletion removes its
+  `refs/intent/ws/<ws>/*` rows; a repository with no workspace and no refs
+  outside `refs/heads` and `refs/remotes` for 30 days is deleted; tenant
+  deletion removes `tenants/<tenant>/` after the tenant's rows. A daily orphan
+  sweep deletes S3 packs older than 24 h that have no `repository_pack` row.
+
+**Security (mTLS, IRSA + STS session tags, SSE-KMS, credentials).**
+
+- **Internal mTLS.** HTTP/2 on its own port, never behind a load balancer,
+  using the same cert-manager CA Issuer and single URI SAN rule as the account
+  API's internal listener. `intentd-server` presents `urn:intent:peer:server`;
+  `intentd-repos` presents `urn:intent:peer:repos` and accepts only
+  `urn:intent:peer:server`. A Kubernetes `NetworkPolicy` admits only server
+  pods. Every path names the tenant and loads by `(tenant, repo_id)`
+  (cross-tenant lookups return `404`).
+- **GitHub token per call.** The server resolves the tenant's GitHub token and
+  passes it only on calls that talk to GitHub (`ensure`, `fetch`,
+  `pushToForge`). The service holds it in memory (`Zeroizing`) for that
+  operation only, hands it to git through the env-backed credential helper, and
+  never logs or stores it.
+- **IRSA + STS session tag per tenant.** The `intentd-repos` service account's
+  base IAM role can only call `sts:AssumeRole` and `sts:TagSession` on a second
+  role, `repos-tenant`, with session tag `tenant=<id>` (cached up to 1 h).
+  `repos-tenant` scopes `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and
+  `s3:ListBucket` (with an `s3:prefix` condition) to
+  `arn:aws:s3:::intent-<env>-repos/tenants/${aws:PrincipalTag/tenant}/*` plus
+  `kms:GenerateDataKey` and `kms:Decrypt` on the bucket key.
+- **SSE-KMS with Bucket Keys and VPC endpoint.** The bucket blocks public
+  access, enforces `BucketOwnerEnforced`, denies non-TLS and non-VPC-endpoint
+  requests, enables versioning, and encrypts with one customer-managed KMS key
+  (rotation on) and S3 Bucket Keys (per-tenant KMS keys are not in v1). An S3
+  **gateway** VPC endpoint keeps pack traffic off the NAT gateway.
+
+**Limits per tenant.** Quotas are counted from `repository_pack.bytes`. Wire
+error codes are defined in
+[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#repository-service-errors-prepared).
+
+| Limit | Default | Error |
+|---|---|---|
+| Repository size at registration (GitHub `size`) | 5 GiB | `repository-too-large` |
+| Stored bytes per tenant (all packs) | 20 GiB | `repository-quota` |
+| Repositories per tenant | 100 | `repository-quota` |
+| Clone time | 10 min | `repository-clone-timeout` |
+| Fetch or push to GitHub time | 5 min | `repository-timeout` |
+| Pack per push from a node | 1 GiB (`MAX_RECEIVE_BYTES`) | git refusal |
+| Concurrent git operations per tenant per replica | 4; wait up to 30 s | `repository-busy` (retryable) |
+| Clone URL | `https` only, no private/loopback/link-local host; GitHub hosts only for cloud v1 | `cloud-managed` |
+
+**Failover.**
+
+| Event | Result |
+|---|---|
+| Server holder dies or hands off | New holder has nothing to rebuild (refs in Postgres, packs in S3); PR create and merge work immediately with zero clones; in-flight node push fails and is retried by the node |
+| Old holder still running after losing the tenant | Its ref writes fail the tenant-lease fence |
+| `intentd-repos` replica dies | Server picks the next replica, which downloads missing packs; in-flight git sessions fail and are retried; uploads without a committed transaction are swept later |
+| Two writers race on one ref | One CAS wins; the other fails like a non-fast-forward |
+| S3 unavailable | Repository operations fail with `repository-unavailable` (retryable); chats, notes, and homes keep working; homes keep their checkouts and retry backups (`backupWarning` after 15 min) |
+| Postgres unavailable | Same as for the rest of the tenant |
+
+**Self-hosted tenants and the desktop are unchanged.** The choice is per
+tenant: `TenantKind::Cloud` on a server configured with `INTENTD_REPOS_URL`
+uses `intentd-repos`; a cloud tenant on a server without `INTENTD_REPOS_URL`
+refuses repository workspaces with `cloud-managed` (fail closed, no fallback to
+the local disk). Self-hosted tenants and the desktop daemon keep
+`LocalGitStorage`, the hub, and the read-only mirror unchanged. The desktop
+`intentd` binary does not link the S3 client or the repository service crates.
 
 ### Dynamic tenant placement
 

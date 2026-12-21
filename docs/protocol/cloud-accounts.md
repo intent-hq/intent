@@ -299,8 +299,13 @@ server host answer `-32003` with `data.code: "cloud-managed"`
 `host.exec` work only in a workspace with a machine home. A repository
 workspace needs a machine or sandbox home: the server makes no head checkout
 for a cloud tenant without one, and `sourceControl.checkout.warm` fills no
-cache ahead of the create (it answers `cached: false`). For a workspace with a
-home, the server still keeps a repository cache and a read-only mirror.
+cache ahead of the create (it answers `cached: false`). With the central
+repository service (prepared; see
+[The home checkout](./methods/nodes.md#the-home-checkout) and
+[Repository service errors](./09-error-codes.md#repository-service-errors-prepared)),
+the hub for a workspace with a home is the repository service and the server
+keeps no repository cache or read-only mirror on its disk (until that service
+is deployed, the server still keeps a repository cache and a read-only mirror).
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`
