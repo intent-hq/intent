@@ -1788,7 +1788,8 @@ alongside `intentd-server` and never linked into the desktop `intentd` binary
    machines never dial into the router) — returns `404 Not Found`. `GET /ready`
    returns `200` when Postgres responds to `ping_pool` (within 2 s) and the
    router is not draining, and `503` otherwise; NATS loss never fails `/ready`
-   in phase 1. The standalone `intentd-router` binary does not connect to NATS
+   in phase 1. The standalone `intentd-router` binary connects to NATS only
+   for cloud revocations ([Cloud accounts and cloud tenants](#cloud-accounts-and-cloud-tenants))
    and always reports `"nats": "not_used"` in `GET /health` (`"connected"` and
    `"disconnected"` are emitted only when a library caller explicitly reports
    NATS status via `RouterHandle::set_nats_health`).
@@ -1865,7 +1866,7 @@ for local development only, matching `intentd serve --insecure`.
    WSS port), and the tenant's router certificate fingerprint from
    `tenant_tls_cert`.
 
-**Per-tenant TLS certificate.** `cloudlands-fe` pins the server's SHA-256
+**Per-tenant TLS certificate.** (Cloud hosts use one public wildcard certificate instead; see [Cloud accounts and cloud tenants](#cloud-accounts-and-cloud-tenants).) `cloudlands-fe` pins the server's SHA-256
 certificate fingerprint (`rejectUnauthorized: false`) and keys saved connections
 and guest sessions by fingerprint. One shared router certificate would cause
 pairing a second tenant on the same router to overwrite the first tenant's saved
@@ -1934,7 +1935,7 @@ events via `events.lost` / `events_after`:
 | **Clean hand-off** (`SIGTERM` with `INTENTD_SERVER_HANDOFF=1`) | Upstream closes with `1001` or returns `421`; 1 s poll sees new `(instance_id, internal_addr)` | Close remaining proxied sockets for that tenant with `1001`; retry once on `421`; route new upgrades to new holder | Auto-reconnects; zero lost durable events | ~2–5 s |
 | **Router restart** (rolling deploy or crash) | `SIGTERM` or process death | On `SIGTERM`: `/ready` → `503`, stop accepting, send `1001` `"router shutting down"`, drain up to 3 s. On crash: TCP reset. | Auto-reconnects to surviving/restarted router replica; same pinned cert | ~1–3 s |
 | **Postgres slow or briefly down** | Pool/query error (`StoreUnavailable`) or `/ready` 2 s `ping_pool` timeout | Keep existing proxied connections open; serve new upgrades from stale cached route if holder TCP is healthy, else `503 Retry-After: 2`; `/ready` → `503` | Live sessions stay up; new connects retry cleanly | Immediate once Postgres responds |
-| **NATS down** | `intentd-server` NATS client disconnects (standalone `intentd-router` does not connect to NATS; library callers may supply `NatsHealth::Disconnected` via `RouterHandle::set_nats_health`) | Phase 1: no route change; `/ready` stays `200`. Standalone binary keeps reporting `"nats": "not_used"` in `/health` (`"disconnected"` only when set via `RouterHandle::set_nats_health`) | None in phase 1 (holder delivers locally) | Automatic NATS reconnect + Postgres tail catch-up |
+| **NATS down** | `intentd-server` NATS client disconnects (standalone `intentd-router` uses NATS only for cloud revocations, which fall back to the 30 s catch-up; library callers may supply `NatsHealth::Disconnected` via `RouterHandle::set_nats_health`) | Phase 1: no route change; `/ready` stays `200`. Standalone binary keeps reporting `"nats": "not_used"` in `/health` (`"disconnected"` only when set via `RouterHandle::set_nats_health`) | None in phase 1 (holder delivers locally) | Automatic NATS reconnect + Postgres tail catch-up |
 
 **Known limits (phase 1).**
 
@@ -2268,6 +2269,358 @@ after the hand-off drain. Six production mutants each turned a case red. The
 suite also records that a promoted replica closes its own clients with `1001`,
 that the router reports upstream `1001` closes as `"tenant holder changed"`,
 and that the holder learns remote desktops on its 2 s cache refresh.
+
+### Cloud accounts and cloud tenants
+
+**Status:** on intentd `main`, not deployed and not live. Cloud tenants need
+three things that are **not built yet**, and they must not serve real users
+until these exist:
+
+1. **Org invites.** No endpoint adds a user to an org (`/v1/orgs/{id}/invites`
+   and `/v1/invites/{code}/accept` do not exist). Today the only org member is
+   the org's creator, unless rows are added to the account database by hand.
+2. **Suspending a tenant stops serving it.** Suspending a tenant in the
+   account API revokes every token for it and stops new tokens, but nothing
+   sets its `tenant_placement` row to `suspended`, so a dynamic server keeps
+   it mounted (see [Dynamic tenant placement](#dynamic-tenant-placement)).
+3. **Repository checkouts off the server.** `workspace.create` with a
+   `githubUrl` and no machine home still checks the repository out on the
+   shared `intentd-server` host, and `file.*` / `git.*` read that checkout.
+   Until it moves, the clone URL is vetted (https, no credentials, no
+   private or metadata address) and redirects are off.
+
+The client contract (sign-in, tokens, endpoints, error codes, tenant
+connections) is [docs/protocol/cloud-accounts.md](./protocol/cloud-accounts.md).
+This section covers the server side.
+
+| Piece | intentd PRs | Main files |
+|---|---|---|
+| Token crate | [intentd#4584](https://github.com/intent-hq/intentd/pull/4584), [#4619](https://github.com/intent-hq/intentd/pull/4619) | `intent-cloud-auth/src/{claims,verify,cache,revocation,feed,client}.rs` |
+| Account API (`intentd-accounts`) | [intentd#4585](https://github.com/intent-hq/intentd/pull/4585), [#4587](https://github.com/intent-hq/intentd/pull/4587), [#4590](https://github.com/intent-hq/intentd/pull/4590), [#4597](https://github.com/intent-hq/intentd/pull/4597), [#4601](https://github.com/intent-hq/intentd/pull/4601), [#4602](https://github.com/intent-hq/intentd/pull/4602), [#4611](https://github.com/intent-hq/intentd/pull/4611), [#4614](https://github.com/intent-hq/intentd/pull/4614), [#4618](https://github.com/intent-hq/intentd/pull/4618) | `intent-accounts/src/{http,service,store,orgs,keys,revocations,internal,provisioning,env}.rs`, `intent-accounts/migrations/` |
+| Tenant provisioning (store side) | [intentd#4616](https://github.com/intent-hq/intentd/pull/4616) | `intent-store/src/postgres/` (`provision_tenant`, `PROVISIONER_GRANTS`) |
+| Router cloud auth | [intentd#4621](https://github.com/intent-hq/intentd/pull/4621) | `intentd-router/src/cloud.rs`, `proxy.rs`, `config.rs`, `main.rs` |
+| Server cloud caller | [intentd#4620](https://github.com/intent-hq/intentd/pull/4620), [#4623](https://github.com/intent-hq/intentd/pull/4623), [#4624](https://github.com/intent-hq/intentd/pull/4624) | `intentd-server/src/cloud_auth.rs`, `intent-services/src/{cloud_admission,cloud_membership_job}.rs`, `intent-core/src/cloud_session.rs`, `intent-transport/src/ws.rs` |
+| Cloud-tenant hardening | [intentd#4594](https://github.com/intent-hq/intentd/pull/4594) | `intent-core/src/tenant_kind.rs`, `intent-transport/src/catalog.rs` (`CLOUD_TENANT_REFUSED_METHODS`), `tests/goldens/cloud_tenant_methods.txt`, `intent-services/tests/cloud_head_execution_lint.rs` |
+| Images | [intentd#4598](https://github.com/intent-hq/intentd/pull/4598) | `packaging/server/Dockerfile`, `.github/workflows/server-images.yml` |
+
+The desktop `intentd` binary links none of `intent-accounts`,
+`intent-cloud-auth`, `intentd-router` or `intentd-server` (`cargo tree -p intentd`).
+
+```mermaid
+flowchart LR
+  D[Desktop] -->|sign-in, tenant token| A[intentd-accounts]
+  D -->|WSS, Bearer tenant token, wildcard cert| R[intentd-router]
+  R -->|mTLS, Authorization passed through| S[intentd-server holder]
+  S -->|verify token again, mirror member| T[(Tenant store)]
+  A --> ADB[(Account database)]
+  A -->|provision_tenant| T
+  A -->|revocations, tenant provisioned| N[(NATS)]
+  N --> R
+  N --> S
+  R -->|internal mTLS: keys, revocations| A
+  S -->|internal mTLS: keys, revocations, members| A
+```
+
+**Architecture decisions.**
+
+1. **The server verifies the token itself.** The router checks the token at
+   the upgrade as an early filter and closes sockets on revocation, but
+   `intentd-server` verifies the same JWT again. No identity header is
+   trusted: the router strips every client `x-intent-*` header on a cloud
+   upgrade and passes the token only as `Authorization: Bearer`.
+2. **One verifier crate.** `intent-cloud-auth` holds the claims, the ES256
+   verifier with a JWKS cache, the revocation set and the revocation feed.
+   The account API, the router and the server all use it.
+3. **Separate databases.** The account database (users, identities,
+   sessions, orgs, tenants, memberships, signing keys, revocations, outbox) is
+   its own Postgres database. Routers and servers never connect to it; they
+   read keys, revocations and members from the account API's internal
+   listener. The account API's only write to the tenant database is
+   `provision_tenant`.
+4. **Roles map onto host roles.** A tenant `admin` is a host member with
+   `host_member.role = 'admin'`, which reads as `HostRole::Owner`, so every
+   existing administrator gate works for several admins. A tenant `member`
+   is `HostRole::Member`. An org owner or admin is `admin` on every tenant of
+   the org.
+5. **Token expiry closes nothing.** A tenant token is checked only at the
+   upgrade. Revocation, not expiry, closes open sockets, with `1008`.
+
+**Account API (`intentd-accounts`).** One binary with `serve` (default) and
+`migrate` (applies `intent-accounts/migrations/` to the account database).
+It serves the public HTTP API in the protocol doc on `INTENTD_ACCOUNTS_LISTEN`
+and, when configured, an **internal listener** for routers and servers.
+`serve` creates the first signing key and runs a key rotation step every
+5 minutes. The rest runs in background loops:
+
+| Loop | What it does |
+|---|---|
+| Key rotation | ES256 keys, private half sealed under the account keyring. A `next` key is published 24 h before the 30-day mark and becomes `active` at 30 days; a retired key stays published 25 h. Only one process rotates at a time (advisory lock) |
+| Outbox publisher | Sends outbox rows in id order to NATS: revocations on `intent.auth.revocations`, provisioned tenants on `intent.tenant.provisioned`. Marks rows published only after a round trip proves NATS has them (at least once; consumers drop repeated ids). One publisher at a time. Woken by each write, polls every 1 s, backs off to 30 s. Prunes revocations older than 25 h and published rows older than 1 h every 10 min. Without NATS it logs a warning; revocations are still served for catch-up |
+| Tenant provisioner | Takes `provisioning` tenants (oldest first, 50 per pass, 4 at a time), calls `provision_tenant` on the tenant database, then in one account transaction marks the tenant `active` and queues the `intent.tenant.provisioned` nudge. Woken by tenant creation on the same replica, else every minute. Failures back off per tenant from 1 s to 60 s. Without a tenant database URL, new tenants stay `provisioning` |
+
+`provision_tenant` adds the tenant's `tenant_placement` row (`kind='cloud'`),
+then its `tenant_writer` row, each `INSERT … ON CONFLICT DO NOTHING`, so a
+retry is safe and a suspended row stays suspended. The router reaches a
+tenant only once its writer row exists (`tenant_exists`). Use a database role
+with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind)` and
+`SELECT (tenant)` on `tenant_placement`, and `INSERT (tenant_id)` and
+`SELECT (tenant_id)` on `tenant_writer`. Column grants are verified on plain
+Postgres, not yet on Neki.
+
+**Internal listener.** A separate port, never behind the public load
+balancer. Peers authenticate with mTLS: the client certificate must chain to
+`INTENTD_ACCOUNTS_INTERNAL_CA` and carry exactly one URI SAN,
+`urn:intent:peer:router` or `urn:intent:peer:server` (the same role
+certificates the router → server hop uses). Certificates are read at start;
+a renewed certificate needs a restart.
+
+| Request | Peers | Answer |
+|---|---|---|
+| `GET /internal/v1/revocations?after=<id>&limit=<n>` | router, server | Revocations after the cursor, oldest first |
+| `GET /internal/v1/jwks` | router, server | The same keys as the public `/.well-known/jwks.json` |
+| `GET /internal/v1/tenants/{id}/members` | server only (router `403`) | `{tenant: {id, status, generation}, members: [{user, role}]}`; org owners and admins appear as `admin`, disabled accounts are left out, unknown tenant `404` |
+
+**Revocation.** A change that takes access away writes a `revocation` row and
+an outbox row in the same transaction. Revocations commit in id order (an
+advisory transaction lock), so `after=<id>` always reads a committed prefix.
+
+| Change | Revokes |
+|---|---|
+| Sign-out, refresh-token reuse | That session (`sid`) |
+| Account disabled | The user on every tenant |
+| Tenant role changed or member removed | The user on that tenant |
+| Org role changed or member removed | The user on each tenant of the org |
+| Tenant suspended | Everyone on that tenant |
+
+A token is covered when every field the revocation sets (`user`, `tenant`,
+`sid`) matches its `sub`, `tid` and `sid`, and its `iat` is before
+`not_before`. `not_before` is the next whole second after the change holds
+its locks, so a token minted later (for example after a role change) still
+works. Joining a tenant, or setting the role it already has, revokes nothing.
+
+Routers and servers keep a `RevocationSet` (25 h of events, deduplicated by
+id) filled by `run_revocation_feed`: it subscribes to
+`intent.auth.revocations` and reads `/internal/v1/revocations` at start,
+after every NATS reconnect and every 30 s. Only catch-up reads move the
+cursor. A failed read keeps the cached set (fail open). Without NATS,
+revocations arrive by the 30 s catch-up alone.
+
+**Router (cloud hosts).** Hosts under `INTENTD_ROUTER_CLOUD_DOMAIN` are cloud
+tenants; other domains keep the behavior in
+[Tenant router (phase 1)](#tenant-router-phase-1).
+
+1. **Credential.** `Authorization: Bearer <jwt>`, or the subprotocol
+   `intent.bearer.<jwt>` (prefix in any case) beside `intent.v1`. A `?token=`
+   query, both forms at once, two bearers, or a bearer subprotocol without
+   `intent.v1` answer `400`.
+2. **Checks, in order:** tenant from the host → signature and `kid` →
+   `aud == tenant:<host tenant>` → `exp`/`nbf` with 60 s skew → revocation set →
+   tenant exists. A token failure is a bare `401` with
+   `WWW-Authenticate: Bearer`. The tenant is checked after the token, so
+   tenant ids cannot be probed (`404` only with a valid token).
+3. **Tenant kind.** A tenant whose `tenant_placement.kind` is `cloud` is
+   reachable only as `<tenant>.<cloud domain>`; through the public domain, a
+   public host or the default tenant it answers `404`, and the router never
+   mints a `tenant_tls_cert` row for it. A self-hosted tenant through the
+   cloud domain also answers `404`.
+4. **Upstream.** The token goes upstream only as `Authorization: Bearer`.
+   The bearer subprotocol, every client `x-intent-*` header and `Cookie` are
+   dropped. With a subprotocol bearer, `intent.v1` is not offered upstream
+   (the server picks none); the `101` selects the upstream's pick, else
+   `intent.v1`, and never echoes the bearer.
+5. **Certificate.** One wildcard certificate from `INTENTD_ROUTER_CLOUD_CERT`
+   and `INTENTD_ROUTER_CLOUD_KEY` (a cert-manager Secret), checked for a change
+   every 30 s; a bad new pair keeps the old one. Desktops check it normally,
+   with no fingerprint pin.
+6. **Keys and readiness.** The JWKS comes from the internal listener at start,
+   every 10 min, and every 5 s while the router has none. Until keys are
+   loaded **and** the first revocation read is done, cloud upgrades answer
+   `503` with `Retry-After: 5` and `/ready` answers `503`. After that,
+   `/ready` fails open. Self-hosted hosts are served throughout.
+7. **Revocation.** Each proxied cloud connection keeps its token's `sub`,
+   `tid`, `sid` and `iat`. A covering revocation closes it with `1008`
+   (`access revoked`). The set is checked again after the connection is
+   registered, so an event that lands mid-upgrade is not missed.
+8. **TLS only.** A cloud domain with `INTENTD_ROUTER_INSECURE=1` is a startup
+   error; the cloud domain must not overlap `INTENTD_ROUTER_PUBLIC_DOMAIN`.
+
+The standalone router connects to NATS only for cloud revocations; NATS loss
+never fails `/ready`, and `/health` still reports `"nats": "not_used"`.
+
+**Server (cloud caller).** A tenant's `TenantKind` (`Cloud` or `SelfHosted`)
+is fixed when the server opens it: dynamic placement reads it from the
+`tenant_placement` row and fails closed (a row it cannot read is not
+claimed); every static entry point opens `SelfHosted`.
+
+1. **Admission.** A cloud tenant accepts only `Authorization: Bearer <jwt>`
+   over the router mTLS hop. Any other hop gets `403`. A missing, bad,
+   expired or revoked token, any `?token=` and any `intent.bearer.*`
+   subprotocol get `401`; a token for another tenant gets `403`. Until the
+   revocation set has caught up, or when `INTENTD_ACCOUNTS_INTERNAL_URL` is
+   unset, cloud sign-ins get `503`.
+2. **Mirror.** A verified token mirrors the user as a host member with the
+   token's role (`Store::mirror_host_member_at`, keyed by the identity
+   `provider='intent'`, `host='cloud.intentapp.dev'`, `external id = sub`),
+   refreshes the profile, and binds the connection to
+   `WireCredential::Cloud { principal_id, session }`. A role change bumps the
+   roster revision and `authorization_generation`. A sign-in whose token
+   generation (`gen`) is older than the stored one and whose role differs
+   from the stored role gets `401`.
+3. **Re-check.** Every cloud connection, on the holder and on replicas,
+   re-checks its session and role every 2 s and closes with `1008` once
+   either changes. A forwarded call carries `ForwardedCaller::Cloud`; the
+   holder re-checks it and refuses a cloud caller on a self-hosted tenant
+   and the other way round.
+4. **Membership reconcile.** The keyed job `cloud.membership.reconcile` (owner
+   only) reads `/internal/v1/tenants/{id}/members` when the tenant opens,
+   every 10 min, and at once when a revocation names one of the tenant's
+   users. Mirrored members the list no longer has are removed through
+   `host.members.remove` as `Caller::Daemon` (the existing removal path, so
+   connections close on the holder and every replica); changed roles are
+   mirrored. `host_member.directory_generation` makes a newer sign-in win
+   over an older list. A user listed but never signed in has no principal
+   until the first sign-in.
+5. **JWKS.** The server fetches keys at start and again on an unknown `kid`,
+   at most once per 30 s.
+
+**Paths off for cloud tenants.**
+
+| Path | Cloud tenant |
+|---|---|
+| Legacy owner token, `principal_credential` bearer, `?token=`, credential-less dev seat | Refused at the upgrade; the mount never creates or loads an owner token |
+| `/invite` | `404` |
+| `/tunnel` | `403` |
+| Default (local socket) tenant | Mount refused |
+| Membership, invites, pairing, server tokens, host-path reads, server-only execution (`CLOUD_TENANT_REFUSED_METHODS`) | `-32003` with `data.code: "cloud-managed"`, before any handler runs |
+| `terminal.create`, `script.start`, `script.run`, `script.restart`, `host.exec`, `host.execStream` | Served when the workspace has a machine home; `cloud-managed` only where they would run on the server host |
+| Repository setup and archive scripts | Never run on the server host |
+| `app.network.fetch` with `allowPrivateNet` | The grant is ignored |
+| Local agents, stdio MCP servers | Already off on every server tenant |
+
+The golden `intent-transport/tests/goldens/cloud_tenant_methods.txt` gives
+every client-callable method a cloud class (`served`, `head-gated` or
+`refused:<class>`), so a new method fails CI until it is classified. The
+source lint `intent-services/tests/cloud_head_execution_lint.rs` lists every
+place that starts a workload with the gate that keeps it off the server, and
+classifies every job kind.
+
+**Config.**
+
+| Variable | Binary | Default | Purpose |
+|---|---|---|---|
+| `INTENTD_ACCOUNTS_DATABASE_URL` | accounts | *(required)* | Account database (secret, cleared after reading) |
+| `INTENTD_ACCOUNTS_LISTEN` | accounts | `127.0.0.1:8080` | Public listener |
+| `INTENTD_ACCOUNTS_PUBLIC_URL` | accounts | `https://accounts.intentapp.dev/` | Public base URL |
+| `INTENTD_ACCOUNTS_EXTRA_REDIRECT_URIS` | accounts | *(empty)* | Client redirect URIs accepted besides loopback |
+| `INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS` | accounts | `75` | Idle keep-alive; keep it above the load balancer's idle timeout (60 s on the AWS ALB) |
+| `INTENTD_ACCOUNTS_{GITHUB,GOOGLE}_CLIENT_ID` / `_CLIENT_SECRET` | accounts | *(at least one provider)* | OAuth app per provider: both or neither (secret cleared after reading) |
+| `INTENTD_ACCOUNTS_KEYS_FILE` + `INTENTD_ACCOUNTS_ACTIVE_KEY` (or `INTENTD_ACCOUNTS_KEY` + `INTENTD_ACCOUNTS_KEY_ID` for local runs) | accounts | *(required)* | Keyring sealing the signing keys (server key-file format, mode `0600`) |
+| `INTENTD_ACCOUNTS_NATS_URL`, `INTENTD_ACCOUNTS_NATS_CREDS` | accounts | *(unset)* | Outbox publishing (`tls://`, or `nats://` on loopback) |
+| `INTENTD_ACCOUNTS_INTERNAL_LISTEN`, `_CERT`, `_KEY`, `_CA` | accounts | *(unset)* | Internal mTLS listener: all four or none; its port must differ from the public one |
+| `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` | accounts | *(unset)* | Tenant database for the provisioner, as a `PROVISIONER_GRANTS` role (secret) |
+| `INTENTD_ROUTER_CLOUD_DOMAIN` | router | *(unset)* | Cloud tenant domain, e.g. `cloud.intentapp.dev`; unset: no cloud hosts |
+| `INTENTD_ROUTER_CLOUD_CERT`, `INTENTD_ROUTER_CLOUD_KEY` | router | *(required with the domain)* | Wildcard certificate and key (PEM files) |
+| `INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL` | router | *(required with the domain)* | Account API internal listener, reached with `INTENTD_ROUTER_INTERNAL_CERT` |
+| `INTENTD_ROUTER_NATS_URL`, `INTENTD_ROUTER_NATS_CREDS` | router | *(unset)* | Revocation feed; unset: catch-up only. Needs the cloud domain |
+| `INTENTD_ACCOUNTS_INTERNAL_URL` | server | *(unset)* | Account API internal listener, reached with `INTENTD_SERVER_INTERNAL_CERT`/`_KEY`/`_CA`; unset: cloud tenants admit no sign-in (`503`). The server's revocation feed uses its `INTENTD_NATS_URL` connection |
+
+**Known limits.**
+
+1. The account API's tenant `host` and token issuer are fixed at
+   `<id>.cloud.intentapp.dev` and `https://accounts.intentapp.dev`; there is no
+   setting for another domain (staging uses `cloud.staging.intentapp.dev`).
+2. Rate limits are left to the edge (WAF on the accounts load balancer).
+3. Workspace guests from outside the org are not supported on cloud tenants.
+4. The not-yet-built items at the top of this section.
+
+**Tests.** `intent-accounts/tests/` (sign-in flows, orgs, revocations,
+provisioning, internal API, keep-alive), `intent-cloud-auth/tests/revocation_feed.rs`
+(real `nats-server`), `intentd-router/tests/router_cloud_e2e.rs`,
+`intentd-server/tests/tenant_selection.rs` (cloud sign-ins, removal on holder
+and replica, reconcile), `server_forwarding_mux.rs` (forwarded cloud caller),
+and the cloud-tenant golden and lint above.
+
+### Dynamic tenant placement
+
+**Status:** on intentd `main` ([intentd#4603](https://github.com/intent-hq/intentd/pull/4603),
+kind wiring in [#4594](https://github.com/intent-hq/intentd/pull/4594)), off by
+default. `INTENTD_SERVER_PLACEMENT=dynamic` makes `intentd-server` claim
+tenants at runtime from the cluster-scoped `tenant_placement` table and
+ignore `INTENTD_POSTGRES_TENANTS`. The static list stays the default.
+
+**Schema (default shard group, beside `server_process`).**
+`tenant_placement(tenant, kind 'cloud'|'static', status
+'active'|'suspended'|'deleted', holder_hint, hint_at, created_at)`. The key
+column is `tenant`, not `tenant_id`, so the Neki topology and schema lints
+keep it cluster-scoped. `server_process` gains `max_tenants` (NULL for a
+static server, never a candidate), `served_tenants` and `draining`.
+
+**Rules** (`intentd-server/src/placement.rs` decides, `dynamic.rs` acts):
+
+1. **No tenant served twice.** Only the tenant lease holder serves, and the
+   lease with its epoch fence is the only authority. Two servers that both
+   decide to claim race on the lease; one sees it held. `holder_hint` is a
+   hint only, refreshed every 10 s.
+2. **None orphaned.** Every 2 s (or at once on an `intent.tenant.provisioned`
+   NATS message) a server reads one snapshot. An `active` row is orphaned
+   when its hint is missing, names no live server, is older than 60 s, or is
+   the server's own hint after a restart. The server that ranks first by
+   rendezvous hash (SHA-256 of tenant and instance) among live, non-draining
+   servers with room, preferring those under the target load, claims it.
+   After 10 s orphaned, any server with room may claim it.
+3. **Capacity.** `INTENTD_SERVER_MAX_TENANTS` (default 50). A server at
+   capacity claims nothing.
+4. **Rebalance.** Target = active tenants / live non-draining servers,
+   rounded up and at least 1. A server serving
+   more than 1.2 × target hands off one tenant another candidate ranks first
+   for, at most once per `INTENTD_SERVER_REBALANCE_SECS` (default 30), through
+   the graceful hand-off. Its clients see `1001` and reconnect.
+5. **Drain.** On SIGTERM the server marks itself draining, deregisters and
+   hands every tenant off; others claim them on their next tick.
+6. **Suspend or delete.** A tenant whose row is `suspended`, `deleted` or gone
+   is closed and unmounted by its holder. Nothing in the account API writes
+   this status yet (see [Cloud accounts and cloud tenants](#cloud-accounts-and-cloud-tenants)).
+7. **Holder-sticky only.** `INTENTD_SERVER_REPLICA` with dynamic placement is
+   a startup error, and dynamic placement needs `INTENTD_SERVER_INTERNAL_ADDR`.
+   A dynamic server answers `GET /ready` `200` with no tenant mounted.
+
+The audit log lines `placement: serving tenant` (after the claim, before the
+mount) and `placement: stopped serving tenant` (after the work stopped,
+before the release), both with the lease epoch, bracket each serving
+interval. The end-to-end tests check from them that no two intervals of one
+tenant overlap.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INTENTD_SERVER_PLACEMENT` | `static` | `dynamic` claims from `tenant_placement` |
+| `INTENTD_SERVER_MAX_TENANTS` | `50` | Most tenants one dynamic server holds |
+| `INTENTD_SERVER_REBALANCE_SECS` | `30` | Least time between two rebalance hand-offs of one server |
+
+**Tests.** `intentd-server/tests/dynamic_placement.rs` (real processes, fresh
+database each): a tenant added at runtime is claimed within 3 s; a server at
+capacity claims nothing; scale-out from 1 to 2 servers moves 6 tenants to 3
+and 3; SIGTERM hands every tenant to the other server; a suspended tenant is
+unmounted; a `cloud` and a `static` row are served with their kinds. The
+store side is `intent-store/tests/postgres_backend/tenant_placement.rs`.
+
+### Cloud operations runbook
+
+Infrastructure (Terraform, DNS, secrets) is in
+[infra/server/terraform/README.md](../infra/server/terraform/README.md). These
+steps cover the services.
+
+| Task | How | Check |
+|---|---|---|
+| First deploy | Run `intentd-server migrate` (tenant database, direct port) and `intentd-accounts migrate` (account database) as one-shot jobs; deploy images whose `ghcr.io/intent-hq/intentd-server:complete-<sha>` tag exists | `/readyz` on accounts, `/ready` on router and servers |
+| Router not ready after start | It waits for the account API's keys and first revocation read; check `INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL` and that the router certificate has `urn:intent:peer:router` | `/ready` answers `503` with `"cloud":"keys"` or `"cloud":"revocations"`; router log `cloud signing keys not loaded yet` |
+| Cloud sign-ins get `503` on the server | `INTENTD_ACCOUNTS_INTERNAL_URL` is unset, or the server's revocation set has not caught up | Server log `cloud sign-ins enabled` at start |
+| New tenant stays `provisioning` | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` is unset or its role lacks `PROVISIONER_GRANTS`; the provisioner retries with backoff | Accounts log; `GET /v1/tenants` shows `status` |
+| New tenant not served | No dynamic server has room, or none runs with `INTENTD_SERVER_PLACEMENT=dynamic` | `tenant_placement.holder_hint` is NULL; servers' `placement: serving tenant` log |
+| Remove a user's access | Remove them from the tenant or org (`DELETE /v1/tenants/{id}/members/{user}`, `DELETE /v1/orgs/{id}/members/{user}`), or disable the account. Revocation closes their sockets with `1008` | Router and server logs; the user's next upgrade gets `401` |
+| Suspend a tenant | `DELETE /v1/tenants/{id}` (org owner or admin): revokes every token and refuses new ones. The tenant stays mounted (not built yet) | Mint answers `409 tenant_unavailable` |
+| Move tenants off a server | Send SIGTERM; the server hands every tenant off | Other servers log `placement: serving tenant` |
+| Signing-key rotation | Automatic; no manual or emergency rotation command exists yet | `GET /.well-known/jwks.json` lists `next` and `active` keys |
+| Renew internal certificates | Restart `intentd-accounts` (it reads its internal certificates at start). The router reloads the wildcard certificate files on its own | TLS handshake from a router |
 
 ### Event seq cursor
 

@@ -168,6 +168,22 @@ disabled injection alone does not mean Git must fail. Do not classify network,
 rate-limit, repository-not-found or arbitrary terminal failures as authorization
 errors. Raw credentials/provider error bodies never appear in this diagnostic.
 
+### Cloud tenant refusals *(prepared)*
+
+A [cloud tenant](./cloud-accounts.md#7-tenant-connections-prepared) refuses
+some methods on every transport and for every caller, before any handler
+runs, with `-32003` and `data: { code: "cloud-managed", detail }`. No new
+numeric code. Clients match `data.code`, never the message. The refused
+methods are membership and invites (the account API owns who is in a
+tenant), pairing and server tokens (a cloud tenant has no owner token or
+per-principal credentials), and work that would run on or read the server
+host. `terminal.create`, `script.start`, `script.run`, `script.restart`,
+`host.exec` and `host.execStream` are served in a workspace with a machine
+home and refused with `cloud-managed` only where they would run on the server
+host. Clients must not offer these actions on a cloud tenant; a
+`cloud-managed` refusal is not a permission problem the user can fix in the
+tenant. Self-hosted, paired and desktop connections never see this code.
+
 ### Prepared node execution errors
 
 The [phase 1 contract](./methods/nodes.md#errors-and-retirement-gates) reserves
