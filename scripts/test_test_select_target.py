@@ -158,8 +158,8 @@ class TestSelectTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         argv = self.selection_call(calls)["runner"]
         self.assertEqual(argv[argv.index("--features") + 1], "a/b c", "commas become spaces")
-        for arguments, env in (((), None), ((), {"FEATURES": "intent-store/postgres"}),
-                               (("FEATURES=",), None), (("FEATURES= , ,",), None)):
+        for arguments, env in (((), None), (("FEATURES=",), None), (("FEATURES= , ,",), None),
+                               ((), {"FEATURES": ""})):
             with self.subTest(arguments=arguments, env=env):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.run_make("E=test(/one/)", *arguments, env=env)
@@ -191,15 +191,34 @@ class TestSelectTargetTests(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in self.scratch_log.read_text().splitlines()],
                          [["--label", "test-select"]])
 
-    def test_pg_off_or_exported_never_starts_postgres(self):
-        for arguments, env in ((("FEATURES=postgres",), None), (("FEATURES=postgres", "PG=0"), None),
-                               (("FEATURES=postgres",), {"PG": "1"})):
+    def test_pg_off_never_starts_postgres(self):
+        for arguments, env in ((("FEATURES=postgres",), None), (("FEATURES=postgres", "PG=0"), None)):
             with self.subTest(arguments=arguments, env=env):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.run_make("E=test(/one/)", *arguments, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIsNone(self.selection_call(calls)["pg"])
                 self.assertFalse(self.scratch_log.exists())
+
+    def test_pg_with_the_server_feature_also_builds_the_router(self):
+        # replica_two_process_e2e spawns the intentd-router binary, which
+        # builds only with intentd-router/postgres.
+        cases = ((("FEATURES=intentd-server/postgres", "PG=1"), "intentd-server/postgres intentd-router/postgres"),
+                 (("FEATURES=intentd-server/postgres,intentd-router/postgres", "PG=1"),
+                  "intentd-server/postgres intentd-router/postgres"),
+                 (("FEATURES=postgres", "PG=1"), "postgres"),
+                 (("FEATURES=intent-store/postgres", "PG=1"), "intent-store/postgres"),
+                 (("FEATURES=intentd-server/postgres",), "intentd-server/postgres"))
+        for arguments, features in cases:
+            with self.subTest(arguments=arguments):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_make("E=test(/replica_two_process_e2e/)", *arguments)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                argv = self.selection_call(calls)["runner"]
+                self.assertEqual(argv[argv.index("--features") + 1], features)
+                added = "adds intentd-router/postgres" in result.stdout + result.stderr
+                self.assertEqual(added, "intentd-router/postgres" in features and "PG=1" in arguments
+                                 and "intentd-router" not in arguments[0])
 
     def test_pg_needs_a_postgres_feature_and_a_0_or_1_value(self):
         for arguments, reason in ((("PG=1",), "FEATURES"), (("PG=1", "FEATURES=a/b"), "FEATURES"),
@@ -244,10 +263,20 @@ class TestSelectTargetTests(unittest.TestCase):
         self.assertNotIn("--extra-filterset", self.selection_call(calls)["runner"])
         self.assertEqual(self.lint_notes(result), [])
 
-    def test_an_exported_lints_0_is_ignored(self):
-        result, calls = self.run_make("E=test(/one/)", env={"CHANGED_TESTS_LINTS": self.LINTS, "LINTS": "0"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("--extra-filterset", self.selection_call(calls)["runner"])
+    def test_make_argument_knobs_from_the_environment_are_refused(self):
+        # An exported PG=1 used to be dropped without a word, so a run
+        # reported as Postgres skipped every Postgres test (intentd#4594).
+        for env, arguments in (({"PG": "1"}, ("FEATURES=intentd-server/postgres",)),
+                               ({"PG": "1", "FEATURES": "intentd-server/postgres"}, ()),
+                               ({"FEATURES": "intent-store/postgres"}, ()),
+                               ({"LINTS": "0"}, ())):
+            name = sorted(env)[-1] if "PG" not in env else "PG"
+            with self.subTest(env=env):
+                result, calls = self.run_make("E=test(/one/)", *arguments, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"pass {name}={env[name]} as a make argument", result.stderr)
+                self.assertEqual(calls, [])
+                self.assertFalse(self.scratch_log.exists())
 
     def test_no_crates_change_adds_nothing(self):
         result, calls = self.run_make("E=test(/one/)")

@@ -1601,6 +1601,38 @@ def summary_line(label: str, counts: dict[str, int], resumed: int,
     )
 
 
+POSTGRES_URL_ENV = "INTENT_STORE_TEST_PG_URL"
+# Crates whose tests run only against Postgres, and the store's Postgres
+# binaries and module (its *_lint binaries build and run without it).
+POSTGRES_CRATES = frozenset({"intentd-server", "intentd-router", "intent-accounts"})
+POSTGRES_STORE_BINARY_RE = re.compile(r"intent-store::(postgres_backend(?!\w*_lint)\w*|postgres_neki)")
+
+
+def needs_postgres(binary_id: str, test: str) -> bool:
+    if binary_id.partition("::")[0] in POSTGRES_CRATES:
+        return True
+    if binary_id == "intent-store":
+        return test.startswith("postgres::")
+    return POSTGRES_STORE_BINARY_RE.fullmatch(binary_id) is not None
+
+
+def postgres_report(categories: dict, env: dict) -> dict:
+    """How many selected tests need Postgres and how many ran against one.
+
+    `make ... PG=1` sets INTENT_STORE_TEST_PG_URL; without it those tests
+    skip and pass, so a run without a database ran none of them.
+    """
+    on = bool(env.get(POSTGRES_URL_ENV))
+    need = {tuple(i) for rows in categories.values() for i in rows if needs_postgres(*i)}
+    ran = {tuple(i) for name in ("executed-passed", "failed") for i in categories.get(name, ())} & need
+    return {"on": on, "need": len(need), "ran": len(ran) if on else 0}
+
+
+def postgres_line(label: str, report: dict) -> str:
+    return (f"[{label}] postgres: {'on' if report['on'] else 'off'} "
+            f"({report['need']} tests need it, {report['ran']} ran)")
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -2273,6 +2305,7 @@ def run_nextest(args: argparse.Namespace) -> int:
             proof["complete"] = False
             proof["errors"].append("executed passes no longer have current journal evidence")
         write_atomic(record_dir / "coverage.json", json.dumps(proof, indent=2) + "\n")
+        run_record["postgres"] = postgres_report(proof["categories"], env)
         if status == 0 and not proof["complete"]:
             status = HANDLED_ERROR_EXIT
             run_record["exit_code"] = status
@@ -2284,6 +2317,7 @@ def run_nextest(args: argparse.Namespace) -> int:
                 print(f"resumed: skipped {len(resumed)} tests already passed for this tree", flush=True)
         summary = summary_line(label, totals, len(resumed), env)
         write_atomic(record_dir / "summary.txt", summary + "\n")
+        print(postgres_line(label, run_record["postgres"]), flush=True)
         print(summary, flush=True)
         print(f"[{label}] record: {record_dir}", flush=True)
         return status
