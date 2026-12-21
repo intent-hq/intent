@@ -20,7 +20,7 @@ error codes, and the rules a desktop client must follow.
 
 | Item | Value |
 |---|---|
-| Base URL | `https://accounts.intentapp.dev` (never under `*.cloud.intentapp.dev`, where every label is a tenant) |
+| Base URL | `https://accounts.intentapp.dev` in production (never under `*.cloud.intentapp.dev`, where every label is a tenant). Other deployments, such as staging, use their own account host and tenant domain; clients take tenant hosts from the `host` field, never build them |
 | Transport | HTTPS, normal certificate checking. TLS ends at the load balancer |
 | Bodies | JSON. Requests with a body need `Content-Type: application/json` and at most 64 KiB |
 | Caching | Every answer carries `Cache-Control: no-store` |

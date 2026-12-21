@@ -2511,6 +2511,8 @@ classifies every job kind.
 | `INTENTD_ACCOUNTS_DATABASE_URL` | accounts | *(required)* | Account database (secret, cleared after reading) |
 | `INTENTD_ACCOUNTS_LISTEN` | accounts | `127.0.0.1:8080` | Public listener |
 | `INTENTD_ACCOUNTS_PUBLIC_URL` | accounts | `https://accounts.intentapp.dev/` | Public base URL |
+| `INTENTD_ACCOUNTS_ISSUER` | accounts, router, server | `https://accounts.intentapp.dev` | Token issuer (`iss`): an https origin with no path. intentd-accounts refuses to start unless it is the origin of `INTENTD_ACCOUNTS_PUBLIC_URL`; the router and server refuse tokens from any other issuer |
+| `INTENTD_CLOUD_DOMAIN` | accounts (router checks it) | `cloud.intentapp.dev` | Tenant domain: tenant `host` is `<id>.<domain>`. intentd-accounts refuses an account host under it; the router refuses to start when it is set and differs from `INTENTD_ROUTER_CLOUD_DOMAIN` |
 | `INTENTD_ACCOUNTS_EXTRA_REDIRECT_URIS` | accounts | *(empty)* | Client redirect URIs accepted besides loopback |
 | `INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS` | accounts | `75` | Idle keep-alive; keep it above the load balancer's idle timeout (60 s on the AWS ALB) |
 | `INTENTD_ACCOUNTS_{GITHUB,GOOGLE}_CLIENT_ID` / `_CLIENT_SECRET` | accounts | *(at least one provider)* | OAuth app per provider: both or neither (secret cleared after reading) |
@@ -2526,9 +2528,10 @@ classifies every job kind.
 
 **Known limits.**
 
-1. The account API's tenant `host` and token issuer are fixed at
-   `<id>.cloud.intentapp.dev` and `https://accounts.intentapp.dev`; there is no
-   setting for another domain (staging uses `cloud.staging.intentapp.dev`).
+1. The principal identity host (`provider='intent'`, `host='cloud.intentapp.dev'`)
+   is a fixed namespace stored in principal rows, not the DNS domain: it does
+   not follow `INTENTD_CLOUD_DOMAIN`. Staging (same images, `INTENTD_ACCOUNTS_ISSUER`
+   and `INTENTD_CLOUD_DOMAIN` set to its own names) has its own databases.
 2. Rate limits are left to the edge (WAF on the accounts load balancer).
 3. Workspace guests from outside the org are not supported on cloud tenants.
 4. The not-yet-built items at the top of this section.
@@ -2613,6 +2616,7 @@ steps cover the services.
 |---|---|---|
 | First deploy | Run `intentd-server migrate` (tenant database, direct port) and `intentd-accounts migrate` (account database) as one-shot jobs; deploy images whose `ghcr.io/intent-hq/intentd-server:complete-<sha>` tag exists | `/readyz` on accounts, `/ready` on router and servers |
 | Router not ready after start | It waits for the account API's keys and first revocation read; check `INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL` and that the router certificate has `urn:intent:peer:router` | `/ready` answers `503` with `"cloud":"keys"` or `"cloud":"revocations"`; router log `cloud signing keys not loaded yet` |
+| A service refuses to start over cloud names | The issuer is not the origin of `INTENTD_ACCOUNTS_PUBLIC_URL`, the account host is under the cloud domain, `INTENTD_CLOUD_DOMAIN` differs from `INTENTD_ROUTER_CLOUD_DOMAIN`, or a value is malformed. Set the same `INTENTD_ACCOUNTS_ISSUER` and `INTENTD_CLOUD_DOMAIN` on accounts, router and server | The start error names the variables |
 | Cloud sign-ins get `503` on the server | `INTENTD_ACCOUNTS_INTERNAL_URL` is unset, or the server's revocation set has not caught up | Server log `cloud sign-ins enabled` at start |
 | New tenant stays `provisioning` | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` is unset or its role lacks `PROVISIONER_GRANTS`; the provisioner retries with backoff | Accounts log; `GET /v1/tenants` shows `status` |
 | New tenant not served | No dynamic server has room, or none runs with `INTENTD_SERVER_PLACEMENT=dynamic` | `tenant_placement.holder_hint` is NULL; servers' `placement: serving tenant` log |
