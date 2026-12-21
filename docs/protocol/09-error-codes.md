@@ -191,6 +191,30 @@ refused for this reason. Clients must not offer these actions on a cloud tenant;
 `cloud-managed` refusal is not a permission problem the user can fix in the
 tenant. Self-hosted, paired and desktop connections never see this code.
 
+### Repository service errors *(prepared)*
+
+Cloud tenants whose repositories are served by the central repository service
+(`intentd-repos`; see
+[Repository service (cloud tenants)](../ARCHITECTURE.md#repository-service-cloud-tenants))
+report repository limits, timeouts and storage outages using structured
+`error.data.code` values on existing numeric codes. No new numeric error is
+introduced. Clients match on `error.data.code`, never the message.
+
+| Numeric code | `data.code` | `data` fields | Retryable | When |
+| --- | --- | --- | --- | --- |
+| -32602 | `repository-too-large` | `{ code, sizeBytes, limitBytes }` | No | Repository registration (`workspace.create`) exceeds the per-repository size limit reported by the forge (default 5 GiB). |
+| -32602 | `repository-quota` | `{ code, limit, current, max }` | No | Adding a repository or uploading a pack would exceed the tenant's repository quota: `limit` is `"bytes"` (stored bytes across all packs, default 20 GiB) or `"count"` (repositories per tenant, default 100). |
+| -32603 | `repository-clone-timeout` | `{ code, timeoutSeconds }` | No | Initial repository registration (`git clone --mirror`) exceeded the clone time limit (default 10 min). |
+| -32603 | `repository-timeout` | `{ code, operation, timeoutSeconds }` | No | A forge fetch or push (`operation`: `"fetch"` or `"push"`) exceeded the operation time limit (default 5 min). |
+| -32603 | `repository-busy` | `{ code, limit, waitedMs, retryable: true }` | Yes | The tenant reached the per-replica concurrent git operation limit (default 4) and no slot opened within the wait bound (default 30 s). Safe to retry with backoff. |
+| -32603 | `repository-unavailable` | `{ code, retryable: true }` | Yes | The repository service or its backing object storage (S3) is unreachable or returned a transient storage failure. Chats, notes and homes keep working; safe to retry with backoff. |
+
+Clone URL policy refusals (non-`https`, private/loopback/link-local host, or a
+non-GitHub host for cloud v1) and a cloud tenant on a server without the
+repository service configured use `-32003` with `data.code: "cloud-managed"`
+(above). A node push whose pack exceeds 1 GiB remains a git receive-pack
+refusal. Self-hosted tenants and desktop connections never see these codes.
+
 ### Prepared node execution errors
 
 The [phase 1 contract](./methods/nodes.md#errors-and-retirement-gates) reserves

@@ -3139,12 +3139,19 @@ are `refs/intent/ws/<workspaceId>/home/head` (commits) and `.../home/wip`
 4. **Hub operations.** Before any hub operation on the orchestrator (PR
    create, merge, publish) the orchestrator asks the home for a synchronous
    push and fails with `home-unavailable` when it cannot get one, so no
-   operation runs on stale work.
+   operation runs on stale work. On a cloud tenant (prepared), the hub is the
+   central repository service rather than a local repository on the server:
+   the synchronous home push still runs first, and the server delegates the
+   forge push to the repository service (PR create and merge use the forge
+   API).
 5. **Read-only mirror.** The orchestrator's worktree follows `home/head`: after
    each `home/head` update the orchestrator moves its worktree to that commit
    (a fast-forward, or after a rewrite a reset to the new tip; the old tip
    stays pinned at `home/rewritten/<sha>`). Nothing else writes it; any other
-   write path there is refused with `orchestrator-mode`.
+   write path there is refused with `orchestrator-mode`. On a cloud tenant
+   (prepared), there is no read-only mirror on the server: refs live in the
+   tenant database and packs in object storage, and the home push pins
+   `home/rewritten/<sha>` in the same ref transaction.
 
 ###### Continuous backup
 
