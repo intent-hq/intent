@@ -2452,6 +2452,7 @@ class ResumableNextestTests(unittest.TestCase):
                 stdout.getvalue().splitlines(),
                 ["[test-changed] test time limits x1 (INTENTD_TEST_TIMEOUT_MULTIPLIER unset)",
                  "[test-changed] isolated Cargo outputs: ",
+                 "[test-changed] postgres: off (0 tests need it, 0 ran)",
                  summary, f"[test-changed] record: {latest_attempt(record_dir)}"]
             )
             self.assertIn("[test-changed] ERROR:", stderr.getvalue())
@@ -2734,6 +2735,7 @@ with mock.patch.object(gate, "tree_key", return_value={KEY!r}), mock.patch.objec
                 harness.output_lines[2:],
                 [
                     "[test-intentd] no passed-test record for this tree; running the complete suite",
+                    "[test-intentd] postgres: off (0 tests need it, 0 ran)",
                     summary,
                     f"[test-intentd] record: {latest_attempt(run_dir)}",
                 ],
