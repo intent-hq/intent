@@ -11,12 +11,15 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
+import types
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -704,6 +707,42 @@ def running(pid):
         if time.monotonic() > deadline:
             return True
         time.sleep(0.05)
+
+
+class StopSignalWindowTests(unittest.TestCase):
+    def test_a_stop_signal_right_after_the_handlers_are_restored_still_stops_the_build(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        tmp = Path(temporary.name)
+        pids = tmp / "pids"
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "make").write_text(f"""#!/bin/sh
+(trap '' TERM; sleep 30) &
+echo $! > '{pids}'
+wait
+""")
+        (tmp / "bin" / "make").chmod(0o755)
+        real = signal.signal
+        hup_calls = []
+
+        def restore(sig, handler):
+            previous = real(sig, handler)
+            if sig == signal.SIGHUP:
+                hup_calls.append(handler)
+                if len(hup_calls) == 2:
+                    # The SIGHUP handler fires the moment it is restored, once the build has a child.
+                    deadline = time.monotonic() + 10
+                    while not pids.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    raise SystemExit(128 + signal.SIGHUP)
+            return previous
+
+        args = types.SimpleNamespace(repo_root=tmp, filterset="test(=list_race)", cache_dir=tmp)
+        with mock.patch.dict(os.environ, PATH=f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"), \
+                mock.patch.object(triage.signal, "signal", restore), self.assertRaises(SystemExit):
+            triage.stress(triage.Revision("main", "c", "d"), tmp, args, [], tmp)
+        self.assertGreaterEqual(len(hup_calls), 2, "stress() restores the SIGHUP handler it replaced")
+        self.assertFalse(running(int(pids.read_text())), "the stress run's process group is stopped")
 
 
 class EndToEndTests(unittest.TestCase):

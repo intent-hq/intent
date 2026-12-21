@@ -866,15 +866,18 @@ def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir
     record = None
     with open(run_dir / f"{revision.role}.log", "w", encoding="utf-8") as log:
         # A stop signal during Popen would leave a build nothing stops: hold it until `process` exists.
+        # Restoring the handlers is inside the try that stops it: a signal landing right after the
+        # restore, before the try, would leave the build running (it ejected intent-hq/intent#11791).
         pending: list[int] = []
+        process = None
         previous = {sig: signal.signal(sig, lambda signum, _frame: pending.append(signum)) for sig in STOP_SIGNALS}
         try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       errors="replace", env=child_env(), start_new_session=True)
-        finally:
-            for sig, handler in previous.items():
-                signal.signal(sig, handler)
-        try:
+            try:
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                           errors="replace", env=child_env(), start_new_session=True)
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
             if pending:
                 signal.raise_signal(pending[0])
             for line in process.stdout:
@@ -886,7 +889,8 @@ def stress(revision: Revision, path: Path, args, stress_args: list[str], run_dir
                     record = match["path"]
         except BaseException:
             # Stop the whole build before the worktrees it writes to are deleted.
-            stop(process)
+            if process is not None:
+                stop(process)
             raise
         code = process.wait()
     summary = None
