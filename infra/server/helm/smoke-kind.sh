@@ -107,8 +107,11 @@ spec:
           env:
             - {name: POSTGRES_PASSWORD, value: smoke}
           ports: [{containerPort: 5432}]
+          # Over TCP: the image's first-start setup runs a temporary server
+          # on the Unix socket only, which pg_isready on the socket would
+          # report ready just before it stops.
           readinessProbe:
-            exec: {command: [pg_isready, -U, postgres]}
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, postgres]}
             periodSeconds: 2
 ---
 apiVersion: v1
@@ -119,7 +122,20 @@ spec:
   ports: [{port: 5432}]
 EOF
 "$kubectl" -n "$ns" rollout status deploy/postgres --timeout=180s
-psql() { "$kubectl" -n "$ns" exec deploy/postgres -- psql -v ON_ERROR_STOP=1 -U postgres "$@"; }
+psql() { "$kubectl" -n "$ns" exec deploy/postgres -- psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U postgres "$@"; }
+# The real server is the one on TCP; wait until it answers a query.
+ready=
+for _ in $(seq 1 60); do
+  if "$kubectl" -n "$ns" exec deploy/postgres -- psql -h 127.0.0.1 -U postgres -Atc 'SELECT 1' >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [ -z "$ready" ]; then
+  echo "smoke: Postgres did not accept TCP connections" >&2
+  exit 1
+fi
 psql -c 'CREATE DATABASE tenants' -c 'CREATE DATABASE accounts'
 pg=postgres://postgres:smoke@postgres.$ns.svc:5432
 
