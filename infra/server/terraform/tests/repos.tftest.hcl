@@ -226,26 +226,18 @@ run "objects_bucket_kms_endpoint_and_repos_iam" {
   }
 
   assert {
+    condition     = length(jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement) == 3
+    error_message = "repos-tenant policy must have exactly 3 statements (TenantRepoObjects, TenantRepoListBucket, BucketKey) so no extra kind or wildcard grant can be added."
+  }
+
+  assert {
     condition = anytrue([
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
       toset(s.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
-      alltrue([for r in tolist(s.Resource) : endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/repos/*")])
+      toset(s.Resource) == toset(["arn:aws:s3:::intent-staging-objects/tenants/$${aws:PrincipalTag/tenant}/repos/*"])
     ])
-    error_message = "repos-tenant must scope S3 object access to tenants/$${aws:PrincipalTag/tenant}/repos/*."
-  }
-
-  assert {
-    condition = !anytrue([
-      for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
-      anytrue([
-        for r in tolist(s.Resource) :
-        endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/*") ||
-        strcontains(r, "/attachments/") ||
-        strcontains(r, "/assets/")
-      ])
-    ])
-    error_message = "repos-tenant must not be able to reach other object kinds under tenants/$${aws:PrincipalTag/tenant}/."
+    error_message = "repos-tenant must scope S3 object access strictly to arn:aws:s3:::intent-staging-objects/tenants/$${aws:PrincipalTag/tenant}/repos/*."
   }
 
   assert {
@@ -264,8 +256,18 @@ run "objects_bucket_kms_endpoint_and_repos_iam" {
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
       toset(s.Action) == toset(["kms:GenerateDataKey", "kms:Decrypt"]) &&
+      toset(s.Resource) == toset(["arn:aws:kms:us-east-2:111111111111:key/00000000-0000-0000-0000-000000000000"]) &&
       try(s.Condition.StringEquals["kms:ViaService"], "") == "s3.us-east-2.amazonaws.com"
     ])
-    error_message = "repos-tenant must allow kms:GenerateDataKey and kms:Decrypt on the bucket KMS key via S3."
+    error_message = "repos-tenant must allow kms:GenerateDataKey and kms:Decrypt strictly on the objects bucket KMS key via S3."
+  }
+
+  assert {
+    condition = (
+      output.objects_bucket_name == "intent-staging-objects" &&
+      output.objects_bucket_arn == "arn:aws:s3:::intent-staging-objects" &&
+      output.objects_kms_key_arn == "arn:aws:kms:us-east-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "Stack outputs must expose objects_bucket_name, objects_bucket_arn, and objects_kms_key_arn."
   }
 }
