@@ -87,6 +87,18 @@ on a first install. Recreated on every upgrade (before-hook-creation); their
 Secrets are created with creationPolicy Orphan, so recreating the
 ExternalSecret never deletes the Secret a running pod reads.
 */}}
+{{- /* Secrets Manager prefix: secrets.prefix, else intent/<global.environment>. */}}
+{{- define "intentd.secrets.prefix" -}}
+{{- $p := .Values.secrets.prefix | default (ternary (printf "intent/%s" .Values.global.environment) "" (ne (.Values.global.environment | default "") "")) -}}
+{{- required "secrets.prefix is required: set global.environment (prefix intent/<environment>) or secrets.prefix (terraform output secrets_manager_prefix)" $p | trimSuffix "/" -}}
+{{- end }}
+
+{{- /* AWS region: dict value/name; the explicit value, else global.region. */}}
+{{- define "intentd.awsRegion" -}}
+{{- $r := .value | default .root.Values.global.region -}}
+{{- required (printf "%s is required: set global.region (terraform output region) or %s" .name .name) $r -}}
+{{- end }}
+
 {{- define "intentd.secrets.hook" -}}
 helm.sh/hook: pre-install,pre-upgrade
 helm.sh/hook-weight: {{ . | quote }}

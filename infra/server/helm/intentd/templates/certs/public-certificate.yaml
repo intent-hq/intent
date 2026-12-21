@@ -26,7 +26,7 @@ spec:
             - {{ $domain }}
         dns01:
           route53:
-            region: {{ required "certs.public.route53.region is required" .Values.certs.public.route53.region }}
+            region: {{ include "intentd.awsRegion" (dict "root" . "value" .Values.certs.public.route53.region "name" "certs.public.route53.region") }}
             hostedZoneID: {{ $zone }}
 ---
 # The router's public certificate for <tenant>.<cloud domain>; TLS ends at

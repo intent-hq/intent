@@ -27,5 +27,5 @@ server:
 # Certificates and secrets (README.md, "Certificates and secrets"). The
 # install command also sets certs.public.acme.email and
 # certs.public.route53.hostedZoneID (terraform output cloud_zone_id).
-secrets:
-  prefix: intent/staging
+# global.environment and global.region above give the Secrets Manager
+# prefix (intent/staging) and the SecretStore and Route53 region.

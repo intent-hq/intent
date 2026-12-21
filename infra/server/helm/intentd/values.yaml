@@ -279,7 +279,8 @@ certs:
       # Contact for expiry notices. Required.
       email: ""
     route53:
-      region: us-east-2
+      # Defaults to global.region.
+      region: ""
       # terraform output cloud_zone_id. Required.
       hostedZoneID: ""
   # `helm test`: certificates without a role, or with the wrong one, are
@@ -293,10 +294,11 @@ certs:
 secrets:
   # Off: the Secrets in the contract must exist already.
   enabled: true
-  # Secrets Manager name prefix: terraform output secrets_manager_prefix,
-  # e.g. intent/staging. Required.
+  # Secrets Manager name prefix (terraform output secrets_manager_prefix).
+  # Defaults to intent/<global.environment>.
   prefix: ""
-  region: us-east-2
+  # Defaults to global.region.
+  region: ""
   # How often External Secrets re-reads Secrets Manager. Pods read these
   # values at start; Reloader rolls them on a change (../README.md, Rotation).
   refreshInterval: 1h

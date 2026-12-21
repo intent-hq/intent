@@ -77,6 +77,8 @@ this table, or when a Secret here is unused. Names are
 | `intentd-internal-ca` | kubernetes.io/tls, the private CA key pair (Secrets Manager `internal-ca`) | `tls.crt`, `tls.key` | cert-manager Issuer `intentd-internal-ca` | not mounted by workloads; signs every internal leaf |
 | `intentd-role-test-norole` | kubernetes.io/tls, internal CA, no SAN URI (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/norole`; must be refused at the handshake |
 | `intentd-role-test-unknown` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:admin` (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/unknown`; must be refused at the handshake |
+| `intentd-role-test-as-router` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:router` (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/router`; test-only router role |
+| `intentd-role-test-as-server` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:server` (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/server`; test-only server role |
 | `intentd-ghcr-pull` | kubernetes.io/dockerconfigjson | `.dockerconfigjson` | every pod (only with `secrets.ghcrPull.enabled`) | `imagePullSecrets` |
 <!-- secret-contract:end -->
 
@@ -113,13 +115,14 @@ cert-manager, External Secrets and Reloader come from Terraform
 | Let's Encrypt, DNS-01 in Route53 (cert-manager's IRSA role) | `intentd-router-cloud-tls`, `*.<cloud.domain>` |
 | Secrets Manager `<secrets.prefix>/<name>`, SecretStore `intentd-aws` (the External Secrets controller's IRSA role) | keyrings, NATS credentials and auth config, database URLs, OAuth apps, `ghcr-pull` |
 
-Values to set (`staging.values.yaml` sets `secrets.prefix`):
+Values to set (`staging.values.yaml` sets `global.environment` and `global.region`):
 
 | Value | From |
 |---|---|
 | `certs.public.route53.hostedZoneID` | `terraform output -raw cloud_zone_id` |
 | `certs.public.acme.email` | contact for Let's Encrypt expiry notices |
-| `secrets.prefix` | `terraform output -raw secrets_manager_prefix` |
+| `global.environment` | the stack's environment; `secrets.prefix` defaults to `intent/<environment>` (`terraform output -raw secrets_manager_prefix`) |
+| `global.region` | `terraform output -raw region`; default for `secrets.region` and `certs.public.route53.region` |
 | `secrets.oauthProviders` | the providers in `accounts-oauth` (default both) |
 
 For a first bring-up, set `certs.public.acme.server` to Let's Encrypt staging

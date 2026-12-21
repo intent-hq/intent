@@ -32,7 +32,8 @@ REQUIRED = {
     'accounts.targetGroupBinding.targetGroupARN': 'arn:aws:elasticloadbalancing:us-east-2:0:targetgroup/a/0',
     'certs.public.acme.email': 'ops@example.com',
     'certs.public.route53.hostedZoneID': 'Z0123456789',
-    'secrets.prefix': 'intent/staging',
+    'global.environment': 'staging',
+    'global.region': 'us-east-2',
 }
 
 # The D3 Secret contract: Kubernetes Secret -> (Secrets Manager short name, keys).
@@ -149,7 +150,8 @@ class Certificates(unittest.TestCase):
         self.assertEqual(set(issuers), {'intentd-internal-ca'})
         self.assertEqual(issuers['intentd-internal-ca']['spec'], {'ca': {'secretName': 'intentd-internal-ca'}})
         for name in ['intentd-router-mtls', 'intentd-server-mtls', 'intentd-accounts-internal-tls',
-                     'intentd-nats-tls', 'intentd-role-test-norole', 'intentd-role-test-unknown']:
+                     'intentd-nats-tls', 'intentd-role-test-norole', 'intentd-role-test-unknown',
+                     'intentd-role-test-as-router', 'intentd-role-test-as-server']:
             spec = self.spec(name)
             self.assertEqual(spec['secretName'], name)
             self.assertEqual(spec['issuerRef'], {'group': 'cert-manager.io', 'kind': 'Issuer', 'name': 'intentd-internal-ca'})
@@ -187,6 +189,19 @@ class Certificates(unittest.TestCase):
     def test_role_test_certificates_carry_no_known_role(self):
         self.assertNotIn('uris', self.spec('intentd-role-test-norole'))
         self.assertEqual(self.spec('intentd-role-test-unknown')['uris'], ['urn:intent:peer:admin'])
+
+    def test_role_test_pod_holds_only_test_certificates(self):
+        # The curl image must never hold the workloads' private keys.
+        for role in ['router', 'server']:
+            spec = self.spec(f'intentd-role-test-as-{role}')
+            self.assertEqual(spec['uris'], [f'urn:intent:peer:{role}'])
+            self.assertEqual(spec['usages'], ['digital signature', 'client auth'])
+        pod = by_kind(self.docs, 'Pod')['intentd-role-test']['spec']
+        secrets = {v['name']: v['secret']['secretName'] for v in pod['volumes'] if 'secret' in v}
+        self.assertEqual(secrets, {
+            'router': 'intentd-role-test-as-router', 'server': 'intentd-role-test-as-server',
+            'norole': 'intentd-role-test-norole', 'unknown': 'intentd-role-test-unknown',
+        })
 
     def test_the_wildcard_comes_from_lets_encrypt_through_route53(self):
         spec = self.spec('intentd-router-cloud-tls')
@@ -241,15 +256,36 @@ class Values(unittest.TestCase):
     def test_required_values_name_what_is_missing(self):
         for key, hint in [('certs.public.route53.hostedZoneID', 'cloud_zone_id'),
                           ('certs.public.acme.email', 'certs.public.acme.email'),
-                          ('secrets.prefix', 'secrets_manager_prefix')]:
+                          ('global.environment', 'secrets_manager_prefix')]:
             with self.subTest(key=key):
                 with self.assertRaises(RenderError) as err:
                     render(unset=[key])
                 self.assertIn(hint, str(err.exception))
-        for key in ['cloud.domain', 'certs.public.route53.region', 'secrets.region']:
-            with self.subTest(key=key), self.assertRaises(RenderError) as err:
-                render({key: ''})
-            self.assertIn(key, str(err.exception))
+        with self.assertRaises(RenderError) as err:
+            render({'cloud.domain': ''})
+        self.assertIn('cloud.domain', str(err.exception))
+        with self.assertRaises(RenderError) as err:
+            render(unset=['global.region'])
+        self.assertIn('global.region', str(err.exception))
+
+    def test_prefix_and_regions_follow_global(self):
+        docs = render({'global.environment': 'blue', 'global.region': 'eu-west-1'})
+        self.assertEqual(by_kind(docs, 'SecretStore')['intentd-aws']['spec']['provider']['aws']['region'], 'eu-west-1')
+        [solver] = by_kind(docs, 'ClusterIssuer')[f'intentd-{NS}-letsencrypt']['spec']['acme']['solvers']
+        self.assertEqual(solver['dns01']['route53']['region'], 'eu-west-1')
+        for es in by_kind(docs, 'ExternalSecret').values():
+            for d in es['spec']['data']:
+                self.assertTrue(d['remoteRef']['key'].startswith('intent/blue/'), d['remoteRef']['key'])
+
+    def test_explicit_prefix_and_regions_win_over_global(self):
+        docs = render({'secrets.prefix': 'intent/other', 'secrets.region': 'us-west-2',
+                       'certs.public.route53.region': 'us-east-1'})
+        self.assertEqual(by_kind(docs, 'SecretStore')['intentd-aws']['spec']['provider']['aws']['region'], 'us-west-2')
+        [solver] = by_kind(docs, 'ClusterIssuer')[f'intentd-{NS}-letsencrypt']['spec']['acme']['solvers']
+        self.assertEqual(solver['dns01']['route53']['region'], 'us-east-1')
+        for es in by_kind(docs, 'ExternalSecret').values():
+            for d in es['spec']['data']:
+                self.assertTrue(d['remoteRef']['key'].startswith('intent/other/'), d['remoteRef']['key'])
 
     def test_public_certificate_can_be_turned_off_without_its_values(self):
         docs = render({'certs.public.enabled': False},
@@ -259,7 +295,8 @@ class Values(unittest.TestCase):
 
     def test_switches_remove_their_resources(self):
         docs = render({'certs.enabled': False, 'secrets.enabled': False},
-                      unset=['certs.public.acme.email', 'certs.public.route53.hostedZoneID', 'secrets.prefix'])
+                      unset=['certs.public.acme.email', 'certs.public.route53.hostedZoneID',
+                             'global.environment', 'global.region'])
         kinds = {d['kind'] for d in docs}
         self.assertFalse(kinds & {'Certificate', 'Issuer', 'ClusterIssuer', 'ExternalSecret', 'SecretStore'}, kinds)
 

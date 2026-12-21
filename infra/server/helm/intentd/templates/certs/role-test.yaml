@@ -41,6 +41,26 @@ spec:
     - digital signature
     - client auth
   {{- include "intentd.certs.leafSpec" (dict "root" . "component" "role-test") | nindent 2 }}
+{{- range $role := list "router" "server" }}
+---
+# The {{ $role }} role, for the positive and wrong-role checks: a test-only
+# leaf, so the pod (a third-party curl image) never holds the workloads' keys.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-as-{{ $role }}
+  labels:
+    {{- include "intentd.labels" (list $ "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ $name }}-as-{{ $role }}
+  commonName: intentd-role-test
+  uris:
+    - urn:intent:peer:{{ $role }}
+  usages:
+    - digital signature
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" $ "component" "role-test") | nindent 2 }}
+{{- end }}
 ---
 # One name for the servers' internal listeners (each server is reached by
 # its pod IP in normal traffic).
@@ -168,9 +188,9 @@ spec:
       configMap:
         name: {{ $name }}
     - name: router
-      secret: {secretName: {{ include "intentd.secretName" (list . "router-mtls") }}, defaultMode: 0440}
+      secret: {secretName: {{ $name }}-as-router, defaultMode: 0440}
     - name: server
-      secret: {secretName: {{ include "intentd.secretName" (list . "server-mtls") }}, defaultMode: 0440}
+      secret: {secretName: {{ $name }}-as-server, defaultMode: 0440}
     - name: norole
       secret: {secretName: {{ $name }}-norole, defaultMode: 0440}
     - name: unknown

@@ -36,7 +36,8 @@ required=(
   --set accounts.targetGroupBinding.targetGroupARN=arn:aws:elasticloadbalancing:us-east-2:000000000000:targetgroup/accounts/0
   --set certs.public.acme.email=ops@example.com
   --set certs.public.route53.hostedZoneID=Z0000000000000000000
-  --set secrets.prefix=intent/check
+  --set global.environment=check
+  --set global.region=us-east-2
 )
 
 render() { # render <name> [helm args...]
@@ -143,7 +144,8 @@ expect_fail "cloud.domain needs accounts.enabled" "${required[@]}" --set account
 expect_fail "certs.public.acme.email is required" "${required[@]}" --set certs.public.acme.email=
 expect_fail "certs.public.route53.hostedZoneID is required" "${required[@]}" \
   --set certs.public.route53.hostedZoneID=
-expect_fail "secrets.prefix is required" "${required[@]}" --set secrets.prefix=
+expect_fail "secrets.prefix is required" "${required[@]}" --set global.environment=
+expect_fail "secrets.region is required" "${required[@]}" --set global.region=
 expect_fail "secrets.oauthProviders: unknown provider" "${required[@]}" \
   --set 'secrets.oauthProviders={gitlab}'
 
