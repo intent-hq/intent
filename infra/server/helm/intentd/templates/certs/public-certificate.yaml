@@ -1,0 +1,58 @@
+{{- if and .Values.certs.enabled .Values.certs.public.enabled }}
+{{- $domain := required "cloud.domain is required for the router's wildcard certificate" .Values.cloud.domain }}
+{{- $zone := required "certs.public.route53.hostedZoneID is required (terraform output cloud_zone_id)" .Values.certs.public.route53.hostedZoneID }}
+{{- $email := required "certs.public.acme.email is required (Let's Encrypt account contact)" .Values.certs.public.acme.email }}
+{{- $issuer := printf "%s-%s-letsencrypt" (include "intentd.fullname" .) .Release.Namespace }}
+# Let's Encrypt through DNS-01 in the stack's Route53 zone. cert-manager uses
+# its IRSA role (Terraform addons.tf), which may only write the
+# _acme-challenge.<cloud domain> TXT record. A ClusterIssuer, because only
+# those may use cert-manager's ambient AWS credentials; its name carries the
+# namespace so two releases never share one.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ $issuer }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  acme:
+    server: {{ .Values.certs.public.acme.server }}
+    email: {{ $email }}
+    privateKeySecretRef:
+      name: {{ $issuer }}-account
+    solvers:
+      - selector:
+          dnsZones:
+            - {{ $domain }}
+        dns01:
+          route53:
+            region: {{ required "certs.public.route53.region is required" .Values.certs.public.route53.region }}
+            hostedZoneID: {{ $zone }}
+---
+# The router's public certificate for <tenant>.<cloud domain>; TLS ends at
+# the router (NLB passthrough). The router reloads it in place when
+# cert-manager renews it, so it needs no restart.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "router-cloud-tls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "router-cloud-tls") }}
+  dnsNames:
+    - "*.{{ $domain }}"
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ $issuer }}
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: intentd
+      app.kubernetes.io/component: router
+{{- end }}

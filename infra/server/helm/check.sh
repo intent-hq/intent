@@ -34,6 +34,9 @@ required=(
   --set "imageSha=$sha"
   --set router.targetGroupBinding.targetGroupARN=arn:aws:elasticloadbalancing:us-east-2:000000000000:targetgroup/router/0
   --set accounts.targetGroupBinding.targetGroupARN=arn:aws:elasticloadbalancing:us-east-2:000000000000:targetgroup/accounts/0
+  --set certs.public.acme.email=ops@example.com
+  --set certs.public.route53.hostedZoneID=Z0000000000000000000
+  --set secrets.prefix=intent/check
 )
 
 render() { # render <name> [helm args...]
@@ -121,7 +124,7 @@ with_tgb=("${required[@]:2}")
 expect_fail "imageSha must be a full 40-character" "${with_tgb[@]}"
 expect_fail "imageSha must be a full 40-character" "${with_tgb[@]}" --set imageSha=latest
 expect_fail "router.targetGroupBinding.targetGroupARN is required" --set "imageSha=$sha" \
-  --set accounts.targetGroupBinding.targetGroupARN=x
+  --set accounts.targetGroupBinding.targetGroupARN=x "${required[@]:6}"
 expect_fail "must be the origin of cloud.accountsPublicUrl" "${required[@]}" \
   --set cloud.issuer=https://accounts.example.com
 expect_fail "server.terminationGracePeriodSeconds must be at least 90" "${required[@]}" \
@@ -137,5 +140,14 @@ expect_fail "nats.fullnameOverride must be" "${required[@]}" --set fullnameOverr
 expect_fail "the nats TLS secretNames must be" "${required[@]}" \
   --set nats.config.nats.tls.secretName=elsewhere
 expect_fail "cloud.domain needs accounts.enabled" "${required[@]}" --set accounts.enabled=false
+expect_fail "certs.public.acme.email is required" "${required[@]}" --set certs.public.acme.email=
+expect_fail "certs.public.route53.hostedZoneID is required" "${required[@]}" \
+  --set certs.public.route53.hostedZoneID=
+expect_fail "secrets.prefix is required" "${required[@]}" --set secrets.prefix=
+expect_fail "secrets.oauthProviders: unknown provider" "${required[@]}" \
+  --set 'secrets.oauthProviders={gitlab}'
+
+echo "== certificates and secrets (tests/test_certs_secrets.py)"
+HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_certs_secrets.py"
 
 echo "helm checks passed"

@@ -1,0 +1,178 @@
+{{- if and .Values.certs.enabled .Values.certs.roleTest.enabled .Values.accounts.enabled }}
+{{- $name := include "intentd.name" (list . "role-test") }}
+{{- $hook := dict "helm.sh/hook" "test" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+# `helm test`: against the live server and account API, a CA-signed
+# certificate with no role SAN or an unknown role is refused at the
+# handshake, and a certificate with the wrong role gets 403 on the other
+# role's endpoints. Two positive checks show the listeners are up, so a
+# refusal is not an outage. See ../README.md, "Checking the roles".
+#
+# Test certificates (not hooks: cert-manager must have issued them before
+# `helm test` runs). No-role: signed by the internal CA, no role SAN.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-norole
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ $name }}-norole
+  commonName: intentd-role-test
+  dnsNames:
+    - intentd-role-test
+  usages:
+    - digital signature
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "role-test") | nindent 2 }}
+---
+# Unknown role: a urn:intent:peer: SAN that is neither router nor server.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-unknown
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ $name }}-unknown
+  commonName: intentd-role-test
+  uris:
+    - urn:intent:peer:admin
+  usages:
+    - digital signature
+    - client auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "role-test") | nindent 2 }}
+---
+# One name for the servers' internal listeners (each server is reached by
+# its pod IP in normal traffic).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-server
+  labels:
+    {{- include "intentd.labels" (list . "intentd-role-test") | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-1"
+spec:
+  clusterIP: None
+  selector:
+    {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 4 }}
+  ports:
+    - name: internal
+      port: {{ .Values.server.internalPort }}
+      targetPort: internal
+      protocol: TCP
+{{- if .Values.networkPolicy.enabled }}
+---
+# NetworkPolicies add up: these admit the test pod next to the routers and
+# servers the workload policies admit, for the duration of the test.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-server
+  labels:
+    {{- include "intentd.labels" (list . "intentd-role-test") | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-role-test") | nindent 14 }}
+      ports:
+        - port: internal
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-accounts
+  labels:
+    {{- include "intentd.labels" (list . "intentd-role-test") | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-accounts") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-role-test") | nindent 14 }}
+      ports:
+        - port: internal
+          protocol: TCP
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-role-test") | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-1"
+data:
+  role-test.sh: |-
+{{ .Files.Get "files/role-test.sh" | indent 4 }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-role-test") | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: role-test
+      image: {{ .Values.certs.roleTest.image }}
+      command: ["/bin/sh", "/test/role-test.sh"]
+      env:
+        - name: SERVER_ADDR
+          value: "{{ $name }}-server.{{ .Release.Namespace }}.svc:{{ .Values.server.internalPort }}"
+        - name: SERVER_NAME
+          value: {{ .Values.internalServerName | quote }}
+        - name: SERVER_PORT
+          value: {{ .Values.server.internalPort | quote }}
+        - name: ACCOUNTS_URL
+          value: "https://{{ include "intentd.name" (list . "accounts-internal") }}.{{ .Release.Namespace }}.svc:{{ .Values.accounts.internalPort }}"
+      securityContext:
+        {{- toYaml .Values.containerSecurityContext | nindent 8 }}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 64Mi}
+      volumeMounts:
+        - {name: test, mountPath: /test, readOnly: true}
+        - {name: router, mountPath: /certs/router, readOnly: true}
+        - {name: server, mountPath: /certs/server, readOnly: true}
+        - {name: norole, mountPath: /certs/norole, readOnly: true}
+        - {name: unknown, mountPath: /certs/unknown, readOnly: true}
+  volumes:
+    - name: test
+      configMap:
+        name: {{ $name }}
+    - name: router
+      secret: {secretName: {{ include "intentd.secretName" (list . "router-mtls") }}, defaultMode: 0440}
+    - name: server
+      secret: {secretName: {{ include "intentd.secretName" (list . "server-mtls") }}, defaultMode: 0440}
+    - name: norole
+      secret: {secretName: {{ $name }}-norole, defaultMode: 0440}
+    - name: unknown
+      secret: {secretName: {{ $name }}-unknown, defaultMode: 0440}
+{{- end }}

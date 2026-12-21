@@ -23,3 +23,9 @@ server:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
     limits: {memory: 4Gi}
+
+# Certificates and secrets (README.md, "Certificates and secrets"). The
+# install command also sets certs.public.acme.email and
+# certs.public.route53.hostedZoneID (terraform output cloud_zone_id).
+secrets:
+  prefix: intent/staging

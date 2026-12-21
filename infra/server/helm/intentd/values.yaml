@@ -255,8 +255,56 @@ nats:
   natsBox:
     enabled: false
 
-# templates/certs: cert-manager Issuers and Certificates.
-certs: {}
+# templates/certs: cert-manager Issuers and Certificates (cert-manager from
+# Terraform addons.tf).
+certs:
+  # Off: the Secrets in the contract (../README.md) must exist already, as in
+  # the kind smoke test.
+  enabled: true
+  # Cluster DNS domain, for the <service>.<ns>.svc.<domain> SANs.
+  clusterDomain: cluster.local
+  # Internal leaves (router, server, accounts internal, NATS) from the CA
+  # Issuer. intentd reads them at start, so a renewal rolls the pods through
+  # Reloader; renewing 30 days early leaves time to see a failed issuance.
+  internal:
+    duration: 2160h
+    renewBefore: 720h
+  # The router's Let's Encrypt wildcard *.<cloud.domain>, DNS-01 in Route53.
+  public:
+    enabled: true
+    acme:
+      # For a first bring-up, Let's Encrypt staging:
+      # https://acme-staging-v02.api.letsencrypt.org/directory
+      server: https://acme-v02.api.letsencrypt.org/directory
+      # Contact for expiry notices. Required.
+      email: ""
+    route53:
+      region: us-east-2
+      # terraform output cloud_zone_id. Required.
+      hostedZoneID: ""
+  # `helm test`: certificates without a role, or with the wrong one, are
+  # refused by the server and the account API (../README.md).
+  roleTest:
+    enabled: true
+    image: docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
 
-# templates/secrets: ExternalSecrets.
-secrets: {}
+# templates/secrets: ExternalSecrets (External Secrets from Terraform
+# addons.tf).
+secrets:
+  # Off: the Secrets in the contract must exist already.
+  enabled: true
+  # Secrets Manager name prefix: terraform output secrets_manager_prefix,
+  # e.g. intent/staging. Required.
+  prefix: ""
+  region: us-east-2
+  # How often External Secrets re-reads Secrets Manager. Pods read these
+  # values at start; Reloader rolls them on a change (../README.md, Rotation).
+  refreshInterval: 1h
+  # Sign-in providers whose client id and secret are in
+  # <prefix>/accounts-oauth (github, google). A listed provider's two
+  # properties must exist there, or the ExternalSecret stays not ready.
+  oauthProviders: [github, google]
+  # intentd-ghcr-pull from <prefix>/ghcr-pull, for private images (add it to
+  # images.pullSecrets).
+  ghcrPull:
+    enabled: false

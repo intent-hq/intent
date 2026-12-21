@@ -96,6 +96,86 @@ Notes:
   holding only `ca.crt` of the pod's mTLS Secret, so no leaf becomes a
   trust anchor).
 
+## Certificates and secrets
+
+`intentd/templates/certs` (cert-manager) and `intentd/templates/secrets`
+(External Secrets) create every Secret in the [contract](#secret-contract).
+cert-manager, External Secrets and Reloader come from Terraform
+(`../terraform/addons.tf`); each Secrets Manager secret needs a value first
+(`../terraform/README.md`, step 5, with the commands that create them).
+
+| Source | Secrets |
+|---|---|
+| CA Issuer `intentd-internal-ca` (key pair from Secrets Manager `internal-ca`) | router, server, accounts internal and NATS certificates; each Secret's `ca.crt` is the internal CA |
+| Let's Encrypt, DNS-01 in Route53 (cert-manager's IRSA role) | `intentd-router-cloud-tls`, `*.<cloud.domain>` |
+| Secrets Manager `<secrets.prefix>/<name>`, SecretStore `intentd-aws` (the External Secrets controller's IRSA role) | keyrings, NATS credentials and auth config, database URLs, OAuth apps, `ghcr-pull` |
+
+Values to set (`staging.values.yaml` sets `secrets.prefix`):
+
+| Value | From |
+|---|---|
+| `certs.public.route53.hostedZoneID` | `terraform output -raw cloud_zone_id` |
+| `certs.public.acme.email` | contact for Let's Encrypt expiry notices |
+| `secrets.prefix` | `terraform output -raw secrets_manager_prefix` |
+| `secrets.oauthProviders` | the providers in `accounts-oauth` (default both) |
+
+For a first bring-up, set `certs.public.acme.server` to Let's Encrypt staging
+(`https://acme-staging-v02.api.letsencrypt.org/directory`) until the DNS-01
+challenge works, so failures do not count against the production rate limit.
+
+On a first install the migrate Jobs run before the release's resources. The
+SecretStore and the ExternalSecrets the Jobs read (`neki-direct`,
+`accounts-db-direct`, `ghcr-pull`) are `pre-install,pre-upgrade` hooks with a
+lower weight. A Job whose Secret External Secrets has not synced yet waits in
+`CreateContainerConfigError` until it appears. Those Secrets are created with
+`creationPolicy: Orphan`, so recreating the hook on an upgrade never deletes
+them, and `helm uninstall` leaves them (delete them by hand with the
+namespace).
+
+### Rotation
+
+intentd reads internal certificates, keyrings, NATS credentials and database
+URLs once at start. Each Deployment lists the Secrets it reads in
+`secret.reloader.stakater.com/reload`, so Reloader rolls it when one changes.
+The router's wildcard is not listed: the router reloads it in place.
+
+| What | When | What happens | Client impact |
+|---|---|---|---|
+| Router wildcard | cert-manager renews 30 days before expiry | The kubelet updates the mounted files (within about a minute); the router checks them on a timer and swaps the certificate in place | None: open connections keep their session |
+| Internal leaves (router, server, account API, NATS) | 90-day certificates, renewed 30 days early | Reloader rolls the Deployments that list the Secret. NATS reloads its TLS files itself (config reloader sidecar) | Router pods drain one at a time; desktops on a draining router reconnect through the NLB, as on any router deploy. Servers hand their tenants off gracefully. The account API is behind the ALB (25 s deregistration delay): none |
+| Keyrings | By hand | Two puts, each rolled by Reloader: add the new key line and wait for the rollout, then set `active` to it. Rows sealed with an old key stay readable while its line is in the file | As internal leaves |
+| NATS user | By hand | Generate new creds for the user, put them in `nats-creds` and wait for the rollout, then revoke the old user (`nsc revoke add-user`, regenerate `auth`, put it again) | As internal leaves |
+| Internal CA | By hand; the CA lasts ten years | Put the new CA in `internal-ca`, then reissue every leaf (`cmctl renew --namespace <ns> --all`); Reloader rolls everything | Disruptive: until every pod has restarted, pods on the old and the new CA refuse each other. Use a maintenance window |
+
+Renewing 30 days early leaves time to notice a failed issuance (`kubectl get
+certificate`, `READY` False) before a certificate expires. A renewal does not
+cut an open TLS session; only the restart that loads it does. Reloading the
+internal certificates in process, as the router does for its wildcard, would
+remove the router drain.
+
+### Checking the roles
+
+`helm test` runs `intentd-role-test` (`intentd/templates/certs/role-test.yaml`,
+`intentd/files/role-test.sh`) against the live servers and account API:
+
+```bash
+helm test intentd -n intentd --filter name=intentd-role-test --logs
+```
+
+The release issues two test certificates from the internal CA: one with no
+role SAN, one with an unknown role (`urn:intent:peer:admin`). The test
+expects:
+
+| Certificate | Server internal listener | Account API internal listener |
+|---|---|---|
+| no role, unknown role | handshake refused | handshake refused |
+| router | `/ws` admitted, `/internal/forward` 403 | JWKS 200, tenant members 403 |
+| server | `/internal/forward` admitted, `/ws` 403 | |
+
+For the test only, a headless Service names the servers' internal port, and
+two NetworkPolicies admit the test pod to the server and account API
+internal ports (policies add up; the workload policies are unchanged).
+
 ## Choosing imageSha
 
 The chart takes one intentd commit, `imageSha` (40 hex characters), for
@@ -114,8 +194,10 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
 1. Terraform applied ([`../terraform/README.md`](../terraform/README.md)):
    the cluster, the AWS Load Balancer Controller, External Secrets, the
    Secrets Manager values and the NS delegation.
-2. cert-manager installed, and the Secrets in the table above present (the
-   chart's `templates/certs` and `templates/secrets`, or created by hand).
+2. A value in every Secrets Manager secret (`../terraform/README.md`,
+   step 5). The chart creates the Secrets in the table above from them and
+   from cert-manager ([Certificates and secrets](#certificates-and-secrets));
+   with `certs.enabled` and `secrets.enabled` off, create them by hand.
    The migrate Jobs run before the release's other resources, so
    `templates/secrets` makes their SecretStore and the
    `intentd-neki-direct` and `intentd-accounts-db-direct` ExternalSecrets
@@ -141,6 +223,8 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
      -f ../helm/staging.values.yaml --set imageSha=$sha \
      --set router.targetGroupBinding.targetGroupARN=$(terraform output -raw router_target_group_arn) \
      --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn) \
+     --set certs.public.route53.hostedZoneID=$(terraform output -raw cloud_zone_id) \
+     --set certs.public.acme.email=<ops contact> \
      --wait --timeout 15m
    ```
 
@@ -156,7 +240,7 @@ the upgrade stops before any workload changes; the next attempt replaces it.
 ## Checks
 
 ```bash
-infra/server/helm/check.sh        # lint, template, kubeconform, contract, refusals
+infra/server/helm/check.sh        # lint, template, kubeconform, contract, refusals, cert/secret tests
 infra/server/helm/smoke-kind.sh   # kind cluster: Postgres, NATS, all workloads, one tenant
 ```
 

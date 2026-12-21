@@ -3,3 +3,4 @@
 *.bak
 *.tmp
 *.orig
+tests/

@@ -36,7 +36,8 @@ flowchart LR
 | Secrets Manager containers | `secrets.tf` | `intent/<environment>/<name>`, KMS-encrypted. No values in Terraform |
 | AWS Load Balancer Controller | `addons.tf` | Helm. Own IAM policy: describe calls plus register/deregister on the two target groups only; no security group changes |
 | External Secrets | `addons.tf` | Helm. May read only this stack's secrets |
-| cert-manager IRSA role | `addons.tf` | Route53 DNS-01, only the `_acme-challenge.<cloud_domain>` TXT record |
+| cert-manager | `addons.tf` | Helm, with CRDs. Its IRSA role may write only the `_acme-challenge.<cloud_domain>` TXT record (Route53 DNS-01 for the router's wildcard certificate). The chart's CA Issuer signs the internal mTLS certificates |
+| Reloader | `addons.tf` | Helm. Rolls a Deployment when a Secret named in its `secret.reloader.stakater.com/reload` annotation changes (intentd reads internal certificates and keyrings only at start) |
 
 GHCR: the nodes pull over NAT. If the images are private, put a
 `dockerconfigjson` in the `ghcr-pull` secret and reference it from the chart.
@@ -174,24 +175,87 @@ that identity. To add an operator, add their role ARN and apply again. Narrow
 ### 5. Put secret values
 
 Terraform creates empty secrets. Put each value from a secure shell, never
-through Terraform or a tfvars file:
+through Terraform or a tfvars file, and delete the local files afterwards:
 
 ```bash
-aws secretsmanager put-secret-value --secret-id intent/staging/neki-pooler-url \
+aws secretsmanager put-secret-value --secret-id intent/staging/<name> \
   --secret-string file://<path>
 terraform output secret_arns
 ```
 
-| Secret | Holds |
-|---|---|
-| `neki-pooler-url`, `neki-direct-url` | Neki connection URLs: port 6432 (app traffic) and 5432 (migrations) |
-| `accounts-db-pooler-url`, `accounts-db-direct-url` | Same for the account database |
-| `internal-ca`, `router-mtls`, `server-mtls` | Internal CA and role leaf certificates for router ↔ server mTLS |
-| `server-keyring` | Keyring for tenant secrets |
-| `nats-creds` | NATS credentials |
-| `accounts-oauth` | GitHub and Google OAuth client secrets |
-| `accounts-signing-keys` | Account token signing keys |
-| `ghcr-pull` | Optional `dockerconfigjson` for private GHCR images |
+External Secrets copies them into the cluster (the chart's
+`templates/secrets/`). JSON secrets are read by property; property names
+have no dots.
+
+| Secret | Holds | Format |
+|---|---|---|
+| `internal-ca` | CA that signs the internal mTLS certificates (cert-manager CA Issuer) | JSON `{"cert": "<PEM>", "key": "<PEM>"}` |
+| `server-keyring` | Keyring for tenant secrets (server and router) | JSON `{"keys": "<id>=<base64 32 bytes>\n...", "active": "<id>"}` |
+| `accounts-signing-keys` | Keyring sealing the account token signing keys | Same as `server-keyring` |
+| `nats-creds` | NATS user credentials per role, and the server's auth config | JSON `{"server": "<.creds>", "router": "<.creds>", "accounts": "<.creds>", "auth": "<nats-server config>"}` |
+| `neki-pooler-url`, `neki-direct-url` | Neki connection URLs: port 6432 (app traffic) and 5432 (migrations) | Plain URL |
+| `neki-provisioner-url` | Neki URL as the provisioner role (`PROVISIONER_GRANTS`) for intent-accounts | Plain URL |
+| `accounts-db-pooler-url`, `accounts-db-direct-url` | Same for the account database | Plain URL |
+| `accounts-oauth` | OAuth apps of the sign-in providers listed in the chart's `secrets.oauthProviders` | JSON `{"github_client_id": ..., "github_client_secret": ..., "google_client_id": ..., "google_client_secret": ...}` |
+| `ghcr-pull` | Optional, for private GHCR images (`secrets.ghcrPull.enabled`) | `dockerconfigjson` |
+
+Every listed secret needs a value before the chart is installed: an
+ExternalSecret whose source is empty stays not ready, and so do the pods that
+mount it. `ghcr-pull` is read only when enabled.
+
+Create the values on a machine you trust, in a temporary folder (`umask 077`).
+The commands use `openssl`, `jq` and [`nsc`](https://github.com/nats-io/nsc).
+
+**Internal CA** (ECDSA P-256, ten years). Leaves are short-lived and renewed by
+cert-manager; the CA is replaced only by the procedure in the chart README.
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out ca.key
+openssl req -x509 -new -key ca.key -sha256 -days 3650 \
+  -subj "/CN=Intent internal CA (staging)" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" -out ca.crt
+jq -n --rawfile cert ca.crt --rawfile key ca.key '{cert: $cert, key: $key}' > internal-ca.json
+```
+
+**Keyrings** (`server-keyring`, `accounts-signing-keys`). Key ids use
+`A-Z a-z 0-9 . _ -`. Rotation adds a line first, then moves `active` (chart
+README).
+
+```bash
+printf 'k1=%s\n' "$(openssl rand -base64 32)" > keys
+jq -n --rawfile keys keys --arg active k1 '{keys: $keys, active: $active}' > server-keyring.json
+```
+
+**NATS** (decentralized auth: an operator, one account, a user per role; the
+permissions live in the user JWTs). The server loads the operator and account
+JWTs from `auth` (memory resolver).
+
+```bash
+# Keep nsc's stores and keys in this folder, not in your home directory.
+nsc() { command nsc -H "$PWD/nsc" --keystore-dir "$PWD/nkeys" "$@"; }
+# ed25519: nsc 2.16 defaults to ML-DSA keys, which nats-server 2.15 rejects.
+nsc add operator --alg ed25519 --generate-signing-key --sys --name intent-staging
+nsc add account --alg ed25519 --name INTENT
+nsc add user --alg ed25519 --account INTENT --name server \
+  --allow-pub 'intentd.ev.v1.>' \
+  --allow-sub 'intentd.ev.v1.>,intent.auth.revocations,intent.tenant.provisioned'
+nsc add user --alg ed25519 --account INTENT --name router \
+  --deny-pub '>' --allow-sub intent.auth.revocations
+nsc add user --alg ed25519 --account INTENT --name accounts \
+  --allow-pub 'intent.auth.revocations,intent.tenant.provisioned' --deny-sub '>'
+for u in server router accounts; do nsc generate creds --account INTENT --name $u > $u.creds; done
+nsc generate config --mem-resolver --config-file auth.conf
+nats-server -c auth.conf -t   # optional: the config parses
+jq -n --rawfile server server.creds --rawfile router router.creds \
+  --rawfile accounts accounts.creds --rawfile auth auth.conf \
+  '{server: $server, router: $router, accounts: $accounts, auth: $auth}' > nats-creds.json
+```
+
+Keep `nsc` and `nkeys` (the operator and account signing keys) offline: they
+are needed to add or revoke a user later, and are not stored in the cluster.
+Checked with nsc 2.16.0 and nats-server 2.15.3: TLS from the internal CA, and
+each user's publish and subscribe rights as listed.
 
 ### 6. Hand-off to the Helm chart
 
@@ -200,10 +264,13 @@ The chart needs these outputs:
 ```bash
 terraform output router_target_group_arn     # TargetGroupBinding, port 5191
 terraform output accounts_target_group_arn   # TargetGroupBinding, port 8080
-terraform output external_secrets_role_arn   # ClusterSecretStore (aws, region us-east-2)
-terraform output cert_manager_role_arn       # cert-manager service account (DNS-01)
-terraform output cloud_zone_id               # cert-manager Route53 solver (hosted zone id)
+terraform output cloud_zone_id               # certs.public.route53.hostedZoneID
+terraform output region                      # global.region (SecretStore, Route53 solver)
+terraform output secrets_manager_prefix      # intent/<environment>, from global.environment
 ```
+
+The cert-manager and External Secrets roles are attached to those
+controllers' service accounts here; the chart needs no role ARN.
 
 `TargetGroupBinding`s must not set `spec.networking`: the security group rules
 are in Terraform, and the controller's role cannot change security groups.
