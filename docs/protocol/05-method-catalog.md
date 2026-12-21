@@ -617,7 +617,8 @@ On a machine that runs agents for backends ([remote machines](./methods/nodes.md
 }
 ```
 
-- `runnerWaits` has one entry per backend linked to this machine now, sorted by `backend`; `[]` when none is linked. Omitted on a daemon that cannot run agents for backends.
+- `runnerWaits` has one entry per backend this machine runs agents for, sorted by `backend`, also while that backend's link is down (its launches and locks can still be stuck); `[]` when there is none. Omitted on a daemon without the executor (Windows, or before startup installs it) and on the multi-tenant server (`intentd-server`).
+- For a launch waiting before its agent exists (`checkoutRemoval`, `reclaim`), `stageMs` counts from the start of the current wait, so it can be less than `waitedMs`.
 - `holder` is omitted while a lock is free and only waited for (a moment between holders). `waiters` are longest waiting first.
 - `op` and `stage` values are diagnostic names, not a closed set: clients show them as text.
 - Administrator-only: a collaborator's `system.status` omits it.
