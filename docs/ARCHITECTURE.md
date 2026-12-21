@@ -2570,8 +2570,8 @@ static server, never a candidate), `served_tenants` and `draining`.
    After 10 s orphaned, any server with room may claim it.
 3. **Capacity.** `INTENTD_SERVER_MAX_TENANTS` (default 50). A server at
    capacity claims nothing.
-4. **Rebalance.** Target = active tenants / live servers, rounded up and at
-   least 1. A server serving
+4. **Rebalance.** Target = active tenants / live non-draining servers,
+   rounded up and at least 1. A server serving
    more than 1.2 × target hands off one tenant another candidate ranks first
    for, at most once per `INTENTD_SERVER_REBALANCE_SECS` (default 30), through
    the graceful hand-off. Its clients see `1001` and reconnect.
