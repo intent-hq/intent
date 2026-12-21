@@ -3321,6 +3321,60 @@ A sandbox that hosts a workspace's home is **co-owned by the workspace**:
    keep the previous state; their calls still fail with `home-unavailable`,
    which they show as an error.
 
+###### Terminal targets
+
+*(Additive, docs first.)* `client.hello.server.capabilities.terminalTargets: 1`
+means the orchestrator opens a terminal on a machine or sandbox other than the
+home. It is advertised only together with `workspaceHomes: 1`. Clients offer
+the target picker only when it is exactly `1`; it grants no caller authority.
+
+`terminal.create` takes an optional `target`. Omitted, or `{ kind: "home" }`,
+opens the terminal on the home as above.
+
+```ts
+type TerminalTargetRequest =
+  | { kind: "home" }
+  | { kind: "agent"; remoteAgentId: string }   // an existing sandbox: the agent's checkout
+  | { kind: "machine"; nodeId: string };       // a machine; the home checkout when it is the home
+
+interface TerminalTarget {
+  kind: "home" | "agent" | "machine";
+  nodeId?: string;               // absent for a cloud home that is not running
+  remoteAgentId?: string;        // kind "agent"
+  label: string;                 // the machine's name; for "agent" the agent's name
+  machineName?: string;          // kind "agent": the machine or sandbox it runs on
+  available: boolean;
+  reason?: "offline" | "update-required" | "home-unavailable" | "agent-stopped";
+}
+```
+
+| Method | Params | Result |
+| --- | --- | --- |
+| terminal.targets | workspaceId (req) | `{ targets: TerminalTarget[] }`; owner and managers; gated by `terminalTargets: 1`. Rows in order: the home; then this workspace's remote agents with a live checkout (`kind: "agent"`), newest first; then every other machine in the [ordered machine list](#ordered-machine-list) with a `nodeId` (exposed machines and running cloud machines). A machine that is the home is listed once, as the home. Rows that cannot open a terminal now are listed with `available: false` and a `reason`. |
+
+1. **Home.** `{ kind: "home" }` and `{ kind: "machine", nodeId }` of the home's
+   machine both open in the home checkout, with the usual `home-unavailable`
+   rules.
+2. **Sandbox.** `{ kind: "agent", remoteAgentId }` opens the user's shell in
+   that agent's checkout on its machine or cloud sandbox. `cwd` is relative to
+   that checkout. The agent must belong to `workspaceId`. A stopped cloud
+   sandbox is not started: the call fails.
+3. **Machine.** `{ kind: "machine", nodeId }` of a machine that is not the home
+   opens the user's shell in the machine user's home directory. No workspace
+   checkout is made there. `cwd` is relative to that directory.
+4. **Who.** As for home terminals: owner and managers; collaborators get
+   `-32003`.
+5. **Rows.** Each `terminal.list` row of a terminal opened on a target carries
+   `target: TerminalTarget` (as it was at create); a home terminal's row omits
+   it. The terminal's buffer, replay offsets and multi-client attach stay on
+   the orchestrator, as for home terminals.
+6. **Errors.** `-32602` with `data.code`: `terminal-target-unknown` (no such
+   machine, or the agent is not in the workspace), `terminal-target-unavailable`
+   (`data.reason` as in `TerminalTarget.reason`), and `machine-update-required`
+   (the machine's link is below nodeProtocol 29).
+7. **Link.** The orchestrator sends `ptyOpen` with `agentId` or `machine: true`
+   instead of `homeId` ([terminals on other targets](../node-link.md#terminals-on-other-targets-nodeprotocol-29)).
+
 ##### Reported daemon mode
 
 A daemon reports its running mode as

@@ -324,6 +324,15 @@ reach the team is `permission-denied`. With [NoMac entries](./methods/nodes.md#c
 reason: no NoMac credit is `cloud-quota` `limit: "plan"`, and no free Mac is
 `no-capacity`. No error carries a provider key or token.
 
+### Terminal target errors
+
+[Terminal targets](./methods/nodes.md#terminal-targets) add `-32602` with
+`data.code` `terminal-target-unknown` and `terminal-target-unavailable`
+(`data.reason`: `offline`, `update-required`, `home-unavailable` or
+`agent-stopped`) to `terminal.create`; a machine below nodeProtocol 29 fails
+with the existing `machine-update-required`. No new numeric error is
+introduced.
+
 ### Truncated note read errors
 
 The opt-in [truncated note read contract](./methods/notes-tasks.md#truncated-note-reads-additive-contract)
