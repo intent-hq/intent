@@ -107,7 +107,7 @@ spec:
               value: /etc/intentd/mtls/tls.key
             - name: INTENTD_ACCOUNTS_INTERNAL_CA
               value: /etc/intentd/mtls/ca.crt
-            {{- if .Values.nats.enabled }}
+            {{- if include "intentd.natsOn" . }}
             - name: INTENTD_ACCOUNTS_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}
             {{- if .Values.natsClient.creds }}
@@ -119,6 +119,10 @@ spec:
             {{- with .Values.accounts.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.accounts.preStopSleepSeconds }}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
@@ -137,7 +141,7 @@ spec:
             - name: internal-tls
               mountPath: /etc/intentd/mtls
               readOnly: true
-            {{- if .Values.nats.enabled }}
+            {{- if include "intentd.natsOn" . }}
             - name: internal-ca
               mountPath: /etc/intentd/internal-ca
               readOnly: true
@@ -153,7 +157,7 @@ spec:
           secret:
             secretName: {{ include "intentd.secretName" (list . "accounts-internal-tls") }}
             defaultMode: 0440
-        {{- if .Values.nats.enabled }}
+        {{- if include "intentd.natsOn" . }}
         {{- include "intentd.caTrustVolume" (list . "accounts-internal-tls") | nindent 8 }}
         {{- if .Values.natsClient.creds }}
         - name: nats-creds

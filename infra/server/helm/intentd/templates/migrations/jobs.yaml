@@ -6,7 +6,8 @@ port (5432): migrations hold pg_advisory_lock, a session lock the
 transaction pooler (6432) cannot keep. Old pods keep serving meanwhile, so
 every migration must stay compatible with the release before it.
 
-The Jobs read the neki-direct and accounts-db-direct Secrets before the release's
+The Jobs read the neki-direct and accounts-db-direct Secrets (and pull
+with ghcr-pull when secrets.ghcrPull.enabled) before the release's
 other resources exist, so templates/secrets makes those
 ExternalSecrets and their SecretStore hooks with a lower weight
 (README.md, "Install order").

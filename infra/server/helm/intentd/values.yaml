@@ -149,7 +149,13 @@ accounts:
   # provisioner-url: new tenants are seeded in the tenant database. Off:
   # new tenants stay "provisioning".
   provisioner: true
-  terminationGracePeriodSeconds: 30
+  # Time the pod keeps serving after it is marked for deletion, so the ALB
+  # stops sending it new requests first (intentd-accounts refuses new
+  # connections at SIGTERM).
+  preStopSleepSeconds: 15
+  # Above preStopSleepSeconds plus intentd-accounts' 20 s in-flight grace;
+  # the chart refuses less.
+  terminationGracePeriodSeconds: 45
   resources:
     requests: {cpu: 100m, memory: 64Mi}
     limits: {memory: 256Mi}
@@ -184,7 +190,8 @@ networkPolicy:
 
 # How the intentd pods reach NATS (revocations and the event fabric).
 natsClient:
-  # Empty: tls://<fullname>-nats.<namespace>.svc:4222 (the bundled cluster).
+  # Empty: tls://<fullname>-nats.<namespace>.svc:4222 (the bundled cluster,
+  # nats.enabled). Set it to use an external NATS instead.
   url: ""
   # Off loopback intentd requires tls://. The pods trust the server
   # certificate through the internal CA (ca.crt of their internal TLS

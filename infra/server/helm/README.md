@@ -11,6 +11,9 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
 | `intentd-nats` | StatefulSet (official NATS chart) | `tls://intentd-nats.<ns>.svc:4222` | chart defaults |
 | `intentd-migrate-tenant`, `intentd-migrate-accounts` | Jobs, pre-install and pre-upgrade hooks | direct Postgres port 5432 | — |
 
+- **Rollouts** surge one pod first (`maxUnavailable: 0`). With the
+  namespace label in "Install order", the router and accounts also wait
+  for their load balancer target to turn healthy.
 - **Router.** `INTENTD_ROUTER_MODE` is unset (holder-sticky) until a soak;
   then set `router.mode=spread` together with `server.forwarding=true`.
   It serves `*.<cloud.domain>` with the wildcard certificate and reloads it
@@ -22,7 +25,9 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
   SIGTERM (grace 90 s; the chart refuses less). Instance id is the pod
   name, internal address the pod IP. Rollouts surge one pod first and the
   PDB allows one disruption at a time.
-- **Accounts.** The public API sits behind the ALB. The internal listener
+- **Accounts.** The public API sits behind the ALB. A preStop sleep keeps
+  a stopping pod serving until the ALB deregisters it (intentd-accounts
+  refuses new connections at SIGTERM), then 20 s of in-flight grace. The internal listener
   (JWKS, revocation catch-up, tenant members) is ClusterIP only, and a
   NetworkPolicy admits router and server pods alone. Revocations publish on
   NATS; routers and servers also catch up through the internal listener.
@@ -114,13 +119,25 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
    The migrate Jobs run before the release's other resources, so
    `templates/secrets` makes their SecretStore and the
    `intentd-neki-direct` and `intentd-accounts-db-direct` ExternalSecrets
-   hooks with a lower weight; a Job waits until External Secrets has
-   synced its Secret.
-3. Install or upgrade:
+   (and `intentd-ghcr-pull` with `secrets.ghcrPull.enabled`: the Jobs pull
+   with it) hooks with a lower weight; a Job waits until External Secrets
+   has synced its Secret.
+3. Create the namespace with the AWS Load Balancer Controller's pod
+   readiness gate, so a rollout waits until each new router and accounts
+   pod is healthy in its NLB or ALB target group before it removes an old
+   one (Kubernetes readiness alone does not cover the target group's
+   initial health checks):
+
+   ```bash
+   kubectl create namespace intentd
+   kubectl label namespace intentd elbv2.k8s.aws/pod-readiness-gate-inject=enabled
+   ```
+
+4. Install or upgrade:
 
    ```bash
    cd infra/server/terraform
-   helm upgrade --install intentd ../helm/intentd -n intentd --create-namespace \
+   helm upgrade --install intentd ../helm/intentd -n intentd \
      -f ../helm/staging.values.yaml --set imageSha=$sha \
      --set router.targetGroupBinding.targetGroupARN=$(terraform output -raw router_target_group_arn) \
      --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn) \
@@ -129,7 +146,7 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
 
    Run `../helm/tools.sh` once first: it puts the pinned NATS chart into
    `intentd/charts` (or run `helm dependency build ../helm/intentd`).
-4. Place a tenant: the account API provisions cloud tenants. A self-hosted
+5. Place a tenant: the account API provisions cloud tenants. A self-hosted
    test tenant is one row: `INSERT INTO tenant_placement (tenant, kind)
    VALUES ('<id>', 'static');` on the tenant database.
 
@@ -149,5 +166,5 @@ delegated cgroup: `systemd-run --user --scope -p Delegate=yes
 --setenv=KIND_EXPERIMENTAL_PROVIDER=podman infra/server/helm/smoke-kind.sh`)
 and openssl, pulls the published
 images for `IMAGE_SHA` (default: the newest commit with a `complete-`
-marker on intentd `main`), and deletes its cluster on exit
+marker at or before the `packages/intentd` pin), and deletes its cluster on exit
 (`KEEP_CLUSTER=1` keeps it).

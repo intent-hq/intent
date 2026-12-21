@@ -11,7 +11,8 @@
 #
 # Usage: infra/server/helm/smoke-kind.sh [TOOLS_DIR]
 #   IMAGE_SHA     intentd commit whose published images to run (default: the
-#                 newest intentd main commit with a complete- marker)
+#                 newest commit with a complete- marker at or before the
+#                 packages/intentd pin of this checkout)
 #   KEEP_CLUSTER  1: keep the cluster for debugging (kind delete cluster
 #                 --name <printed name> removes it)
 #   KIND_EXPERIMENTAL_PROVIDER=podman for podman instead of Docker.
@@ -55,24 +56,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# curl with a deadline, so a stalled registry or API call fails the run.
+fetch() { curl -sSf --retry 3 --max-time 60 "$@"; }
+
 if [ -z "${IMAGE_SHA:-}" ]; then
-  # Newest intentd main commit whose image set is complete.
-  token=$(curl -sSf "https://ghcr.io/token?scope=repository:intent-hq/intentd-server:pull" |
+  # The newest commit with a complete image set at or before this checkout's
+  # intentd pin (the gitlink, so no submodule checkout is needed): the
+  # result follows the pin, not whatever intentd main is now.
+  pin=$(git -C "$(git -C "$here" rev-parse --show-toplevel)" ls-tree HEAD packages/intentd | awk '{print $3}')
+  : "${pin:?no packages/intentd gitlink in this checkout}"
+  token=$(fetch "https://ghcr.io/token?scope=repository:intent-hq/intentd-server:pull" |
     python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-  tags=$(curl -sSf -H "Authorization: Bearer $token" \
+  tags=$(fetch -H "Authorization: Bearer $token" \
     "https://ghcr.io/v2/intent-hq/intentd-server/tags/list?n=10000")
   auth=()
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi
-  for commit in $(curl -sSf "${auth[@]}" "https://api.github.com/repos/intent-hq/intentd/commits?sha=main&per_page=50" |
-    python3 -I -c 'import json,sys; [print(c["sha"]) for c in json.load(sys.stdin)]'); do
+  # Assigned first, so a failed API call stops the run (set -e) instead of
+  # looking like "no complete image set".
+  history=$(fetch "${auth[@]}" "https://api.github.com/repos/intent-hq/intentd/commits?sha=$pin&per_page=100" |
+    python3 -I -c 'import json,sys; [print(c["sha"]) for c in json.load(sys.stdin)]')
+  for commit in $history; do
     if [[ $tags == *"\"complete-$commit\""* ]]; then
       IMAGE_SHA=$commit
       break
     fi
   done
-  : "${IMAGE_SHA:?no complete- image set among the last 50 intentd main commits}"
+  : "${IMAGE_SHA:?no complete- image set among the 100 intentd commits up to the pin $pin}"
 fi
 echo "images: $IMAGE_SHA"
 

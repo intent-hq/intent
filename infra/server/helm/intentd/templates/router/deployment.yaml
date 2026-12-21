@@ -113,7 +113,7 @@ spec:
               value: /etc/intentd/cloud-tls/tls.key
             - name: INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL
               value: {{ include "intentd.accountsInternalUrl" . }}
-            {{- if .Values.nats.enabled }}
+            {{- if include "intentd.natsOn" . }}
             - name: INTENTD_ROUTER_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}
             {{- if .Values.natsClient.creds }}
@@ -156,7 +156,7 @@ spec:
             - name: cloud-tls
               mountPath: /etc/intentd/cloud-tls
               readOnly: true
-            {{- if .Values.nats.enabled }}
+            {{- if include "intentd.natsOn" . }}
             - name: internal-ca
               mountPath: /etc/intentd/internal-ca
               readOnly: true
@@ -185,7 +185,7 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
-        {{- if .Values.nats.enabled }}
+        {{- if include "intentd.natsOn" . }}
         {{- include "intentd.caTrustVolume" (list . "router-mtls") | nindent 8 }}
         {{- if .Values.natsClient.creds }}
         - name: nats-creds

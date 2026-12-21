@@ -88,6 +88,20 @@ if len(before) != 3 or bad:
 print("rolled: " + ", ".join(sorted(before)))
 PY
 
+echo "== an external NATS (natsClient.url, nats.enabled=false) reaches every workload"
+render external-nats "${required[@]}" --set nats.enabled=false --set natsClient.url=tls://nats.example.com:4222
+for var in INTENTD_NATS_URL INTENTD_ROUTER_NATS_URL INTENTD_ACCOUNTS_NATS_URL; do
+  if ! grep -A1 -- "- name: $var\$" "$work/external-nats.yaml" | grep -q 'tls://nats.example.com:4222'; then
+    echo "check.sh: $var does not point at the external NATS" >&2
+    exit 1
+  fi
+done
+if grep -q 'kind: StatefulSet' "$work/external-nats.yaml"; then
+  echo "check.sh: nats.enabled=false still renders the NATS StatefulSet" >&2
+  exit 1
+fi
+echo "external NATS: all three workloads"
+
 echo "== refusals"
 # expect_fail <message part> [helm args...]: rendering must fail, naming it.
 expect_fail() {
@@ -114,6 +128,10 @@ expect_fail "server.terminationGracePeriodSeconds must be at least 90" "${requir
   --set server.terminationGracePeriodSeconds=60
 expect_fail "router.terminationGracePeriodSeconds must be at least 60" "${required[@]}" \
   --set router.terminationGracePeriodSeconds=30
+expect_fail "router.terminationGracePeriodSeconds must exceed router.preStopSleepSeconds" "${required[@]}" \
+  --set router.preStopSleepSeconds=40
+expect_fail "accounts.terminationGracePeriodSeconds must exceed accounts.preStopSleepSeconds" "${required[@]}" \
+  --set accounts.terminationGracePeriodSeconds=30
 expect_fail "router.mode spread needs server.forwarding" "${required[@]}" --set router.mode=spread
 expect_fail "nats.fullnameOverride must be" "${required[@]}" --set fullnameOverride=other
 expect_fail "the nats TLS secretNames must be" "${required[@]}" \

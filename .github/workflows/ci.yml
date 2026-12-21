@@ -252,6 +252,9 @@ jobs:
   helm-check:
     needs: [runner-route]
     runs-on: ${{ fromJSON(needs.runner-route.outputs.slots || '{}')['helm-check'] || fromJSON('["ubuntu-24.04"]') }}
+    # The kind smoke takes about 5 minutes; a stalled pull must not hold a
+    # queue slot for the 6 h default.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:

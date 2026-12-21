@@ -52,6 +52,11 @@ app.kubernetes.io/instance: {{ $root.Release.Name }}
 {{- .Values.natsClient.url | default (printf "tls://%s.%s.svc:4222" (include "intentd.name" (list . "nats")) .Release.Namespace) -}}
 {{- end -}}
 
+{{/* Non-empty when the pods use NATS: the bundled cluster or natsClient.url. */}}
+{{- define "intentd.natsOn" -}}
+{{- if or .Values.nats.enabled .Values.natsClient.url }}true{{ end -}}
+{{- end -}}
+
 {{- define "intentd.accountsInternalUrl" -}}
 {{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "accounts-internal")) .Release.Namespace .Values.accounts.internalPort -}}
 {{- end -}}
@@ -175,8 +180,14 @@ SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
 {{- if lt (int .Values.server.terminationGracePeriodSeconds) 90 -}}
 {{- fail "server.terminationGracePeriodSeconds must be at least 90 (the hand-off on SIGTERM)" -}}
 {{- end -}}
+{{- if le (int .Values.accounts.terminationGracePeriodSeconds) (add (int .Values.accounts.preStopSleepSeconds) 20) -}}
+{{- fail "accounts.terminationGracePeriodSeconds must exceed accounts.preStopSleepSeconds plus the 20 s in-flight grace" -}}
+{{- end -}}
 {{- if lt (int .Values.router.terminationGracePeriodSeconds) 60 -}}
 {{- fail "router.terminationGracePeriodSeconds must be at least 60" -}}
+{{- end -}}
+{{- if le (int .Values.router.terminationGracePeriodSeconds) (add (int .Values.router.preStopSleepSeconds) 60) -}}
+{{- fail "router.terminationGracePeriodSeconds must exceed router.preStopSleepSeconds plus 60 s of drain" -}}
 {{- end -}}
 {{- if and (eq .Values.router.mode "spread") (not .Values.server.forwarding) -}}
 {{- fail "router.mode spread needs server.forwarding: replicas must forward to the holder" -}}
