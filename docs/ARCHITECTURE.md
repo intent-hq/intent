@@ -2594,14 +2594,14 @@ flowchart LR
   `<repo id>` is a random id, not the GitHub name, so object keys and logs do
   not leak repository names. The same GitHub repository in two tenants is
   stored twice (no cross-tenant object sharing).
-- **Postgres tables (tenant database, Neki, shard key `tenant`).**
+- **Postgres tables (tenant database, Neki, shard key `tenant_id`).**
 
   ```sql
-  repository(tenant, repo_id, provider, host, owner, name, hub_key, remote_url,
-             default_branch, bytes_stored, state, created_at)          -- PK (tenant, repo_id)
-  repository_pack(tenant, repo_id, pack_sha, bytes, objects, generation,
-                  created_at, retired_at)                              -- PK (tenant, repo_id, pack_sha)
-  repository_ref(tenant, repo_id, name, target, updated_at)            -- PK (tenant, repo_id, name)
+  repository(tenant_id, repo_id, provider, host, owner, name, hub_key, remote_url,
+             default_branch, bytes_stored, state, created_at)          -- PK (tenant_id, repo_id)
+  repository_pack(tenant_id, repo_id, pack_sha, bytes, objects, generation,
+                  created_at, retired_at)                              -- PK (tenant_id, repo_id, pack_sha)
+  repository_ref(tenant_id, repo_id, name, target, updated_at)         -- PK (tenant_id, repo_id, name)
   ```
 
   `workspace` adds a nullable `repo_id`; a cloud workspace with a home has
@@ -2614,8 +2614,8 @@ flowchart LR
 
 - **Pack upload then CAS ref transaction.** Every write uploads the new `.pack`
   and `.idx` to S3 first, then commits in **one** Postgres transaction that:
-  1. checks the server's tenant-lease epoch fence (as a request write does, see
-     [What a request write checks instead](#what-a-request-write-checks-instead)),
+  1. checks the server's tenant-lease epoch fence (as an owner write does, see
+     [Tenant ownership as a lease](#tenant-ownership-as-a-lease)),
      failing a stale holder with `fenced`;
   2. inserts the `repository_pack` row;
   3. compare-and-swaps each ref (`UPDATE … WHERE target = $old`, or insert for
