@@ -149,9 +149,11 @@ run "repos_bucket_kms_endpoint_and_iam" {
       for r in aws_s3_bucket_lifecycle_configuration.repos.rule :
       r.status == "Enabled" &&
       length(r.noncurrent_version_expiration) == 1 &&
-      one(r.noncurrent_version_expiration).noncurrent_days == 7
+      one(r.noncurrent_version_expiration).noncurrent_days == 7 &&
+      length(r.abort_incomplete_multipart_upload) == 1 &&
+      one(r.abort_incomplete_multipart_upload).days_after_initiation == 7
     ])
-    error_message = "Lifecycle must expire noncurrent versions after 7 days."
+    error_message = "Lifecycle must expire noncurrent versions and abort incomplete multipart uploads after 7 days."
   }
 
   assert {
@@ -175,9 +177,33 @@ run "repos_bucket_kms_endpoint_and_iam" {
     condition = anytrue([
       for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
       s.Effect == "Deny" &&
-      contains(keys(try(s.Condition.StringNotEquals, {})), "aws:SourceVpce")
+      try(s.Condition.StringNotEquals["aws:SourceVpce"], "") == "vpce-0123456789abcdef0" &&
+      toset(try(s.Condition.ArnNotEquals["aws:PrincipalArn"], [])) == toset(var.cluster_admin_principal_arns)
     ])
-    error_message = "Bucket policy must deny requests outside the S3 VPC endpoint."
+    error_message = "Bucket policy must deny requests outside the S3 VPC endpoint (exempting cluster admins)."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      s.Effect == "Deny" &&
+      s.Action == "s3:PutObject" &&
+      try(s.Condition.StringNotEqualsIfExists["s3:x-amz-server-side-encryption"], "") == "aws:kms"
+    ])
+    error_message = "Bucket policy must deny PutObject requests specifying non-KMS encryption."
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement) == 1 &&
+      jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Effect == "Allow" &&
+      jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Principal.AWS == "arn:aws:iam::111111111111:role/intent-staging-repos" &&
+      toset(jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Action) == toset(["sts:AssumeRole", "sts:TagSession"]) &&
+      try(jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant"], "") == "?*" &&
+      toset(try(jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Condition.StringNotLike["aws:RequestTag/tenant"], [])) == toset(["*/*", "*..*"]) &&
+      toset(try(jsondecode(aws_iam_role.repos_tenant.assume_role_policy).Statement[0].Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])) == toset(["tenant"])
+    )
+    error_message = "repos-tenant trust policy must allow only the repos IRSA base role with a safe, required tenant session tag."
   }
 
   assert {
@@ -185,16 +211,18 @@ run "repos_bucket_kms_endpoint_and_iam" {
       length(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement) == 1 &&
       toset(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Action) == toset(["sts:AssumeRole", "sts:TagSession"]) &&
       jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Effect == "Allow" &&
-      try(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant"], "") == "?*"
+      try(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant"], "") == "?*" &&
+      toset(try(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Condition.StringNotLike["aws:RequestTag/tenant"], [])) == toset(["*/*", "*..*"]) &&
+      toset(try(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Condition["ForAllValues:StringEquals"]["aws:TagKeys"], [])) == toset(["tenant"])
     )
-    error_message = "Base IRSA role may only call sts:AssumeRole and sts:TagSession with a tenant session tag."
+    error_message = "Base IRSA role may only call sts:AssumeRole and sts:TagSession with a safe, required tenant session tag."
   }
 
   assert {
     condition = anytrue([
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
-      toset(s.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]) &&
+      toset(s.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
       alltrue([for r in tolist(s.Resource) : endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/*")])
     ])
     error_message = "repos-tenant must scope S3 object access to tenants/$${aws:PrincipalTag/tenant}/*."
@@ -214,8 +242,9 @@ run "repos_bucket_kms_endpoint_and_iam" {
     condition = anytrue([
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
-      toset(s.Action) == toset(["kms:GenerateDataKey", "kms:Decrypt"])
+      toset(s.Action) == toset(["kms:GenerateDataKey", "kms:Decrypt"]) &&
+      try(s.Condition.StringEquals["kms:ViaService"], "") == "s3.us-east-2.amazonaws.com"
     ])
-    error_message = "repos-tenant must allow kms:GenerateDataKey and kms:Decrypt on the bucket KMS key."
+    error_message = "repos-tenant must allow kms:GenerateDataKey and kms:Decrypt on the bucket KMS key via S3."
   }
 }

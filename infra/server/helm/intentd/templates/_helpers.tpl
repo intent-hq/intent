@@ -37,7 +37,7 @@ app.kubernetes.io/name: {{ index . 1 }}
 app.kubernetes.io/instance: {{ $root.Release.Name }}
 {{- end -}}
 
-{{/* The image of one binary: (list . "server"|"router"|"accounts"). */}}
+{{/* The image of one binary: (list . "server"|"router"|"accounts"|"repos"). */}}
 {{- define "intentd.image" -}}
 {{- $root := index . 0 -}}
 {{- $sha := $root.Values.imageSha | default "" -}}
@@ -213,6 +213,9 @@ SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
 {{- end -}}
 {{- if and .Values.repos.tenantRoleArn (not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/" .Values.repos.tenantRoleArn)) -}}
 {{- fail (printf "repos.tenantRoleArn must be an IAM role ARN, got %q" .Values.repos.tenantRoleArn) -}}
+{{- end -}}
+{{- if and .Values.repos.kmsKeyArn (not (regexMatch "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(key|alias)/" .Values.repos.kmsKeyArn)) -}}
+{{- fail (printf "repos.kmsKeyArn must be a KMS key or alias ARN, got %q" .Values.repos.kmsKeyArn) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

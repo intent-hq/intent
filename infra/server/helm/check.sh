@@ -49,6 +49,7 @@ render() { # render <name> [helm args...]
 echo "== helm lint"
 "$helm" lint --strict "$here/intentd" "${required[@]}"
 "$helm" lint --strict "$here/intentd" -f "$here/staging.values.yaml" "${required[@]}"
+"$helm" lint --strict "$here/intentd" "${required[@]}" --set repos.enabled=true
 
 echo "== helm template"
 render default "${required[@]}"

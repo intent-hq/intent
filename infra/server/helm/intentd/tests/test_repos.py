@@ -61,7 +61,7 @@ class ReposEnabled(unittest.TestCase):
 
         volumes = {v['name']: v for v in pod['volumes']}
         self.assertIn('cache', volumes)
-        self.assertEqual(volumes['cache']['emptyDir']['sizeLimit'], '50Gi')
+        self.assertEqual(volumes['cache']['emptyDir']['sizeLimit'], '10Gi')
         mounts = {m['name']: m for m in container['volumeMounts']}
         self.assertEqual(mounts['cache']['mountPath'], '/var/cache/intentd-repos')
 
@@ -103,10 +103,23 @@ class ReposEnabled(unittest.TestCase):
         env = env_map(server['spec']['template']['spec']['containers'][0])
         self.assertEqual(env['INTENTD_REPOS_URL'], f'https://intentd-repos.{base.NS}.svc:8444')
 
-    def test_invalid_role_arns_are_refused(self):
-        for key in ('repos.serviceAccount.roleArn', 'repos.tenantRoleArn'):
+    def test_service_and_pdb(self):
+        svc = base.by_kind(self.docs, 'Service')['intentd-repos']['spec']
+        self.assertEqual(svc['type'], 'ClusterIP')
+        self.assertEqual(svc['ports'], [{'name': 'internal', 'port': 8444, 'targetPort': 'internal', 'protocol': 'TCP'}])
+        pdb = base.by_kind(self.docs, 'PodDisruptionBudget')['intentd-repos']['spec']
+        self.assertEqual(pdb['maxUnavailable'], 1)
+        self.assertEqual(pdb['selector']['matchLabels']['app.kubernetes.io/name'], 'intentd-repos')
+
+    def test_invalid_values_are_refused(self):
+        for key, bad in [
+            ('repos.serviceAccount.roleArn', 'not-an-arn'),
+            ('repos.tenantRoleArn', 'not-an-arn'),
+            ('repos.kmsKeyArn', 'not-an-arn'),
+            ('repos.terminationGracePeriodSeconds', 10),
+        ]:
             with self.subTest(key=key), self.assertRaises(base.RenderError):
-                base.render({'repos.enabled': True, key: 'not-an-arn'})
+                base.render({'repos.enabled': True, key: bad})
 
 
 if __name__ == '__main__':

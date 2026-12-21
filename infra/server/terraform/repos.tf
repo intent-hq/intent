@@ -136,6 +136,18 @@ resource "aws_s3_bucket_policy" "repos" {
           }
         }
       },
+      {
+        Sid       = "DenyNonKmsEncryption"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.repos.arn}/*"
+        Condition = {
+          StringNotEqualsIfExists = {
+            "s3:x-amz-server-side-encryption" = "aws:kms"
+          }
+        }
+      },
     ]
   })
 }
@@ -181,6 +193,9 @@ resource "aws_iam_role" "repos_tenant" {
           StringLike = {
             "aws:RequestTag/tenant" = "?*"
           }
+          StringNotLike = {
+            "aws:RequestTag/tenant" = ["*/*", "*..*"]
+          }
           "ForAllValues:StringEquals" = {
             "aws:TagKeys" = ["tenant"]
           }
@@ -206,6 +221,9 @@ resource "aws_iam_role_policy" "repos_assume_tenant" {
           StringLike = {
             "aws:RequestTag/tenant" = "?*"
           }
+          StringNotLike = {
+            "aws:RequestTag/tenant" = ["*/*", "*..*"]
+          }
           "ForAllValues:StringEquals" = {
             "aws:TagKeys" = ["tenant"]
           }
@@ -229,6 +247,7 @@ resource "aws_iam_role_policy" "repos_tenant" {
           "s3:GetObject",
           "s3:PutObject",
           "s3:DeleteObject",
+          "s3:AbortMultipartUpload",
         ]
         Resource = [
           "${aws_s3_bucket.repos.arn}/tenants/$${aws:PrincipalTag/tenant}/*",

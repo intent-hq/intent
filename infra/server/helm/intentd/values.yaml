@@ -195,10 +195,12 @@ repos:
   tenantRoleArn: ""
   # terraform output repos_kms_key_arn (optional when bucket default SSE-KMS is used).
   kmsKeyArn: ""
-  # Ephemeral local pack cache volume (/var/cache/intentd-repos).
-  cacheSizeLimit: 50Gi
+  # Ephemeral local pack cache volume (/var/cache/intentd-repos). Kept within
+  # the default 20 GiB AL2023 root EBS volume; size node root/ephemeral disks
+  # larger (e.g. 500 GiB gp3) before raising this in production.
+  cacheSizeLimit: 10Gi
   # Ephemeral scratch volume for git receive-pack/clone/repack (/tmp).
-  tmpSizeLimit: 5Gi
+  tmpSizeLimit: 2Gi
   terminationGracePeriodSeconds: 60
   resources:
     requests: {cpu: 500m, memory: 1Gi}
