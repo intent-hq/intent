@@ -2279,17 +2279,14 @@ and that the holder learns remote desktops on its 2 s cache refresh.
 ### Cloud accounts and cloud tenants
 
 **Status:** on intentd `main`, not deployed and not live. Cloud tenants need
-three things that are **not built yet**, and they must not serve real users
+two things that are **not built yet**, and they must not serve real users
 until these exist:
 
-1. **Org invites.** No endpoint adds a user to an org (`/v1/orgs/{id}/invites`
-   and `/v1/invites/{code}/accept` do not exist). Today the only org member is
-   the org's creator, unless rows are added to the account database by hand.
-2. **Suspending a tenant stops serving it.** Suspending a tenant in the
+1. **Suspending a tenant stops serving it.** Suspending a tenant in the
    account API revokes every token for it and stops new tokens, but nothing
    sets its `tenant_placement` row to `suspended`, so a dynamic server keeps
    it mounted (see [Dynamic tenant placement](#dynamic-tenant-placement)).
-3. **Repository checkouts off the server.** `workspace.create` with a
+2. **Repository checkouts off the server.** `workspace.create` with a
    `githubUrl` and no machine home still checks the repository out on the
    shared `intentd-server` host, and `file.*` / `git.*` read that checkout.
    Until it moves, the clone URL is vetted (https, no credentials, no
@@ -2302,7 +2299,7 @@ This section covers the server side.
 | Piece | intentd PRs | Main files |
 |---|---|---|
 | Token crate | [intentd#4584](https://github.com/intent-hq/intentd/pull/4584), [#4619](https://github.com/intent-hq/intentd/pull/4619) | `intent-cloud-auth/src/{claims,verify,cache,revocation,feed,client}.rs` |
-| Account API (`intentd-accounts`) | [intentd#4585](https://github.com/intent-hq/intentd/pull/4585), [#4587](https://github.com/intent-hq/intentd/pull/4587), [#4590](https://github.com/intent-hq/intentd/pull/4590), [#4597](https://github.com/intent-hq/intentd/pull/4597), [#4601](https://github.com/intent-hq/intentd/pull/4601), [#4602](https://github.com/intent-hq/intentd/pull/4602), [#4611](https://github.com/intent-hq/intentd/pull/4611), [#4614](https://github.com/intent-hq/intentd/pull/4614), [#4618](https://github.com/intent-hq/intentd/pull/4618) | `intent-accounts/src/{http,service,store,orgs,keys,revocations,internal,provisioning,env}.rs`, `intent-accounts/migrations/` |
+| Account API (`intentd-accounts`) | [intentd#4585](https://github.com/intent-hq/intentd/pull/4585), [#4587](https://github.com/intent-hq/intentd/pull/4587), [#4590](https://github.com/intent-hq/intentd/pull/4590), [#4597](https://github.com/intent-hq/intentd/pull/4597), [#4601](https://github.com/intent-hq/intentd/pull/4601), [#4602](https://github.com/intent-hq/intentd/pull/4602), [#4611](https://github.com/intent-hq/intentd/pull/4611), [#4614](https://github.com/intent-hq/intentd/pull/4614), [#4618](https://github.com/intent-hq/intentd/pull/4618), [#4636](https://github.com/intent-hq/intentd/pull/4636) | `intent-accounts/src/{http,service,store,orgs,invites,keys,revocations,internal,provisioning,env}.rs`, `intent-accounts/migrations/` |
 | Tenant provisioning (store side) | [intentd#4616](https://github.com/intent-hq/intentd/pull/4616) | `intent-store/src/postgres/` (`provision_tenant`, `PROVISIONER_GRANTS`) |
 | Router cloud auth | [intentd#4621](https://github.com/intent-hq/intentd/pull/4621) | `intentd-router/src/cloud.rs`, `proxy.rs`, `config.rs`, `main.rs` |
 | Server cloud caller | [intentd#4620](https://github.com/intent-hq/intentd/pull/4620), [#4623](https://github.com/intent-hq/intentd/pull/4623), [#4624](https://github.com/intent-hq/intentd/pull/4624) | `intentd-server/src/cloud_auth.rs`, `intent-services/src/{cloud_admission,cloud_membership_job}.rs`, `intent-core/src/cloud_session.rs`, `intent-transport/src/ws.rs` |
