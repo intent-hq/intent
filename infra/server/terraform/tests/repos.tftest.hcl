@@ -188,9 +188,11 @@ run "repos_bucket_kms_endpoint_and_iam" {
       for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
       s.Effect == "Deny" &&
       s.Action == "s3:PutObject" &&
-      try(s.Condition.StringNotEqualsIfExists["s3:x-amz-server-side-encryption"], "") == "aws:kms"
+      try(s.Condition.Null["s3:x-amz-server-side-encryption"], "") == "false" &&
+      try(s.Condition.StringNotEquals["s3:x-amz-server-side-encryption"], "") == "aws:kms" &&
+      !contains(keys(s.Condition), "StringNotEqualsIfExists")
     ])
-    error_message = "Bucket policy must deny PutObject requests specifying non-KMS encryption."
+    error_message = "Bucket policy must deny explicit non-KMS PutObject headers while allowing omitted headers (bucket-default SSE-KMS)."
   }
 
   assert {

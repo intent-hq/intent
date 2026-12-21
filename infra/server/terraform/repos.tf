@@ -143,7 +143,14 @@ resource "aws_s3_bucket_policy" "repos" {
         Action    = "s3:PutObject"
         Resource  = "${aws_s3_bucket.repos.arn}/*"
         Condition = {
-          StringNotEqualsIfExists = {
+          # Allow omitted headers (bucket default SSE-KMS applies), but deny
+          # explicit overrides such as AES256. Note: StringNotEqualsIfExists in
+          # a Deny evaluates to true when the key is absent, which would block
+          # bucket-default uploads.
+          Null = {
+            "s3:x-amz-server-side-encryption" = "false"
+          }
+          StringNotEquals = {
             "s3:x-amz-server-side-encryption" = "aws:kms"
           }
         }
