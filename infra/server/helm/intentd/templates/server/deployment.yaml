@@ -28,6 +28,8 @@ spec:
     metadata:
       labels:
         {{- include "intentd.labels" (list . "intentd-server") | nindent 8 }}
+      annotations:
+        {{- include "intentd.cloudConfigChecksum" . | nindent 8 }}
     spec:
       {{- include "intentd.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false

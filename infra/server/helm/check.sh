@@ -64,6 +64,30 @@ echo "== Secret contract (README.md) against the rendered workloads"
 render contract "${required[@]}" --set secrets.ghcrPull.enabled=true
 python3 -I "$here/contract.py" "$here/README.md" "$work/contract.yaml"
 
+echo "== a change to the shared cloud ConfigMap rolls every workload"
+# ConfigMap env vars are read at pod creation, so all three pod templates
+# must change when it does, even with the same imageSha.
+render recloud "${required[@]}" --set cloud.issuer=https://accounts.example.com \
+  --set cloud.accountsPublicUrl=https://accounts.example.com/ --set cloud.domain=cloud.example.com
+python3 -I - "$work/default.yaml" "$work/recloud.yaml" <<'PY'
+import re, sys
+def sums(path):
+    out = {}
+    for doc in open(path, encoding="utf-8").read().split("\n---\n"):
+        kind = re.search(r"^kind: (\S+)", doc, re.M)
+        if not kind or kind.group(1) != "Deployment":
+            continue
+        name = re.search(r"^  name: (\S+)", doc, re.M).group(1)
+        found = re.findall(r"checksum/cloud-config: \"?([0-9a-f]+)", doc)
+        out[name] = found[0] if found else None
+    return out
+before, after = sums(sys.argv[1]), sums(sys.argv[2])
+bad = [n for n in before if before[n] is None or before[n] == after.get(n)]
+if len(before) != 3 or bad:
+    sys.exit(f"check.sh: pod templates that a cloud config change does not roll: {bad or sorted(before)}")
+print("rolled: " + ", ".join(sorted(before)))
+PY
+
 echo "== refusals"
 # expect_fail <message part> [helm args...]: rendering must fail, naming it.
 expect_fail() {

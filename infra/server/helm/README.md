@@ -34,7 +34,9 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
   before it. App traffic uses the pooler port (6432).
 
 The account issuer and the cloud domain live in one ConfigMap
-(`intentd-cloud`) that all three workloads load, so they cannot drift.
+(`intentd-cloud`) that all three workloads load, so they cannot drift. Each
+pod template carries its checksum, so a values-only change to it rolls all
+three.
 
 ## Secret contract
 

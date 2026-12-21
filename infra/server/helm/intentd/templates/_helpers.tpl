@@ -69,6 +69,15 @@ Secret they read only at start changes. (list . "<suffix>" ...)
 secret.reloader.stakater.com/reload: {{ join "," $names | quote }}
 {{- end -}}
 
+{{/*
+The shared cloud ConfigMap's checksum on each pod template: its env vars are
+read at pod creation, so a change must roll every workload (Reloader only
+watches the Secrets).
+*/}}
+{{- define "intentd.cloudConfigChecksum" -}}
+checksum/cloud-config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum }}
+{{- end -}}
+
 {{- define "intentd.imagePullSecrets" -}}
 {{- $names := .Values.images.pullSecrets | default list -}}
 {{- if dig "ghcrPull" "enabled" false (.Values.secrets | default dict) -}}
