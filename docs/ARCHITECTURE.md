@@ -2361,8 +2361,9 @@ and, when configured, an **internal listener** for routers and servers.
 then its `tenant_writer` row, each `INSERT … ON CONFLICT DO NOTHING`, so a
 retry is safe and a suspended row stays suspended. The router reaches a
 tenant only once its writer row exists (`tenant_exists`). Use a database role
-with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind)`,
-`SELECT (tenant, status)` and `UPDATE (status)` on `tenant_placement`, and
+with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind,
+status)`, `SELECT (tenant, status)` and `UPDATE (status)` on
+`tenant_placement`, and
 `INSERT (tenant_id)` and `SELECT (tenant_id)` on `tenant_writer`. A trigger
 on `tenant_placement` keeps `deleted` final (rows move between `active` and
 `suspended`, or to `deleted`), so the role cannot reopen a deleted tenant or
