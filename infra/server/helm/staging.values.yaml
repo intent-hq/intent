@@ -6,6 +6,10 @@
 #     --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn)
 # README.md has the full runbook.
 
+global:
+  environment: staging
+  region: us-east-2
+
 # The names staging uses (A1e). The desktop app reaches this stack with
 # INTENT_ACCOUNTS_URL=https://accounts.staging.intentapp.dev.
 cloud:

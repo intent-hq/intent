@@ -8,7 +8,7 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
 | `intentd-router` | Deployment, PDB | NLB TCP:443 passthrough → TargetGroupBinding → pod `:5191` | `/ready`, `/health` (HTTPS) |
 | `intentd-server` | Deployment, PDB, NetworkPolicy | router and peer servers over internal mTLS, pod IP `:5192` | `/ready`, `/health` (HTTPS `:5191`) |
 | `intentd-accounts` | Deployment, PDB, NetworkPolicy | ALB → TargetGroupBinding → pod `:8080`; internal mTLS `:8443` via the `intentd-accounts-internal` ClusterIP Service | `/readyz`, `/healthz` |
-| `intentd-nats` | StatefulSet (official NATS chart) | `tls://intentd-nats:4222` | chart defaults |
+| `intentd-nats` | StatefulSet (official NATS chart) | `tls://intentd-nats.<ns>.svc:4222` | chart defaults |
 | `intentd-migrate-tenant`, `intentd-migrate-accounts` | Jobs, pre-install and pre-upgrade hooks | direct Postgres port 5432 | — |
 
 - **Router.** `INTENTD_ROUTER_MODE` is unset (holder-sticky) until a soak;
@@ -39,7 +39,9 @@ The account issuer and the cloud domain live in one ConfigMap
 ## Secret contract
 
 Workloads reference these Secrets by name; `templates/certs`
-(cert-manager) and `templates/secrets` (ExternalSecrets) create them.
+(cert-manager) and `templates/secrets` (ExternalSecrets) create them
+(contract v1 from the certificates and secrets work). Never mount them
+with `subPath`: such mounts miss renewals.
 `check.sh` fails when the chart references a Secret or key that is not in
 this table, or when a Secret here is unused. Names are
 `<fullnameOverride>-<suffix>` (`intentd-` by default), from
@@ -48,18 +50,24 @@ this table, or when a Secret here is unused. Names are
 <!-- secret-contract:begin -->
 | Secret | Type | Keys | Used by | Mounted at / env |
 |---|---|---|---|---|
-| `intentd-router-internal-tls` | kubernetes.io/tls, SAN URI `urn:intent:peer:router` | `tls.crt`, `tls.key`, `ca.crt` | router | `/etc/intent/internal`; `ca.crt` also `/etc/intent/internal-ca` (NATS trust) |
-| `intentd-server-internal-tls` | kubernetes.io/tls, SAN URI `urn:intent:peer:server` and DNS `intentd-server.internal` | `tls.crt`, `tls.key`, `ca.crt` | servers (listener, peer and accounts client) | `/etc/intent/internal`; `ca.crt` also `/etc/intent/internal-ca` |
-| `intentd-accounts-internal-tls` | kubernetes.io/tls, DNS `intentd-accounts-internal`, `intentd-accounts-internal.<ns>.svc` | `tls.crt`, `tls.key`, `ca.crt` | accounts internal listener | `/etc/intent/internal`; `ca.crt` also `/etc/intent/internal-ca` |
-| `intentd-router-cloud-tls` | kubernetes.io/tls, Let's Encrypt `*.<cloud.domain>` | `tls.crt`, `tls.key` | router | `/etc/intent/cloud` (reloaded on change) |
-| `intentd-nats-tls` | kubernetes.io/tls, DNS `intentd-nats`, `intentd-nats.<ns>.svc`, `*.intentd-nats-headless`, `*.intentd-nats-headless.<ns>.svc` | `tls.crt`, `tls.key`, `ca.crt` | NATS client and cluster ports | NATS chart |
-| `intentd-nats-auth` | Opaque | `auth.conf` | NATS | `/etc/nats-auth/auth.conf`: `operator`, `system_account`, `resolver: MEMORY`, `resolver_preload` |
-| `intentd-nats-creds` | Opaque | `server.creds`, `router.creds`, `accounts.creds` | servers, router, accounts | `/etc/intent/nats/<role>.creds` |
-| `intentd-tenant-keyring` | Opaque | `keys`, `active` | servers, router | `keys` copied to `/run/intent/keyring/keys` (0400); `active` → `INTENTD_SECRETS_ACTIVE_KEY` |
-| `intentd-accounts-keyring` | Opaque | `keys`, `active` | accounts | `keys` copied to `/run/intent/keyring/keys` (0400); `active` → `INTENTD_ACCOUNTS_ACTIVE_KEY` |
-| `intentd-tenant-db` | Opaque | `pooler-url`, `direct-url` | servers and router (`pooler-url`), tenant migrate Job (`direct-url`) | `INTENTD_POSTGRES_URL` |
-| `intentd-accounts-db` | Opaque | `pooler-url`, `direct-url`, `provisioner-url` | accounts (`pooler-url`, `provisioner-url`), accounts migrate Job (`direct-url`) | `INTENTD_ACCOUNTS_DATABASE_URL`, `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` |
+| `intentd-router-mtls` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:router`, client auth | `tls.crt`, `tls.key`, `ca.crt` | router | `/etc/intentd/mtls` (`INTENTD_ROUTER_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
+| `intentd-server-mtls` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:server` and DNS `intentd-server.internal`, server and client auth | `tls.crt`, `tls.key`, `ca.crt` | servers (listener, peer forwarding, account API client) | `/etc/intentd/mtls` (`INTENTD_SERVER_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
+| `intentd-accounts-internal-tls` | kubernetes.io/tls, internal CA, DNS `intentd-accounts-internal`, `.<ns>.svc`, `.<ns>.svc.cluster.local`, server auth | `tls.crt`, `tls.key`, `ca.crt` | accounts internal listener | `/etc/intentd/mtls` (`INTENTD_ACCOUNTS_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
+| `intentd-router-cloud-tls` | kubernetes.io/tls, Let's Encrypt DNS-01, `*.<cloud.domain>` | `tls.crt`, `tls.key` | router | `/etc/intentd/cloud-tls` (`INTENTD_ROUTER_CLOUD_CERT`/`_KEY`; reloaded in place) |
+| `intentd-nats-tls` | kubernetes.io/tls, internal CA, DNS `intentd-nats`, `intentd-nats.<ns>.svc`, `*.intentd-nats-headless.<ns>.svc` (and `.cluster.local`) | `tls.crt`, `tls.key`, `ca.crt` | NATS client and cluster ports | NATS chart |
+| `intentd-nats-auth` | Opaque | `auth.conf` | NATS | `/etc/nats-auth/auth.conf`: operator JWT, `resolver: MEMORY`, preloaded account JWT |
+| `intentd-nats-creds-server` | Opaque | `nats.creds` | servers | `/etc/intentd/nats/nats.creds` (`INTENTD_NATS_CREDS`) |
+| `intentd-nats-creds-router` | Opaque | `nats.creds` | router | `/etc/intentd/nats/nats.creds` (`INTENTD_ROUTER_NATS_CREDS`) |
+| `intentd-nats-creds-accounts` | Opaque | `nats.creds` | accounts | `/etc/intentd/nats/nats.creds` (`INTENTD_ACCOUNTS_NATS_CREDS`) |
+| `intentd-server-keyring` | Opaque | `keys`, `active` | servers, router | `keys` staged to `/run/intentd/keyring/keys` at 0400 (`INTENTD_SECRETS_KEYS_FILE`); `active` → `INTENTD_SECRETS_ACTIVE_KEY` |
+| `intentd-accounts-keyring` | Opaque | `keys`, `active` | accounts | `keys` staged to `/run/intentd/accounts-keyring/keys` at 0400 (`INTENTD_ACCOUNTS_KEYS_FILE`); `active` → `INTENTD_ACCOUNTS_ACTIVE_KEY` |
+| `intentd-neki-pooler` | Opaque | `url` | servers, router | `INTENTD_POSTGRES_URL` (port 6432) |
+| `intentd-neki-direct` | Opaque | `url` | tenant migrate Job | `INTENTD_POSTGRES_URL` (port 5432) |
+| `intentd-neki-provisioner` | Opaque | `url` | accounts (`accounts.provisioner`) | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` |
+| `intentd-accounts-db-pooler` | Opaque | `url` | accounts | `INTENTD_ACCOUNTS_DATABASE_URL` (port 6432) |
+| `intentd-accounts-db-direct` | Opaque | `url` | accounts migrate Job | `INTENTD_ACCOUNTS_DATABASE_URL` (port 5432) |
 | `intentd-accounts-oauth` | Opaque | `INTENTD_ACCOUNTS_GITHUB_CLIENT_ID`, `INTENTD_ACCOUNTS_GITHUB_CLIENT_SECRET`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_ID`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_SECRET` | accounts | `envFrom` |
+| `intentd-ghcr-pull` | kubernetes.io/dockerconfigjson | `.dockerconfigjson` | every pod (only with `secrets.ghcrPull.enabled`) | `imagePullSecrets` |
 <!-- secret-contract:end -->
 
 Notes:
@@ -67,14 +75,19 @@ Notes:
 - **Key files.** intentd refuses a key file that group or others can
   read, and Kubernetes mounts Secret files group-readable (with `fsGroup`)
   or root-owned (without). An init container (`keyFileCopyImage`) copies
-  `keys` into a memory volume at mode 0400. Both keyrings are read once at
+  `keys` into a memory volume at mode 0400, owned by uid 65532. Both keyrings are read once at
   start: a new key reaches a pod on its next restart.
-- **Internal certificates** (`*-internal-tls`) are read once at start; only
-  the router's cloud wildcard reloads. Rotation of the internal ones needs
-  a rollout (`kubectl rollout restart`); see the certificates runbook.
+- **Read once at start.** intentd reads the internal certificates,
+  keyrings, NATS credentials and database URLs only at start; only the
+  router's cloud wildcard reloads in place. Each Deployment carries a
+  `secret.reloader.stakater.com/reload` annotation listing those Secrets,
+  so Stakater Reloader rolls the pods when one changes (servers hand their
+  tenants off as they go).
 - **NATS trust.** intentd requires `tls://` off loopback. async-nats loads
   the system roots through rustls-native-certs, so the pods set
-  `SSL_CERT_FILE` (system bundle) and `SSL_CERT_DIR` (the internal CA).
+  `SSL_CERT_FILE` (system bundle) and `SSL_CERT_DIR` (`/etc/intentd/internal-ca`,
+  holding only `ca.crt` of the pod's mTLS Secret, so no leaf becomes a
+  trust anchor).
 
 ## Choosing imageSha
 
@@ -96,9 +109,11 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
    Secrets Manager values and the NS delegation.
 2. cert-manager installed, and the Secrets in the table above present (the
    chart's `templates/certs` and `templates/secrets`, or created by hand).
-   The migrate Jobs run before the release's other resources: on a first
-   install `intentd-tenant-db` and `intentd-accounts-db` must already
-   exist, or be created by hooks with a lower `helm.sh/hook-weight`.
+   The migrate Jobs run before the release's other resources, so
+   `templates/secrets` makes their SecretStore and the
+   `intentd-neki-direct` and `intentd-accounts-db-direct` ExternalSecrets
+   hooks with a lower weight; a Job waits until External Secrets has
+   synced its Secret.
 3. Install or upgrade:
 
    ```bash

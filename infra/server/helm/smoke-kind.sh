@@ -129,9 +129,9 @@ leaf router-internal "subjectAltName=URI:urn:intent:peer:router
 extendedKeyUsage=clientAuth"
 leaf server-internal "subjectAltName=URI:urn:intent:peer:server,DNS:intentd-server.internal
 extendedKeyUsage=serverAuth,clientAuth"
-leaf accounts-internal "subjectAltName=DNS:intentd-accounts-internal,DNS:intentd-accounts-internal.$ns.svc
+leaf accounts-internal "subjectAltName=DNS:intentd-accounts-internal,DNS:intentd-accounts-internal.$ns.svc,DNS:intentd-accounts-internal.$ns.svc.cluster.local
 extendedKeyUsage=serverAuth"
-leaf nats "subjectAltName=DNS:intentd-nats,DNS:intentd-nats.$ns.svc,DNS:*.intentd-nats-headless,DNS:*.intentd-nats-headless.$ns.svc
+leaf nats "subjectAltName=DNS:intentd-nats,DNS:intentd-nats.$ns.svc,DNS:*.intentd-nats-headless.$ns.svc,DNS:*.intentd-nats-headless.$ns.svc.cluster.local
 extendedKeyUsage=serverAuth,clientAuth"
 leaf router-cloud "subjectAltName=DNS:*.cloud.smoke.test
 extendedKeyUsage=serverAuth"
@@ -140,26 +140,29 @@ tls_secret() { # tls_secret <secret suffix> <leaf>
     --from-file=tls.crt="$certs/$2.crt" --from-file=tls.key="$certs/$2.key" \
     --from-file=ca.crt="$certs/ca.crt" >/dev/null
 }
-tls_secret router-internal-tls router-internal
-tls_secret server-internal-tls server-internal
+tls_secret router-mtls router-internal
+tls_secret server-mtls server-internal
 tls_secret accounts-internal-tls accounts-internal
 tls_secret nats-tls nats
 tls_secret router-cloud-tls router-cloud
 
 step "Secrets"
 key() { head -c 32 /dev/urandom | base64; }
-for ring in tenant-keyring accounts-keyring; do
+for ring in server-keyring accounts-keyring; do
   "$kubectl" -n "$ns" create secret generic "intentd-$ring" \
     --from-literal=keys="smoke=$(key)" --from-literal=active=smoke >/dev/null
 done
-"$kubectl" -n "$ns" create secret generic intentd-tenant-db \
-  --from-literal=pooler-url="$pg/tenants" --from-literal=direct-url="$pg/tenants" >/dev/null
-"$kubectl" -n "$ns" create secret generic intentd-accounts-db \
-  --from-literal=pooler-url="$pg/accounts" --from-literal=direct-url="$pg/accounts" \
-  --from-literal=provisioner-url="$pg/tenants" >/dev/null
+# No pooler in the test: the pooler and direct URLs name the same server.
+for db in neki-pooler:tenants neki-direct:tenants neki-provisioner:tenants \
+  accounts-db-pooler:accounts accounts-db-direct:accounts; do
+  "$kubectl" -n "$ns" create secret generic "intentd-${db%%:*}" --from-literal=url="$pg/${db#*:}" >/dev/null
+done
 "$kubectl" -n "$ns" create secret generic intentd-accounts-oauth \
   --from-literal=INTENTD_ACCOUNTS_GITHUB_CLIENT_ID=smoke \
   --from-literal=INTENTD_ACCOUNTS_GITHUB_CLIENT_SECRET=smoke >/dev/null
+# The NATS config includes auth.conf; without nsc the test runs no operator.
+"$kubectl" -n "$ns" create secret generic intentd-nats-auth \
+  --from-literal=auth.conf='# smoke test: no operator, no credentials' >/dev/null
 
 step "helm install (migrate Jobs run first as hooks)"
 "$helm" install intentd "$here/intentd" -n "$ns" -f "$here/smoke/values.yaml" \
@@ -175,6 +178,21 @@ for pod in $("$kubectl" -n "$ns" get pods -l app.kubernetes.io/name=intentd-serv
     exit 1
   fi
 done
+
+step "servers joined NATS over TLS (internal CA trusted through SSL_CERT_DIR)"
+healthy=
+for _ in $(seq 1 30); do
+  healthy=$(psql -d tenants -At -c 'SELECT bool_and(nats_healthy) FROM server_process WHERE expires_at > now()')
+  if [ "$healthy" = t ]; then
+    break
+  fi
+  sleep 2
+done
+if [ "$healthy" != t ]; then
+  echo "smoke: a server reports nats_healthy = $healthy" >&2
+  exit 1
+fi
+echo "nats_healthy on every server"
 
 step "place tenant smoke"
 psql -d tenants -c "INSERT INTO tenant_placement (tenant, kind) VALUES ('smoke', 'static')"

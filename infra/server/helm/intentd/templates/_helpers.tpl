@@ -47,12 +47,34 @@ app.kubernetes.io/instance: {{ $root.Release.Name }}
 {{- printf "%s/%s:%s" $root.Values.images.registry (index $root.Values.images (index . 1)) $sha -}}
 {{- end -}}
 
+{{/* Service DNS names match the certificate SANs (README.md, Secret contract). */}}
 {{- define "intentd.natsUrl" -}}
-{{- .Values.natsClient.url | default (printf "tls://%s:4222" (include "intentd.name" (list . "nats"))) -}}
+{{- .Values.natsClient.url | default (printf "tls://%s.%s.svc:4222" (include "intentd.name" (list . "nats")) .Release.Namespace) -}}
+{{- end -}}
+
+{{- define "intentd.accountsInternalUrl" -}}
+{{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "accounts-internal")) .Release.Namespace .Values.accounts.internalPort -}}
+{{- end -}}
+
+{{/*
+Stakater Reloader (installed by templates/certs): restart the pods when a
+Secret they read only at start changes. (list . "<suffix>" ...)
+*/}}
+{{- define "intentd.reloadOn" -}}
+{{- $root := index . 0 -}}
+{{- $names := list -}}
+{{- range rest . }}
+{{- $names = append $names (include "intentd.secretName" (list $root .)) -}}
+{{- end -}}
+secret.reloader.stakater.com/reload: {{ join "," $names | quote }}
 {{- end -}}
 
 {{- define "intentd.imagePullSecrets" -}}
-{{- with .Values.images.pullSecrets }}
+{{- $names := .Values.images.pullSecrets | default list -}}
+{{- if dig "ghcrPull" "enabled" false (.Values.secrets | default dict) -}}
+{{- $names = append $names (include "intentd.secretName" (list . "ghcr-pull")) -}}
+{{- end -}}
+{{- with $names }}
 imagePullSecrets:
 {{- range . }}
   - name: {{ . }}
@@ -82,7 +104,7 @@ An init container that copies a keyring Secret's "keys" file into the
       mountPath: /keyring
 {{- end -}}
 
-{{/* Volumes for intentd.keyringInit: (list . "<keyring secret suffix>"). */}}
+{{/* Volumes for intentd.keyringInit: (list . "server-keyring"|"accounts-keyring"). */}}
 {{- define "intentd.keyringVolumes" -}}
 {{- $root := index . 0 -}}
 - name: keyring-secret
@@ -106,7 +128,7 @@ SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
 - name: SSL_CERT_FILE
   value: /etc/ssl/certs/ca-certificates.crt
 - name: SSL_CERT_DIR
-  value: /etc/intent/internal-ca
+  value: /etc/intentd/internal-ca
 {{- end -}}
 
 {{/* The internal CA alone, from a kubernetes.io/tls Secret's ca.crt. */}}

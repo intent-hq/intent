@@ -10,6 +10,8 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "intentd.labels" (list . "intentd-server") | nindent 4 }}
+  annotations:
+    {{- include "intentd.reloadOn" (list . "server-mtls" "server-keyring" "nats-creds-server" "neki-pooler") | nindent 4 }}
 spec:
   replicas: {{ .Values.server.replicas }}
   revisionHistoryLimit: 5
@@ -70,14 +72,14 @@ spec:
             - name: INTENTD_POSTGRES_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "tenant-db") }}
-                  key: pooler-url
+                  name: {{ include "intentd.secretName" (list . "neki-pooler") }}
+                  key: url
             - name: INTENTD_SECRETS_KEYS_FILE
-              value: /run/intent/keyring/keys
+              value: /run/intentd/keyring/keys
             - name: INTENTD_SECRETS_ACTIVE_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "tenant-keyring") }}
+                  name: {{ include "intentd.secretName" (list . "server-keyring") }}
                   key: active
             - name: INTENTD_SERVER_PLACEMENT
               value: dynamic
@@ -100,25 +102,25 @@ spec:
             - name: INTENTD_SERVER_INTERNAL_PORT
               value: {{ .Values.server.internalPort | quote }}
             - name: INTENTD_SERVER_INTERNAL_CERT
-              value: /etc/intent/internal/tls.crt
+              value: /etc/intentd/mtls/tls.crt
             - name: INTENTD_SERVER_INTERNAL_KEY
-              value: /etc/intent/internal/tls.key
+              value: /etc/intentd/mtls/tls.key
             - name: INTENTD_SERVER_INTERNAL_CA
-              value: /etc/intent/internal/ca.crt
+              value: /etc/intentd/mtls/ca.crt
             - name: INTENTD_SERVER_PEER_SERVER_NAME
               value: {{ .Values.internalServerName | quote }}
             - name: INTENTD_SERVER_FORWARDING
               value: {{ ternary "1" "0" .Values.server.forwarding | quote }}
             {{- if .Values.accounts.enabled }}
             - name: INTENTD_ACCOUNTS_INTERNAL_URL
-              value: https://{{ include "intentd.name" (list . "accounts-internal") }}:{{ .Values.accounts.internalPort }}
+              value: {{ include "intentd.accountsInternalUrl" . }}
             {{- end }}
             {{- if .Values.nats.enabled }}
             - name: INTENTD_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}
             {{- if .Values.natsClient.creds }}
             - name: INTENTD_NATS_CREDS
-              value: /etc/intent/nats/server.creds
+              value: /etc/intentd/nats/nats.creds
             {{- end }}
             {{- include "intentd.caTrustEnv" . | nindent 12 }}
             {{- end }}
@@ -146,18 +148,18 @@ spec:
             {{- toYaml .Values.server.resources | nindent 12 }}
           volumeMounts:
             - name: keyring
-              mountPath: /run/intent/keyring
+              mountPath: /run/intentd/keyring
               readOnly: true
             - name: internal-tls
-              mountPath: /etc/intent/internal
+              mountPath: /etc/intentd/mtls
               readOnly: true
             {{- if .Values.nats.enabled }}
             - name: internal-ca
-              mountPath: /etc/intent/internal-ca
+              mountPath: /etc/intentd/internal-ca
               readOnly: true
             {{- if .Values.natsClient.creds }}
             - name: nats-creds
-              mountPath: /etc/intent/nats
+              mountPath: /etc/intentd/nats
               readOnly: true
             {{- end }}
             {{- end }}
@@ -166,21 +168,18 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        {{- include "intentd.keyringVolumes" (list . "tenant-keyring") | nindent 8 }}
+        {{- include "intentd.keyringVolumes" (list . "server-keyring") | nindent 8 }}
         - name: internal-tls
           secret:
-            secretName: {{ include "intentd.secretName" (list . "server-internal-tls") }}
+            secretName: {{ include "intentd.secretName" (list . "server-mtls") }}
             defaultMode: 0440
         {{- if .Values.nats.enabled }}
-        {{- include "intentd.caTrustVolume" (list . "server-internal-tls") | nindent 8 }}
+        {{- include "intentd.caTrustVolume" (list . "server-mtls") | nindent 8 }}
         {{- if .Values.natsClient.creds }}
         - name: nats-creds
           secret:
-            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            secretName: {{ include "intentd.secretName" (list . "nats-creds-server") }}
             defaultMode: 0440
-            items:
-              - key: server.creds
-                path: server.creds
         {{- end }}
         {{- end }}
         - name: data

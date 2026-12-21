@@ -9,6 +9,8 @@ metadata:
   name: {{ include "intentd.name" (list . "accounts") }}
   labels:
     {{- include "intentd.labels" (list . "intentd-accounts") | nindent 4 }}
+  annotations:
+    {{- include "intentd.reloadOn" (list . "accounts-internal-tls" "accounts-keyring" "nats-creds-accounts" "accounts-db-pooler" "neki-provisioner" "accounts-oauth") | nindent 4 }}
 spec:
   replicas: {{ .Values.accounts.replicas }}
   revisionHistoryLimit: 5
@@ -67,14 +69,14 @@ spec:
             - name: INTENTD_ACCOUNTS_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "accounts-db") }}
-                  key: pooler-url
+                  name: {{ include "intentd.secretName" (list . "accounts-db-pooler") }}
+                  key: url
             {{- if .Values.accounts.provisioner }}
             - name: INTENTD_ACCOUNTS_TENANT_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "accounts-db") }}
-                  key: provisioner-url
+                  name: {{ include "intentd.secretName" (list . "neki-provisioner") }}
+                  key: url
             {{- end }}
             - name: INTENTD_ACCOUNTS_LISTEN
               value: 0.0.0.0:{{ .Values.accounts.port }}
@@ -89,7 +91,7 @@ spec:
             # The key file sealing the token signing keys (rotation needs
             # several keys at once, so never the single-key pair).
             - name: INTENTD_ACCOUNTS_KEYS_FILE
-              value: /run/intent/keyring/keys
+              value: /run/intentd/accounts-keyring/keys
             - name: INTENTD_ACCOUNTS_ACTIVE_KEY
               valueFrom:
                 secretKeyRef:
@@ -98,17 +100,17 @@ spec:
             - name: INTENTD_ACCOUNTS_INTERNAL_LISTEN
               value: 0.0.0.0:{{ .Values.accounts.internalPort }}
             - name: INTENTD_ACCOUNTS_INTERNAL_CERT
-              value: /etc/intent/internal/tls.crt
+              value: /etc/intentd/mtls/tls.crt
             - name: INTENTD_ACCOUNTS_INTERNAL_KEY
-              value: /etc/intent/internal/tls.key
+              value: /etc/intentd/mtls/tls.key
             - name: INTENTD_ACCOUNTS_INTERNAL_CA
-              value: /etc/intent/internal/ca.crt
+              value: /etc/intentd/mtls/ca.crt
             {{- if .Values.nats.enabled }}
             - name: INTENTD_ACCOUNTS_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}
             {{- if .Values.natsClient.creds }}
             - name: INTENTD_ACCOUNTS_NATS_CREDS
-              value: /etc/intent/nats/accounts.creds
+              value: /etc/intentd/nats/nats.creds
             {{- end }}
             {{- include "intentd.caTrustEnv" . | nindent 12 }}
             {{- end }}
@@ -128,18 +130,18 @@ spec:
             {{- toYaml .Values.accounts.resources | nindent 12 }}
           volumeMounts:
             - name: keyring
-              mountPath: /run/intent/keyring
+              mountPath: /run/intentd/accounts-keyring
               readOnly: true
             - name: internal-tls
-              mountPath: /etc/intent/internal
+              mountPath: /etc/intentd/mtls
               readOnly: true
             {{- if .Values.nats.enabled }}
             - name: internal-ca
-              mountPath: /etc/intent/internal-ca
+              mountPath: /etc/intentd/internal-ca
               readOnly: true
             {{- if .Values.natsClient.creds }}
             - name: nats-creds
-              mountPath: /etc/intent/nats
+              mountPath: /etc/intentd/nats
               readOnly: true
             {{- end }}
             {{- end }}
@@ -154,11 +156,8 @@ spec:
         {{- if .Values.natsClient.creds }}
         - name: nats-creds
           secret:
-            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            secretName: {{ include "intentd.secretName" (list . "nats-creds-accounts") }}
             defaultMode: 0440
-            items:
-              - key: accounts.creds
-                path: accounts.creds
         {{- end }}
         {{- end }}
       {{- with .Values.accounts.nodeSelector }}

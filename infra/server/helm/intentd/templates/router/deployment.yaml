@@ -9,6 +9,8 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "intentd.labels" (list . "intentd-router") | nindent 4 }}
+  annotations:
+    {{- include "intentd.reloadOn" (list . "router-mtls" "server-keyring" "nats-creds-router" "neki-pooler") | nindent 4 }}
 spec:
   replicas: {{ .Values.router.replicas }}
   revisionHistoryLimit: 5
@@ -62,16 +64,16 @@ spec:
             - name: INTENTD_POSTGRES_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "tenant-db") }}
-                  key: pooler-url
+                  name: {{ include "intentd.secretName" (list . "neki-pooler") }}
+                  key: url
             # The router serves self-hosted tenants' certificates, sealed
             # with the tenant keyring.
             - name: INTENTD_SECRETS_KEYS_FILE
-              value: /run/intent/keyring/keys
+              value: /run/intentd/keyring/keys
             - name: INTENTD_SECRETS_ACTIVE_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "intentd.secretName" (list . "tenant-keyring") }}
+                  name: {{ include "intentd.secretName" (list . "server-keyring") }}
                   key: active
             - name: INTENTD_ROUTER_BIND
               value: 0.0.0.0
@@ -90,11 +92,11 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             - name: INTENTD_ROUTER_INTERNAL_CERT
-              value: /etc/intent/internal/tls.crt
+              value: /etc/intentd/mtls/tls.crt
             - name: INTENTD_ROUTER_INTERNAL_KEY
-              value: /etc/intent/internal/tls.key
+              value: /etc/intentd/mtls/tls.key
             - name: INTENTD_ROUTER_INTERNAL_CA
-              value: /etc/intent/internal/ca.crt
+              value: /etc/intentd/mtls/ca.crt
             - name: INTENTD_ROUTER_INTERNAL_SERVER_NAME
               value: {{ .Values.internalServerName | quote }}
             {{- if .Values.cloud.domain }}
@@ -104,17 +106,17 @@ spec:
             - name: INTENTD_ROUTER_CLOUD_DOMAIN
               value: {{ .Values.cloud.domain | quote }}
             - name: INTENTD_ROUTER_CLOUD_CERT
-              value: /etc/intent/cloud/tls.crt
+              value: /etc/intentd/cloud-tls/tls.crt
             - name: INTENTD_ROUTER_CLOUD_KEY
-              value: /etc/intent/cloud/tls.key
+              value: /etc/intentd/cloud-tls/tls.key
             - name: INTENTD_ROUTER_ACCOUNTS_INTERNAL_URL
-              value: https://{{ include "intentd.name" (list . "accounts-internal") }}:{{ .Values.accounts.internalPort }}
+              value: {{ include "intentd.accountsInternalUrl" . }}
             {{- if .Values.nats.enabled }}
             - name: INTENTD_ROUTER_NATS_URL
               value: {{ include "intentd.natsUrl" . | quote }}
             {{- if .Values.natsClient.creds }}
             - name: INTENTD_ROUTER_NATS_CREDS
-              value: /etc/intent/nats/router.creds
+              value: /etc/intentd/nats/nats.creds
             {{- end }}
             {{- include "intentd.caTrustEnv" . | nindent 12 }}
             {{- end }}
@@ -143,31 +145,31 @@ spec:
             {{- toYaml .Values.router.resources | nindent 12 }}
           volumeMounts:
             - name: keyring
-              mountPath: /run/intent/keyring
+              mountPath: /run/intentd/keyring
               readOnly: true
             - name: internal-tls
-              mountPath: /etc/intent/internal
+              mountPath: /etc/intentd/mtls
               readOnly: true
             {{- if .Values.cloud.domain }}
             - name: cloud-tls
-              mountPath: /etc/intent/cloud
+              mountPath: /etc/intentd/cloud-tls
               readOnly: true
             {{- if .Values.nats.enabled }}
             - name: internal-ca
-              mountPath: /etc/intent/internal-ca
+              mountPath: /etc/intentd/internal-ca
               readOnly: true
             {{- if .Values.natsClient.creds }}
             - name: nats-creds
-              mountPath: /etc/intent/nats
+              mountPath: /etc/intentd/nats
               readOnly: true
             {{- end }}
             {{- end }}
             {{- end }}
       volumes:
-        {{- include "intentd.keyringVolumes" (list . "tenant-keyring") | nindent 8 }}
+        {{- include "intentd.keyringVolumes" (list . "server-keyring") | nindent 8 }}
         - name: internal-tls
           secret:
-            secretName: {{ include "intentd.secretName" (list . "router-internal-tls") }}
+            secretName: {{ include "intentd.secretName" (list . "router-mtls") }}
             defaultMode: 0440
         {{- if .Values.cloud.domain }}
         # Mounted as a directory (no subPath), so a renewal reaches the pod
@@ -182,15 +184,12 @@ spec:
               - key: tls.key
                 path: tls.key
         {{- if .Values.nats.enabled }}
-        {{- include "intentd.caTrustVolume" (list . "router-internal-tls") | nindent 8 }}
+        {{- include "intentd.caTrustVolume" (list . "router-mtls") | nindent 8 }}
         {{- if .Values.natsClient.creds }}
         - name: nats-creds
           secret:
-            secretName: {{ include "intentd.secretName" (list . "nats-creds") }}
+            secretName: {{ include "intentd.secretName" (list . "nats-creds-router") }}
             defaultMode: 0440
-            items:
-              - key: router.creds
-                path: router.creds
         {{- end }}
         {{- end }}
         {{- end }}

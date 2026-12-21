@@ -6,17 +6,17 @@ port (5432): migrations hold pg_advisory_lock, a session lock the
 transaction pooler (6432) cannot keep. Old pods keep serving meanwhile, so
 every migration must stay compatible with the release before it.
 
-The Jobs read the tenant-db and accounts-db Secrets before the release's
-other resources exist, so on a first install those Secrets (and their
-store) must be hooks with a lower weight, or exist already (README.md,
-"Install order").
+The Jobs read the neki-direct and accounts-db-direct Secrets before the release's
+other resources exist, so templates/secrets makes those
+ExternalSecrets and their SecretStore hooks with a lower weight
+(README.md, "Install order").
 */ -}}
 {{- $jobs := list -}}
 {{- if .Values.migrations.tenant.enabled -}}
-{{- $jobs = append $jobs (dict "part" "migrate-tenant" "image" "server" "binary" "intentd-server" "secret" "tenant-db" "env" "INTENTD_POSTGRES_URL") -}}
+{{- $jobs = append $jobs (dict "part" "migrate-tenant" "image" "server" "binary" "intentd-server" "secret" "neki-direct" "env" "INTENTD_POSTGRES_URL") -}}
 {{- end -}}
 {{- if and .Values.accounts.enabled .Values.migrations.accounts.enabled -}}
-{{- $jobs = append $jobs (dict "part" "migrate-accounts" "image" "accounts" "binary" "intentd-accounts" "secret" "accounts-db" "env" "INTENTD_ACCOUNTS_DATABASE_URL") -}}
+{{- $jobs = append $jobs (dict "part" "migrate-accounts" "image" "accounts" "binary" "intentd-accounts" "secret" "accounts-db-direct" "env" "INTENTD_ACCOUNTS_DATABASE_URL") -}}
 {{- end -}}
 {{- range $jobs }}
 ---
@@ -57,7 +57,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ include "intentd.secretName" (list $ .secret) }}
-                  key: direct-url
+                  key: url
           resources:
             {{- toYaml $.Values.migrations.resources | nindent 12 }}
 {{- end }}

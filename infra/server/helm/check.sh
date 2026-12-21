@@ -60,7 +60,9 @@ for name in default staging smoke; do
 done
 
 echo "== Secret contract (README.md) against the rendered workloads"
-python3 -I "$here/contract.py" "$here/README.md" "$work/default.yaml"
+# With every optional Secret on, so each contract row must be referenced.
+render contract "${required[@]}" --set secrets.ghcrPull.enabled=true
+python3 -I "$here/contract.py" "$here/README.md" "$work/contract.yaml"
 
 echo "== refusals"
 # expect_fail <message part> [helm args...]: rendering must fail, naming it.

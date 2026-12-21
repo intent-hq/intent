@@ -4,7 +4,7 @@ Usage: python3 -I contract.py README.md RENDERED.yaml
 
 The contract table (between the "secret-contract" markers in README.md)
 lists every Secret the workloads mount or read, with its keys. Each
-rendered reference (secretName, secretKeyRef, secretRef) must name a
+rendered reference (secretName, secretKeyRef, secretRef, imagePullSecrets) must name a
 contract Secret, each secretKeyRef or items key must be one of that
 Secret's keys, and each contract Secret must be referenced: a renamed or
 dropped Secret fails here instead of at pod start in staging.
@@ -60,6 +60,13 @@ def references(rendered):
                 refs.extend((name, k) for k in keys)
             else:
                 refs.append((name, None))
+            continue
+        if stripped == "imagePullSecrets:":
+            for nxt in lines[i + 1 :]:
+                n = re.match(r"\s*-\s*name:\s*\"?([^\s\"]+)\"?$", nxt)
+                if not n:
+                    break
+                refs.append((n.group(1), None))
             continue
         if re.match(r"-?\s*(secretKeyRef|secretRef):\s*$", stripped):
             name = key = None

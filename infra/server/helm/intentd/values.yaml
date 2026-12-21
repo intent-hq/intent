@@ -8,6 +8,13 @@
 # templates/secrets. Workloads only reference the Secrets by the names in
 # README.md, "Secret contract".
 
+# Read by templates/certs and templates/secrets (and the NATS subchart,
+# which ignores them): the stack's environment (Secrets Manager prefix
+# intent/<environment>) and AWS region.
+global:
+  environment: ""
+  region: ""
+
 # Every resource is named "<fullname>-<part>". Keep it short: NATS and
 # Secret names derive from it, and the nats.fullnameOverride below must be
 # "<fullname>-nats".
@@ -177,19 +184,18 @@ networkPolicy:
 
 # How the intentd pods reach NATS (revocations and the event fabric).
 natsClient:
-  # Empty: tls://<fullname>-nats:4222 (the bundled cluster).
+  # Empty: tls://<fullname>-nats.<namespace>.svc:4222 (the bundled cluster).
   url: ""
   # Off loopback intentd requires tls://. The pods trust the server
   # certificate through the internal CA (ca.crt of their internal TLS
   # Secret), added to the system roots with SSL_CERT_DIR.
-  # Mount the nats-creds Secret and set INTENTD_*_NATS_CREDS.
+  # Mount each role's nats-creds-<role> Secret and set INTENTD_*_NATS_CREDS.
   creds: true
 
 # Core NATS (official chart): 3 nodes, JetStream off, TLS on the client
 # port with the nats-tls Secret, and operator-mode auth from the nats-auth
-# Secret's auth.conf (README.md, "Secret contract"). The Secret names below
-# must match "<fullname>-nats-tls" and "<fullname>-nats-auth"; the chart
-# fails to render otherwise.
+# Secret's auth.conf (README.md, "Secret contract"). The TLS Secret name
+# below must be "<fullname>-nats-tls"; the chart fails to render otherwise.
 nats:
   enabled: true
   fullnameOverride: intentd-nats
@@ -202,6 +208,10 @@ nats:
     cluster:
       enabled: true
       replicas: 3
+      # Routes dial <pod>.intentd-nats-headless.<ns>.svc.cluster.local, a
+      # name the nats-tls certificate carries.
+      routeURLs:
+        useFQDN: true
       tls:
         enabled: true
         secretName: intentd-nats-tls
