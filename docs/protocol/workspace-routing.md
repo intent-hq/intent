@@ -136,7 +136,7 @@ into wire methods.
 | `event.query`, `event.agentActivity`, `event.workspaceSummary` | Propagate | `workspaceId` | Existing workspace event queries. |
 | `file.read`, `file.readChunk`, `file.write`, `file.list`, `file.tree`, `file.delete`, `file.mkdir`, `file.rename`, `file.exists`, `file.stat`, `file.placeAttachment`, `file.attachmentUpload.begin` | Propagate | `workspaceId` | Existing workspace file and attachment creation operations. |
 | `file.getAttachmentInfo` | Propagate | `workspaceId` | Required with `idempotencyKey`; also carry alongside `attachmentId` for workspace calls without changing that selector's lookup. |
-| `terminal.create`, `terminal.list`, `terminal.readOutput` | Propagate | `workspaceId` | Existing workspace terminal operations. |
+| `terminal.create`, `terminal.list`, `terminal.readOutput`, `terminal.targets` | Propagate | `workspaceId` | Existing workspace terminal operations. |
 | `search.inFiles`, `search.fileNames`, `search.codebase` | Propagate | `workspaceId` | Existing scoped searches; preserve it for progress and cancellation. |
 | `search.notes`, `search.messages`, `search.events`, `events.subscribe` | Propagate | `workspaceId` | Only the variant already filtered to one workspace; never inject a filter into a global query. `search.notes` scoping requires its indexed contract (§5.15); legacy daemons ignore that filter. |
 | `rules.list`, `rules.get`, `mcp.servers.list` | Propagate | `workspaceId` | Workspace reads, preserving current rule/configuration scope. Global settings flows stay direct-only. |
