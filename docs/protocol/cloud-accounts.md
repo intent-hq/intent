@@ -265,10 +265,14 @@ server host answer `-32003` with `data.code: "cloud-managed"`
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`
-at upgrade. On a `1008` close it reconnects once with a new token (a tenant
-the account API no longer lists is removed instead); a second `1008` puts the
-tenant in an access-removed state that mints no token and dials nothing until
-the user retries, signs in again, or turns the Labs switch off and on.
+at upgrade. Cloud tenant records, the machine rail and these connections are
+not in the desktop yet.
+
+A client that gets a `1008` close asks `GET /v1/tenants` again. A tenant no
+longer listed is removed. A tenant still listed is reconnected once with a
+new token; a second `1008` leaves it in an access-removed state that mints no
+token and dials nothing until the user retries, signs in again, or (on the
+desktop) turns the Labs switch off and on.
 
 ## 8. Desktop client rules
 

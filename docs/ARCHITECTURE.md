@@ -2362,9 +2362,10 @@ and, when configured, an **internal listener** for routers and servers.
 then its `tenant_writer` row, each `INSERT … ON CONFLICT DO NOTHING`, so a
 retry is safe and a suspended row stays suspended. The router reaches a
 tenant only once its writer row exists (`tenant_exists`). Use a database role
-with exactly `PROVISIONER_GRANTS` (column-level `INSERT` and `SELECT` on the
-two key columns); column grants are verified on plain Postgres, not yet on
-Neki.
+with exactly `PROVISIONER_GRANTS`: column-level `INSERT (tenant, kind)` and
+`SELECT (tenant)` on `tenant_placement`, and `INSERT (tenant_id)` and
+`SELECT (tenant_id)` on `tenant_writer`. Column grants are verified on plain
+Postgres, not yet on Neki.
 
 **Internal listener.** A separate port, never behind the public load
 balancer. Peers authenticate with mTLS: the client certificate must chain to
@@ -2458,12 +2459,13 @@ claimed); every static entry point opens `SelfHosted`.
    revocation set has caught up, or when `INTENTD_ACCOUNTS_INTERNAL_URL` is
    unset, cloud sign-ins get `503`.
 2. **Mirror.** A verified token mirrors the user as a host member with the
-   token's role (`Store::mirror_host_member`, keyed by the identity
+   token's role (`Store::mirror_host_member_at`, keyed by the identity
    `provider='intent'`, `host='cloud.intentapp.dev'`, `external id = sub`),
    refreshes the profile, and binds the connection to
    `WireCredential::Cloud { principal_id, session }`. A role change bumps the
    roster revision and `authorization_generation`. A sign-in whose token
-   generation (`gen`) is older than the stored one gets `401`.
+   generation (`gen`) is older than the stored one and whose role differs
+   from the stored role gets `401`.
 3. **Re-check.** Every cloud connection, on the holder and on replicas,
    re-checks its session and role every 2 s and closes with `1008` once
    either changes. A forwarded call carries `ForwardedCaller::Cloud`; the
@@ -2568,7 +2570,8 @@ static server, never a candidate), `served_tenants` and `draining`.
    After 10 s orphaned, any server with room may claim it.
 3. **Capacity.** `INTENTD_SERVER_MAX_TENANTS` (default 50). A server at
    capacity claims nothing.
-4. **Rebalance.** Target = active tenants / live servers. A server serving
+4. **Rebalance.** Target = active tenants / live servers, rounded up and at
+   least 1. A server serving
    more than 1.2 × target hands off one tenant another candidate ranks first
    for, at most once per `INTENTD_SERVER_REBALANCE_SECS` (default 30), through
    the graceful hand-off. Its clients see `1001` and reconnect.
