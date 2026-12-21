@@ -46,7 +46,7 @@ class ReposEnabled(unittest.TestCase):
         cls.docs = base.render({
             'repos.enabled': True,
             'repos.serviceAccount.roleArn': cls.ROLE_ARN,
-            'repos.bucket': 'intent-staging-repos',
+            'repos.bucket': 'intent-staging-objects',
             'repos.tenantRoleArn': cls.TENANT_ROLE_ARN,
             'repos.kmsKeyArn': cls.KMS_KEY_ARN,
         })
@@ -67,7 +67,7 @@ class ReposEnabled(unittest.TestCase):
 
         env = env_map(container)
         self.assertEqual(env['INTENTD_REPOS_CACHE_DIR'], '/var/cache/intentd-repos')
-        self.assertEqual(env['INTENTD_REPOS_S3_BUCKET'], 'intent-staging-repos')
+        self.assertEqual(env['INTENTD_REPOS_S3_BUCKET'], 'intent-staging-objects')
         self.assertEqual(env['INTENTD_REPOS_S3_REGION'], 'us-east-2')
         self.assertEqual(env['INTENTD_REPOS_TENANT_ROLE_ARN'], self.TENANT_ROLE_ARN)
         self.assertEqual(env['INTENTD_REPOS_KMS_KEY_ARN'], self.KMS_KEY_ARN)

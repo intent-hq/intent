@@ -88,19 +88,19 @@ output "planetscale_endpoint_dns" {
   value       = { for k, e in aws_vpc_endpoint.planetscale : k => e.dns_entry }
 }
 
-output "repos_bucket_name" {
-  description = "S3 bucket storing tenant repository pack objects (repos.bucket in the server Helm chart)."
-  value       = aws_s3_bucket.repos.bucket
+output "objects_bucket_name" {
+  description = "Shared S3 bucket storing per-tenant objects under tenants/<tenant>/<kind>/... (repos.bucket in the server Helm chart)."
+  value       = aws_s3_bucket.objects.bucket
 }
 
-output "repos_bucket_arn" {
-  description = "ARN of the tenant repository pack bucket."
-  value       = aws_s3_bucket.repos.arn
+output "objects_bucket_arn" {
+  description = "ARN of the shared per-tenant object bucket."
+  value       = aws_s3_bucket.objects.arn
 }
 
-output "repos_kms_key_arn" {
-  description = "KMS key ARN encrypting tenant repository packs (repos.kmsKeyArn in the server Helm chart)."
-  value       = aws_kms_key.repos.arn
+output "objects_kms_key_arn" {
+  description = "KMS key ARN encrypting the shared per-tenant object bucket (repos.kmsKeyArn in the server Helm chart)."
+  value       = aws_kms_key.objects.arn
 }
 
 output "repos_role_arn" {

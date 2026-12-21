@@ -61,20 +61,20 @@ variables {
   cluster_admin_principal_arns           = ["arn:aws:iam::111111111111:role/intent-admin"]
 }
 
-run "repos_bucket_kms_endpoint_and_iam" {
+run "objects_bucket_kms_endpoint_and_repos_iam" {
   command = plan
 
   override_resource {
-    target          = aws_s3_bucket.repos
+    target          = aws_s3_bucket.objects
     override_during = plan
     values = {
-      id  = "intent-staging-repos"
-      arn = "arn:aws:s3:::intent-staging-repos"
+      id  = "intent-staging-objects"
+      arn = "arn:aws:s3:::intent-staging-objects"
     }
   }
 
   override_resource {
-    target          = aws_kms_key.repos
+    target          = aws_kms_key.objects
     override_during = plan
     values = {
       arn = "arn:aws:kms:us-east-2:111111111111:key/00000000-0000-0000-0000-000000000000"
@@ -107,46 +107,51 @@ run "repos_bucket_kms_endpoint_and_iam" {
   }
 
   assert {
-    condition     = aws_s3_bucket.repos.bucket == "intent-staging-repos"
-    error_message = "Bucket name must be intent-<env>-repos."
+    condition     = aws_s3_bucket.objects.bucket == "intent-staging-objects"
+    error_message = "Bucket name must be intent-<env>-objects."
+  }
+
+  assert {
+    condition     = aws_kms_alias.objects.name == "alias/intent-staging-objects"
+    error_message = "KMS alias must be alias/intent-<env>-objects."
   }
 
   assert {
     condition = (
-      aws_s3_bucket_public_access_block.repos.block_public_acls &&
-      aws_s3_bucket_public_access_block.repos.block_public_policy &&
-      aws_s3_bucket_public_access_block.repos.ignore_public_acls &&
-      aws_s3_bucket_public_access_block.repos.restrict_public_buckets
+      aws_s3_bucket_public_access_block.objects.block_public_acls &&
+      aws_s3_bucket_public_access_block.objects.block_public_policy &&
+      aws_s3_bucket_public_access_block.objects.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.objects.restrict_public_buckets
     )
     error_message = "All four S3 public access block settings must be enabled."
   }
 
   assert {
-    condition     = one(aws_s3_bucket_ownership_controls.repos.rule).object_ownership == "BucketOwnerEnforced"
+    condition     = one(aws_s3_bucket_ownership_controls.objects.rule).object_ownership == "BucketOwnerEnforced"
     error_message = "Bucket ownership must be BucketOwnerEnforced."
   }
 
   assert {
-    condition     = one(aws_s3_bucket_versioning.repos.versioning_configuration).status == "Enabled"
+    condition     = one(aws_s3_bucket_versioning.objects.versioning_configuration).status == "Enabled"
     error_message = "Bucket versioning must be Enabled."
   }
 
   assert {
-    condition     = aws_kms_key.repos.enable_key_rotation == true
+    condition     = aws_kms_key.objects.enable_key_rotation == true
     error_message = "KMS key rotation must be enabled."
   }
 
   assert {
     condition = (
-      one(aws_s3_bucket_server_side_encryption_configuration.repos.rule).bucket_key_enabled == true &&
-      one(one(aws_s3_bucket_server_side_encryption_configuration.repos.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+      one(aws_s3_bucket_server_side_encryption_configuration.objects.rule).bucket_key_enabled == true &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.objects.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
     )
     error_message = "Bucket must use SSE-KMS with S3 Bucket Keys enabled."
   }
 
   assert {
     condition = anytrue([
-      for r in aws_s3_bucket_lifecycle_configuration.repos.rule :
+      for r in aws_s3_bucket_lifecycle_configuration.objects.rule :
       r.status == "Enabled" &&
       length(r.noncurrent_version_expiration) == 1 &&
       one(r.noncurrent_version_expiration).noncurrent_days == 7 &&
@@ -166,7 +171,7 @@ run "repos_bucket_kms_endpoint_and_iam" {
 
   assert {
     condition = anytrue([
-      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      for s in jsondecode(aws_s3_bucket_policy.objects.policy).Statement :
       s.Effect == "Deny" &&
       try(s.Condition.Bool["aws:SecureTransport"], "") == "false"
     ])
@@ -175,7 +180,7 @@ run "repos_bucket_kms_endpoint_and_iam" {
 
   assert {
     condition = anytrue([
-      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      for s in jsondecode(aws_s3_bucket_policy.objects.policy).Statement :
       s.Effect == "Deny" &&
       try(s.Condition.StringNotEquals["aws:SourceVpce"], "") == "vpce-0123456789abcdef0" &&
       toset(try(s.Condition.ArnNotEquals["aws:PrincipalArn"], [])) == toset(var.cluster_admin_principal_arns)
@@ -185,7 +190,7 @@ run "repos_bucket_kms_endpoint_and_iam" {
 
   assert {
     condition = anytrue([
-      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      for s in jsondecode(aws_s3_bucket_policy.objects.policy).Statement :
       s.Effect == "Deny" &&
       s.Action == "s3:PutObject" &&
       try(s.Condition.Null["s3:x-amz-server-side-encryption"], "") == "false" &&
@@ -225,9 +230,22 @@ run "repos_bucket_kms_endpoint_and_iam" {
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
       toset(s.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
-      alltrue([for r in tolist(s.Resource) : endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/*")])
+      alltrue([for r in tolist(s.Resource) : endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/repos/*")])
     ])
-    error_message = "repos-tenant must scope S3 object access to tenants/$${aws:PrincipalTag/tenant}/*."
+    error_message = "repos-tenant must scope S3 object access to tenants/$${aws:PrincipalTag/tenant}/repos/*."
+  }
+
+  assert {
+    condition = !anytrue([
+      for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
+      anytrue([
+        for r in tolist(s.Resource) :
+        endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/*") ||
+        strcontains(r, "/attachments/") ||
+        strcontains(r, "/assets/")
+      ])
+    ])
+    error_message = "repos-tenant must not be able to reach other object kinds under tenants/$${aws:PrincipalTag/tenant}/."
   }
 
   assert {
@@ -235,10 +253,10 @@ run "repos_bucket_kms_endpoint_and_iam" {
       for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
       s.Effect == "Allow" &&
       toset(s.Action) == toset(["s3:ListBucket"]) &&
-      toset(s.Resource) == toset(["arn:aws:s3:::intent-staging-repos"]) &&
-      try(s.Condition.StringLike["s3:prefix"], "") == "tenants/$${aws:PrincipalTag/tenant}/*"
+      toset(s.Resource) == toset(["arn:aws:s3:::intent-staging-objects"]) &&
+      try(s.Condition.StringLike["s3:prefix"], "") == "tenants/$${aws:PrincipalTag/tenant}/repos/*"
     ])
-    error_message = "repos-tenant must scope s3:ListBucket on the bucket ARN to prefix tenants/$${aws:PrincipalTag/tenant}/*."
+    error_message = "repos-tenant must scope s3:ListBucket on the bucket ARN to prefix tenants/$${aws:PrincipalTag/tenant}/repos/*."
   }
 
   assert {

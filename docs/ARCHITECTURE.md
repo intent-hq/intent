@@ -2584,9 +2584,11 @@ flowchart LR
 
 **Storage layout (S3 and Postgres).**
 
-- **S3 packfiles.** One bucket per environment (`intent-<env>-repos` in
-  `us-east-2`) stores immutable, content-addressed packfiles and their indices
-  under the tenant prefix:
+- **S3 packfiles.** One shared tenant-objects bucket per environment
+  (`intent-<env>-objects` in `us-east-2`) stores per-tenant objects under
+  `tenants/<tenant>/<kind>/...` (repositories under `repos/`; other kinds such
+  as attachments and note assets share the bucket under their own kind prefix).
+  Repository packfiles and their indices are immutable and content-addressed:
 
   ```text
   tenants/<tenant>/repos/<repo id>/packs/pack-<sha>.pack
@@ -2665,7 +2667,7 @@ the process address registry, skipping any replica that does not answer.
 - **Deletion and orphan sweep.** Workspace deletion removes its
   `refs/intent/ws/<ws>/*` rows; a repository with no workspace and no refs
   outside `refs/heads` and `refs/remotes` for 30 days is deleted; tenant
-  deletion removes `tenants/<tenant>/` after the tenant's rows. A daily orphan
+  deletion removes `tenants/<tenant>/repos/` after the tenant's repository rows. A daily orphan
   sweep deletes S3 packs older than 24 h that have no `repository_pack` row.
 
 **Security (mTLS, IRSA + STS session tags, SSE-KMS, credentials).**
@@ -2685,12 +2687,14 @@ the process address registry, skipping any replica that does not answer.
 - **IRSA + STS session tag per tenant.** The `intentd-repos` service account's
   base IAM role can only call `sts:AssumeRole` and `sts:TagSession` on a second
   role, `repos-tenant`, with session tag `tenant=<id>` (cached up to 1 h).
-  `repos-tenant` grants `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`
-  on `arn:aws:s3:::intent-<env>-repos/tenants/${aws:PrincipalTag/tenant}/*`, a
-  separate `s3:ListBucket` statement on the bucket ARN
-  `arn:aws:s3:::intent-<env>-repos` with an `s3:prefix` condition scoped to
-  `tenants/${aws:PrincipalTag/tenant}/*`, and `kms:GenerateDataKey` and
-  `kms:Decrypt` on the bucket key.
+  `repos-tenant` grants `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and
+  `s3:AbortMultipartUpload` on
+  `arn:aws:s3:::intent-<env>-objects/tenants/${aws:PrincipalTag/tenant}/repos/*`,
+  a separate `s3:ListBucket` statement on the bucket ARN
+  `arn:aws:s3:::intent-<env>-objects` with an `s3:prefix` condition scoped to
+  `tenants/${aws:PrincipalTag/tenant}/repos/*` (so `intentd-repos` cannot reach
+  other object kinds in the shared bucket), and `kms:GenerateDataKey` and
+  `kms:Decrypt` on the bucket key (with `kms:ViaService` restricted to S3).
 - **SSE-KMS with Bucket Keys and VPC endpoint.** The bucket blocks public
   access, enforces `BucketOwnerEnforced`, denies non-TLS and non-VPC-endpoint
   requests, enables versioning, and encrypts with one customer-managed KMS key
