@@ -426,7 +426,7 @@ fi
   fi
   if [ -n "$staged_blob" ]; then
     echo
-    echo "Also drops stale staged row field(s) from \`$STAGED_DOC_PATH\` (\`node scripts/check-protocol-field-parity.mjs --prune-staged\`) now that \`$FE_PATH\` declares them: $staged_removed"
+    echo "Also drops stale staged row field(s) and enum value(s) from \`$STAGED_DOC_PATH\` (\`node scripts/check-protocol-field-parity.mjs --prune-staged\`) now that \`$FE_PATH\` declares them: $staged_removed"
   fi
 } > "$pr_body_file"
 

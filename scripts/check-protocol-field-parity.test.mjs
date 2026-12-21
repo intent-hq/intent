@@ -12,19 +12,25 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
+  ENUM_PAIRS,
   PAIRS,
   STAGED_DOC,
+  STAGED_ENUM_HEADING,
   STAGED_HEADING,
+  compareEnumPair,
   comparePair,
   extractDocumentedRowFields,
+  extractRustEnumValues,
   extractRustFields,
   extractTsKeys,
+  extractTsUnion,
   formatDiagnostic,
   formatRefBanner,
   formatRefOffPinWarning,
   inheritedTsKeys,
   interfaceHeritage,
   listTsFiles,
+  parseStagedEnumValues,
   parseStagedFields,
   pruneStagedFields,
   removeStagedRows,
@@ -324,11 +330,14 @@ test('comparePair surfaces flatten and rename_all errors instead of comparing', 
   assert.match(errors[0].message, /flatten/);
 });
 
-// The staged daemon-first field table as docs/protocol/versioning.md carries
-// it; `rows` are `[row, field, contract, adoption]` cell strings.
-function stagedDoc(rows = []) {
+// The staged daemon-first field and enum value tables as
+// docs/protocol/versioning.md carries them; `rows` are
+// `[row, field, contract, adoption]` and `enumRows` `[enum, value, contract,
+// adoption]` cell strings.
+function stagedDoc(rows = [], enumRows = []) {
   const body = rows.map((cells) => `| ${cells.join(' | ')} |\n`).join('');
-  return `# Versioning\n\n### ${STAGED_HEADING}\n\nProse.\n\n| Row | Field | Contract | App adoption |\n|---|---|---|---|\n${body}\n## Next\n`;
+  const enumBody = enumRows.map((cells) => `| ${cells.join(' | ')} |\n`).join('');
+  return `# Versioning\n\n### ${STAGED_HEADING}\n\nProse.\n\n| Row | Field | Contract | App adoption |\n|---|---|---|---|\n${body}\n### ${STAGED_ENUM_HEADING}\n\nProse.\n\n| Enum | Value | Contract | App adoption |\n|---|---|---|---|\n${enumBody}\n## Next\n`;
 }
 
 // Every fixture root carries an empty staged table unless `files` names
@@ -547,7 +556,22 @@ function cliFixtureFiles(extraRust = '') {
     files[p.rust.file] = (files[p.rust.file] ?? '') + `#[serde(rename_all = "camelCase")]\npub struct ${p.rust.struct} {\n    pub id: String,\n${i === 0 ? extraRust : ''}}\n\n`;
     files[p.ts.file] = (files[p.ts.file] ?? '') + `export interface ${p.ts.type} {\n  id: string;\n}\n\n`;
   });
+  Object.assign(files, enumFixtureFiles());
   return { files, staleCount };
+}
+
+// Every ENUM_PAIRS value set emits `a` (plus `extra` values for `extra[name]`),
+// and every TS union declares `a`.
+function enumFixtureFiles(extra = {}) {
+  const files = {};
+  for (const p of ENUM_PAIRS) {
+    const values = ['a', ...(extra[p.name] ?? [])];
+    files[p.rust.file] = (files[p.rust.file] ?? '') + (p.rust.consts
+      ? `pub const ${p.rust.consts}: [&str; ${values.length}] = [${values.map((v) => `"${v}"`).join(', ')}];\n\n`
+      : `#[serde(rename_all = "kebab-case")]\npub enum ${p.rust.enum} {\n${values.map((v) => `    #[serde(rename = "${v}")]\n    V${v.replace(/\W/g, '')},\n`).join('')}}\n\n`);
+    files[p.ts.file] = (files[p.ts.file] ?? '') + `export type ${p.ts.type} = 'a';\n\n`;
+  }
+  return files;
 }
 
 function workspaceCapabilityFixtureFiles({ canManage = false, memberCount = true } = {}) {
@@ -673,7 +697,7 @@ test('CLI: stale ignore entries print warnings to stderr and exit 0', async (t) 
   assert.ok(staleCount > 0);
   assert.equal(stderr.match(/^.*: warning: .*stale ignore entry .*; remove the entry from PAIRS$/gm)?.length, staleCount, stderr);
   assert.doesNotMatch(stderr, /: error: /);
-  assert.match(stdout, new RegExp(`^Protocol field parity holds for ${PAIRS.length} pair\\(s\\): .* ${staleCount} warning\\(s\\): stale ignore entries`, 'm'));
+  assert.match(stdout, new RegExp(`^Protocol field parity holds for ${PAIRS.length + ENUM_PAIRS.length} pair\\(s\\): .* ${staleCount} warning\\(s\\): stale ignore entries`, 'm'));
 });
 
 test('CLI: a missing field still exits 1 with an error', async (t) => {
@@ -683,7 +707,7 @@ test('CLI: a missing field still exits 1 with an error', async (t) => {
   assert.equal(code, 1);
   const [{ rust, ts }] = PAIRS;
   assert.match(stderr, new RegExp(`^${rust.file.replace(/[./]/g, '\\$&')}:4: error: ${rust.struct} → ${ts.type}: emitted field ${rust.struct}\\.parentAgentId \\(Rust parent_agent_id\\) is missing from ${ts.type}`, 'm'));
-  assert.match(stderr, new RegExp(`^check-protocol-field-parity: 1 error\\(s\\), ${staleCount} warning\\(s\\): stale ignore entries, staged daemon-first fields or pin drift$`, 'm'));
+  assert.match(stderr, new RegExp(`^check-protocol-field-parity: 1 error\\(s\\), ${staleCount} warning\\(s\\): stale ignore entries, staged daemon-first fields or values, or pin drift$`, 'm'));
 });
 
 test('runChecks treats a submodule directory without .git as uninitialized', async (t) => {
@@ -794,7 +818,7 @@ test('real Makefile routes INTENTD_DIR to the selected daemon worktree', async (
   const { root } = await makeRoutingRoot(t);
   const baseline = await runMake(root);
   assert.equal(baseline.code, 0, baseline.stderr);
-  assert.match(baseline.stdout, /Protocol field parity holds for 2 pair\(s\)/);
+  assert.match(baseline.stdout, new RegExp(`Protocol field parity holds for ${PAIRS.length + ENUM_PAIRS.length} pair\\(s\\)`));
   const selected = '.intent/worktrees/daemon-candidate';
   git(path.join(root, 'packages/intentd'), 'worktree', 'add', '--detach', path.join(root, selected), 'HEAD');
   const rustFile = path.join(selected, path.relative('packages/intentd', PAIRS[0].rust.file));
@@ -880,7 +904,7 @@ test('real Makefile routes FE_DIR and both selected roots, including paths with 
   assert.equal((await runMake(root, `INTENTD_DIR=${intentd}`)).code, 2);
   const both = await runMake(root, `INTENTD_DIR=${intentd}`, `FE_DIR=${fe}`);
   assert.equal(both.code, 0, both.stderr);
-  assert.match(both.stdout, /Protocol field parity holds for 2 pair\(s\)/);
+  assert.match(both.stdout, new RegExp(`Protocol field parity holds for ${PAIRS.length + ENUM_PAIRS.length} pair\\(s\\)`));
 });
 
 for (const { sub, flag, variable, side } of COMPONENTS) {
@@ -1409,7 +1433,7 @@ test('off the intentd pin: a field origin/main stages is a pin-drift warning, no
   assert.equal(result.drift.status, 'compared');
   const { code, stdout, stderr } = await runCli(root, '--base', 'origin/main');
   assert.equal(code, 0, stderr);
-  assert.match(stdout, /Protocol field parity holds for 2 pair\(s\)/);
+  assert.match(stdout, new RegExp(`Protocol field parity holds for ${PAIRS.length + ENUM_PAIRS.length} pair\\(s\\)`));
   assert.match(stderr, new RegExp(`: warning: AgentLite → AgentSession: pin drift: emitted field AgentLite\\.parentAgentId \\(Rust parent_agent_id\\) is missing locally but passes against origin/main \\(${base.slice(0, 7)}\\), the comparison monorepo-consumer-checks makes: staged in origin/main:docs/protocol/versioning\\.md\\.`));
   assert.match(stderr, /This monorepo worktree is older than origin\/main; rebase it onto origin\/main to compare locally\.$/m);
   assert.doesNotMatch(stderr, /: error: /);
@@ -1728,6 +1752,8 @@ test('listTsFiles returns deduplicated cloudlands-fe paths including inherits', 
     'src/shared/types/agent-session.ts',
     'src/shared/types/agent-node.ts',
     'src/shared/types.ts',
+    'src/shared/types/cloud-machines.ts',
+    'src/shared/types/remote-machines.ts',
   ]);
   const { code, stdout, stderr } = await runCli('--list-ts-files');
   assert.equal(code, 0, stderr);
@@ -1944,6 +1970,7 @@ test('CLI: a docs-only AgentLite or Workspace field addition without a staged ro
     'packages/cloudlands-fe/.git': 'gitdir: ../../.git/modules/packages/cloudlands-fe\n',
     [PAIRS[0].ts.file]: 'export interface AgentSession {\n  id: string;\n}\n',
     [PAIRS[1].ts.file]: 'export interface Workspace {\n  id: string;\n}\n',
+    ...enumFixtureFiles(),
     'docs/protocol/methods/agents.md': [
       '| Method | Params | Result |',
       '| --- | --- | --- |',
@@ -1985,7 +2012,7 @@ test('CLI: a docs-only AgentLite or Workspace field addition without a staged ro
   const passRes = await runCli(staged);
   assert.equal(passRes.code, 0, passRes.stderr);
   assert.doesNotMatch(passRes.stderr, /: error: /);
-  assert.match(passRes.stdout, /Protocol field parity holds for 2 pair\(s\)/);
+  assert.match(passRes.stdout, new RegExp(`Protocol field parity holds for ${PAIRS.length + ENUM_PAIRS.length} pair\\(s\\)`));
 
   // Upstream mode downgrades docs-only row-field mismatches to warnings (so component-first removals pass),
   // while emitted-field mismatches stay hard errors.
@@ -2131,6 +2158,7 @@ test('CLI: prose-headed agent.list field bullets require staging when absent fro
     'packages/cloudlands-fe/.git': 'gitdir: ../../.git/modules/packages/cloudlands-fe\n',
     [PAIRS[0].ts.file]: 'export interface AgentSession {\n  id: string;\n}\n',
     [PAIRS[1].ts.file]: 'export interface Workspace {\n  id: string;\n}\n',
+    ...enumFixtureFiles(),
     'docs/protocol/methods/agents.md': [
       '| Method | Params | Result |',
       '| --- | --- | --- |',
@@ -2210,4 +2238,189 @@ test('CLI: a staged row whose contract field is not extracted from docs/protocol
   const driftRes = await runCli(gitRoot, '--base', 'origin/main');
   assert.equal(driftRes.code, 1);
   assert.match(driftRes.stderr, /^docs\/protocol\/versioning\.md:9: error: AgentLite → AgentSession: staged field AgentLite\.parentAgentId was not found/m);
+});
+
+// ---- Wire enum values (ENUM_PAIRS) ----
+
+const ENUM_RUST = `
+pub const CLOUD_PROVIDER_E2B: &str = "e2b";
+/// NoMac.
+pub const CLOUD_PROVIDER_NOMAC: &str = "nomac";
+pub const CLOUD_PROVIDER_KINDS: [&str; 3] = [
+    CLOUD_PROVIDER_E2B,
+    "northflank", // literal
+    CLOUD_PROVIDER_NOMAC,
+];
+
+/// State.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MachineState {
+    Connected,
+    #[serde(alias = "disconnected")]
+    Standby,
+    UpdateRequired,
+    #[serde(rename = "gone")]
+    Revoked,
+    #[serde(skip)]
+    Internal,
+}
+`;
+
+const PROVIDER_PAIR = { name: 'CloudProviderKind', rust: { file: 'machines.rs', consts: 'CLOUD_PROVIDER_KINDS' }, ts: { file: 'cloud.ts', type: 'CloudProviderKind' }, ignore: {} };
+const STATE_PAIR = { name: 'MachineState', rust: { file: 'machines.rs', enum: 'MachineState' }, ts: { file: 'cloud.ts', type: 'MachineState' }, ignore: {} };
+const TS_WITHOUT_NOMAC = `export type CloudProviderKind = 'e2b' | 'northflank';\n`;
+const TS_WITH_NOMAC = `export type CloudProviderKind = 'e2b' | 'northflank' | 'nomac';\n`;
+
+test('extractRustEnumValues resolves a &str const array of literals and same-file consts', () => {
+  const { values, errors } = extractRustEnumValues(ENUM_RUST, PROVIDER_PAIR.rust, 'machines.rs');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(values.map((v) => v.value), ['e2b', 'northflank', 'nomac']);
+});
+
+test('extractRustEnumValues applies rename_all, rename and skip to unit variants', () => {
+  const { values, errors } = extractRustEnumValues(ENUM_RUST, STATE_PAIR.rust, 'machines.rs');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(values.map((v) => [v.rustName, v.value]), [['Connected', 'connected'], ['Standby', 'standby'], ['UpdateRequired', 'update-required'], ['Revoked', 'gone']]);
+});
+
+test('extractRustEnumValues follows serde rename rules and keeps the variant name without rename_all', () => {
+  const values = (rule) => extractRustEnumValues(`${rule}pub enum E {\n    FooBar,\n    S2x4,\n}\n`, { enum: 'E' }, 'm.rs').values.map((v) => v.value);
+  assert.deepEqual(values(''), ['FooBar', 'S2x4']);
+  assert.deepEqual(values('#[serde(rename_all = "snake_case")]\n'), ['foo_bar', 's2x4']);
+  assert.deepEqual(values('#[serde(rename_all = "SCREAMING_SNAKE_CASE")]\n'), ['FOO_BAR', 'S2X4']);
+  assert.deepEqual(values('#[serde(rename_all = "camelCase")]\n'), ['fooBar', 's2x4']);
+  assert.deepEqual(values('#[serde(rename_all(serialize = "lowercase"))]\n'), ['foobar', 's2x4']);
+});
+
+test('extractRustEnumValues fails closed on shapes it cannot read', () => {
+  const cases = [
+    ['#[serde(tag = "type")]\npub enum E {\n    A,\n}\n', /unsupported attribute .*tag/],
+    ['#[serde(untagged)]\npub enum E {\n    A,\n}\n', /unsupported attribute .*untagged/],
+    ['pub enum E {\n    A(String),\n}\n', /is not a unit variant/],
+    ['pub enum E {\n    A = 1,\n}\n', /is not a unit variant/],
+    ['pub enum E {\n    #[cfg(test)]\n    A,\n}\n', /conditional attributes/],
+    ['#[serde(rename_all = "Title Case")]\npub enum E {\n    A,\n}\n', /not a serde rename rule/],
+  ];
+  for (const [source, message] of cases) {
+    const { values, errors } = extractRustEnumValues(source, { enum: 'E' }, 'm.rs');
+    assert.deepEqual(values, [], source);
+    assert.match(errors[0]?.message ?? '', message, source);
+  }
+  const unknownItem = extractRustEnumValues('pub const K: [&str; 1] = [other::NAME];\n', { consts: 'K' }, 'm.rs');
+  assert.match(unknownItem.errors[0].message, /item other::NAME is not a string literal or a same-file pub const &str/);
+  assert.equal(extractRustEnumValues('pub enum F {\n}\n', { enum: 'E' }, 'm.rs').values, null);
+});
+
+test('extractTsUnion reads one-line and multi-line string unions and rejects non-literal members', () => {
+  assert.deepEqual(extractTsUnion(TS_WITH_NOMAC, 'CloudProviderKind').values.map((v) => v.value), ['e2b', 'northflank', 'nomac']);
+  const multi = extractTsUnion("// type S = 'x';\ntype S =\n  | 'connected'\n  | \"update-required\"; // tail\nexport const S = 1;\n", 'S');
+  assert.deepEqual(multi.values.map((v) => [v.value, v.line]), [['connected', 3], ['update-required', 4]]);
+  assert.deepEqual([multi.startLine, multi.endLine, multi.error], [2, 4, null]);
+  assert.deepEqual(extractTsUnion("export type S = 'a' | Other;\n", 'S').error, { line: 1, member: 'Other' });
+  assert.equal(extractTsUnion("export type T = 'a';\n", 'S'), null);
+});
+
+test('compareEnumPair fails a daemon value the app union lacks (the NoMac regression)', () => {
+  const diags = compareEnumPair(PROVIDER_PAIR, ENUM_RUST, TS_WITHOUT_NOMAC);
+  assert.equal(diags.length, 1);
+  assert.equal(diags[0].severity, undefined);
+  assert.deepEqual(diags[0].missingValue, { name: 'CloudProviderKind', value: 'nomac', rustName: 'CLOUD_PROVIDER_NOMAC' });
+  assert.match(formatDiagnostic(diags[0]), /^machines\.rs:\d+: error: CLOUD_PROVIDER_KINDS → CloudProviderKind: daemon value CloudProviderKind 'nomac' \(Rust CLOUD_PROVIDER_NOMAC\) is missing from CloudProviderKind \(cloud\.ts:1-1\); add it to the union .*"Staged enum values \(app adoption pending\)" table/);
+  assert.deepEqual(compareEnumPair(PROVIDER_PAIR, ENUM_RUST, TS_WITH_NOMAC), []);
+});
+
+test('compareEnumPair does not report a union member the daemon no longer emits', () => {
+  assert.deepEqual(compareEnumPair(PROVIDER_PAIR, ENUM_RUST, "export type CloudProviderKind = 'e2b' | 'northflank' | 'nomac' | 'legacy';\n"), []);
+});
+
+test('compareEnumPair: staged values warn, and stale staged rows and ignore entries warn', () => {
+  const staged = new Map([
+    ['nomac', { file: STAGED_DOC, line: 20, adoption: 'cloudlands-fe#6112' }],
+    ['later', { file: STAGED_DOC, line: 21, adoption: 'pending' }],
+  ]);
+  const pending = compareEnumPair(PROVIDER_PAIR, ENUM_RUST, TS_WITHOUT_NOMAC, staged);
+  assert.ok(pending.every((d) => d.severity === 'warning'));
+  assert.match(pending[0].message, /staged daemon-first value CloudProviderKind 'nomac' .*app adoption pending: cloudlands-fe#6112/);
+  assert.match(pending[1].message, /staged value CloudProviderKind 'later' is not emitted by pub const CLOUD_PROVIDER_KINDS; expected while/);
+
+  const adopted = compareEnumPair(PROVIDER_PAIR, ENUM_RUST, TS_WITH_NOMAC, staged);
+  assert.deepEqual(adopted[0].staleStaged, { name: 'CloudProviderKind', value: 'nomac' });
+
+  const ignored = compareEnumPair({ ...PROVIDER_PAIR, ignore: { nomac: 'not offered in the app', gone: 'x', e2b: 'y' } }, ENUM_RUST, TS_WITHOUT_NOMAC);
+  assert.ok(ignored.every((d) => d.severity === 'warning'));
+  assert.deepEqual(ignored.map((d) => d.message.match(/stale ignore entry '(\w+)'/)?.[1]), ['gone', 'e2b']);
+});
+
+test('compareEnumPair reports a declaration it cannot find or read', () => {
+  assert.match(compareEnumPair(STATE_PAIR, 'pub struct X {}\n', "type MachineState = 'a';\n")[0].message, /pub enum MachineState not found/);
+  assert.match(compareEnumPair(STATE_PAIR, ENUM_RUST, 'interface MachineState {}\n')[0].message, /type MachineState = '\.\.\.' \| '\.\.\.' not found/);
+  assert.match(compareEnumPair(STATE_PAIR, ENUM_RUST, 'type MachineState = (typeof S)[number];\n')[0].message, /union member \(typeof S\)\[number\] of MachineState is not a string literal/);
+});
+
+test('parseStagedEnumValues keys rows by ENUM_PAIRS name and fails closed on unknown names and ignore clashes', () => {
+  const pairs = [{ ...PROVIDER_PAIR, ignore: { old: 'x' } }];
+  const ok = parseStagedEnumValues(stagedDoc([], [['`CloudProviderKind`', '`nomac`', LINK, 'cloudlands-fe#6112']]), STAGED_DOC, pairs);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.staged.get('CloudProviderKind').get('nomac').adoption, 'cloudlands-fe#6112');
+  const bad = parseStagedEnumValues(stagedDoc([], [['`CLOUD_PROVIDER_KINDS`', '`nomac`', LINK, 'x'], ['`CloudProviderKind`', '`old`', LINK, 'x']]), STAGED_DOC, pairs);
+  assert.match(bad.errors[0].message, /^Staged enum values \(app adoption pending\): Enum CLOUD_PROVIDER_KINDS is not a checked wire enum \(CloudProviderKind\)/);
+  assert.match(bad.errors[1].message, /CloudProviderKind\.old is also an ENUM_PAIRS ignore entry/);
+  assert.match(parseStagedEnumValues('# Versioning\n', STAGED_DOC, pairs).errors[0].message, /heading not found/);
+});
+
+test('the real staged enum table parses against the real ENUM_PAIRS', async () => {
+  const doc = await fs.readFile(fileURLToPath(new URL(`../${STAGED_DOC}`, import.meta.url)), 'utf8');
+  assert.deepEqual(parseStagedEnumValues(doc).errors, []);
+});
+
+const NOMAC_PAIR = ENUM_PAIRS.find((p) => p.name === 'CloudProviderKind');
+
+test('CLI: a daemon enum value missing from the app union fails, and a staged one only warns', async (t) => {
+  const { files } = cliFixtureFiles();
+  Object.assign(files, enumFixtureFiles({ CloudProviderKind: ['nomac'] }));
+  const failing = await runCli(await fixture(t, files));
+  assert.equal(failing.code, 1);
+  assert.match(failing.stderr, /: error: CLOUD_PROVIDER_KINDS → CloudProviderKind: daemon value CloudProviderKind 'nomac' \(Rust "nomac"\) is missing from CloudProviderKind/);
+  assert.match(failing.stderr, /check-protocol-field-parity: 1 error\(s\)/);
+
+  const staged = { ...files, [STAGED_DOC]: stagedDoc([], [['`CloudProviderKind`', '`nomac`', LINK, 'cloudlands-fe#6112']]) };
+  const passing = await runCli(await fixture(t, staged));
+  assert.equal(passing.code, 0, passing.stderr);
+  assert.match(passing.stdout, /Protocol field parity holds .*CLOUD_PROVIDER_KINDS → CloudProviderKind/);
+  assert.match(passing.stderr, /: warning: CLOUD_PROVIDER_KINDS → CloudProviderKind: staged daemon-first value CloudProviderKind 'nomac'/);
+});
+
+test('CLI: --prune-staged drops an enum value row once the app union declares it', async (t) => {
+  const root = await fixture(t, {
+    [STAGED_DOC]: stagedDoc([], [['`CloudProviderKind`', '`nomac`', LINK, 'cloudlands-fe#6112'], ['`CloudProviderKind`', '`later`', LINK, 'pending']]),
+    [NOMAC_PAIR.ts.file]: "export type CloudProviderKind =\n  | 'e2b'\n  | 'nomac';\n",
+  });
+  const { code, stdout, stderr } = await runCli('--prune-staged', root);
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /Pruned 1 stale staged row\(s\) from docs\/protocol\/versioning\.md: CloudProviderKind\.nomac\./);
+  const after = await fs.readFile(path.join(root, STAGED_DOC), 'utf8');
+  assert.ok(!after.includes('`nomac`'));
+  assert.ok(after.includes('`later`'));
+  assert.deepEqual(parseStagedEnumValues(after).errors, []);
+});
+
+test('off the intentd pin: an enum value origin/main stages is a pin-drift warning, an unstaged one stays an error', async (t) => {
+  const { root } = await makeGitRoot(t);
+  const intentd = path.join(root, 'packages/intentd');
+  const file = path.join(root, NOMAC_PAIR.rust.file);
+  const text = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, text.replace(`pub const ${NOMAC_PAIR.rust.consts}: [&str; 1] = ["a"];`, `pub const ${NOMAC_PAIR.rust.consts}: [&str; 2] = ["a", "nomac"];`));
+  git(intentd, 'commit', '-q', '-am', 'nomac ahead of the pin');
+  const head = git(intentd, 'rev-parse', 'HEAD');
+
+  makeBase(root, { gitlinks: { 'packages/intentd': head } });
+  const unstaged = await runCli(root, '--base', 'origin/main');
+  assert.equal(unstaged.code, 1);
+  assert.match(unstaged.stderr, /: error: CLOUD_PROVIDER_KINDS → CloudProviderKind: daemon value CloudProviderKind 'nomac'/);
+
+  makeBase(root, { files: { [STAGED_DOC]: stagedDoc([], [['`CloudProviderKind`', '`nomac`', LINK, 'cloudlands-fe#6112']]) }, gitlinks: { 'packages/intentd': head } });
+  const staged = await runCli(root, '--base', 'origin/main');
+  assert.equal(staged.code, 0, staged.stderr);
+  assert.match(staged.stderr, /: warning: CLOUD_PROVIDER_KINDS → CloudProviderKind: pin drift: daemon value CloudProviderKind 'nomac' .*staged in origin\/main:docs\/protocol\/versioning\.md\./);
 });

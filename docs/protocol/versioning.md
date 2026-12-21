@@ -3047,3 +3047,17 @@ here.
 |---|---|---|---|
 | `Workspace` | `attentionReminder` | [Workspace reminder projection (§5.1)](methods/workspace.md) | [cloudlands-fe#3308](https://github.com/intent-hq/cloudlands-fe/pull/3308) |
 | `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
+
+### Staged enum values (app adoption pending)
+
+A new value of a wire enum the frontend types as a string union (the `ENUM_PAIRS` of
+`scripts/check-protocol-field-parity.mjs`, such as `CloudProviderKind`) also ships
+daemon-first. List it here in the docs PR that documents it, before the intentd PR.
+**Enum** is the `ENUM_PAIRS` name, **Value** the wire value, **Contract** a Markdown
+link to its contract, and **App adoption** the cloudlands-fe PR or issue that adds it
+to the union. An unlisted daemon value the union lacks fails the check, a listed one is
+a warning, and the `auto-bump-submodules` workflow removes the row once the frontend pin
+declares the value. Values the frontend never handles stay in the pair's `ignore` map.
+
+| Enum | Value | Contract | App adoption |
+|---|---|---|---|

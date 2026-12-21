@@ -55,6 +55,12 @@ have to wait for the monorepo entry to be removed; `auto-bump-submodules` drops 
 staged rows automatically in the `packages/cloudlands-fe` bump commit, and stale ignore
 entries are removed in a follow-up.
 
+Wire enum values are checked the same way through `ENUM_PAIRS`: every value a daemon
+serde enum or `&str` const array in `packages/intentd/crates/intent-core/src/machines.rs`
+emits (such as `CLOUD_PROVIDER_KINDS`) must be a member of the matching cloudlands-fe
+string union (such as `CloudProviderKind`), an ignore entry, or a row of the
+[staged enum values table](./protocol/versioning.md#staged-enum-values-app-adoption-pending).
+
 A local run whose component checkout is off its recorded pin (an intentd branch newer
 than the pin, say) compares like the upstream `monorepo-consumer-checks` job: a missing
 field is checked again against `PARITY_BASE` (default `origin/main`) — that ref's staged
