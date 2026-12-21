@@ -1,27 +1,76 @@
-# Central repository service (intentd-repos) storage, encryption, network
-# path and per-tenant IAM boundary (A3d design §7).
+# Shared per-tenant object storage (intent-<env>-objects), encryption, network
+# path, and central repository service (intentd-repos) per-tenant IAM boundary
+# (A3d design §7, shared across object kinds under tenants/<tenant>/<kind>/...).
 #
-# - Bucket intent-<env>-repos: private, BucketOwnerEnforced, versioned,
+# - Bucket intent-<env>-objects: private, BucketOwnerEnforced, versioned,
 #   SSE-KMS with S3 Bucket Keys, 7-day noncurrent-version retention, and a
-#   policy denying non-TLS requests and requests outside the S3 gateway VPC
-#   endpoint (except the cluster admin roles that run Terraform).
-# - S3 gateway VPC endpoint on the private route tables (free; keeps pack
+#   policy denying non-TLS requests, explicit non-KMS overrides, and requests
+#   outside the S3 gateway VPC endpoint (except the cluster admin roles that
+#   run Terraform).
+# - S3 gateway VPC endpoint on the private route tables (free; keeps object
 #   bytes off the NAT gateway).
-# - Two-role IRSA boundary: the intentd-repos ServiceAccount assumes a base
-#   role whose only permission is sts:AssumeRole + sts:TagSession on
-#   repos-tenant with a required tenant session tag. repos-tenant scopes S3
-#   object access and ListBucket to tenants/${aws:PrincipalTag/tenant}/* and
-#   grants kms:GenerateDataKey + kms:Decrypt on the bucket KMS key.
+# - Two-role IRSA boundary for intentd-repos: the intentd-repos ServiceAccount
+#   assumes a base role whose only permission is sts:AssumeRole + sts:TagSession
+#   on repos-tenant with a required tenant session tag. repos-tenant scopes S3
+#   object access and ListBucket strictly to
+#   tenants/${aws:PrincipalTag/tenant}/repos/* (cannot reach other kinds in the
+#   shared bucket) and grants kms:GenerateDataKey + kms:Decrypt on the bucket
+#   KMS key via S3.
 
-resource "aws_kms_key" "repos" {
-  description             = "${local.name} repository pack objects"
+moved {
+  from = aws_kms_key.repos
+  to   = aws_kms_key.objects
+}
+
+moved {
+  from = aws_kms_alias.repos
+  to   = aws_kms_alias.objects
+}
+
+moved {
+  from = aws_s3_bucket.repos
+  to   = aws_s3_bucket.objects
+}
+
+moved {
+  from = aws_s3_bucket_public_access_block.repos
+  to   = aws_s3_bucket_public_access_block.objects
+}
+
+moved {
+  from = aws_s3_bucket_ownership_controls.repos
+  to   = aws_s3_bucket_ownership_controls.objects
+}
+
+moved {
+  from = aws_s3_bucket_versioning.repos
+  to   = aws_s3_bucket_versioning.objects
+}
+
+moved {
+  from = aws_s3_bucket_server_side_encryption_configuration.repos
+  to   = aws_s3_bucket_server_side_encryption_configuration.objects
+}
+
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.repos
+  to   = aws_s3_bucket_lifecycle_configuration.objects
+}
+
+moved {
+  from = aws_s3_bucket_policy.repos
+  to   = aws_s3_bucket_policy.objects
+}
+
+resource "aws_kms_key" "objects" {
+  description             = "${local.name} tenant objects"
   enable_key_rotation     = true
   deletion_window_in_days = 30
 }
 
-resource "aws_kms_alias" "repos" {
-  name          = "alias/${local.name}-repos"
-  target_key_id = aws_kms_key.repos.key_id
+resource "aws_kms_alias" "objects" {
+  name          = "alias/${local.name}-objects"
+  target_key_id = aws_kms_key.objects.key_id
 }
 
 resource "aws_vpc_endpoint" "s3" {
@@ -33,12 +82,12 @@ resource "aws_vpc_endpoint" "s3" {
   tags = { Name = "${local.name}-s3" }
 }
 
-resource "aws_s3_bucket" "repos" {
-  bucket = "${local.name}-repos"
+resource "aws_s3_bucket" "objects" {
+  bucket = "${local.name}-objects"
 }
 
-resource "aws_s3_bucket_public_access_block" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_public_access_block" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
   block_public_acls       = true
   block_public_policy     = true
@@ -46,38 +95,38 @@ resource "aws_s3_bucket_public_access_block" "repos" {
   restrict_public_buckets = true
 }
 
-resource "aws_s3_bucket_ownership_controls" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_ownership_controls" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
-resource "aws_s3_bucket_versioning" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_versioning" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_server_side_encryption_configuration" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm     = "aws:kms"
-      kms_master_key_id = aws_kms_key.repos.arn
+      kms_master_key_id = aws_kms_key.objects.arn
     }
     bucket_key_enabled = true
   }
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_lifecycle_configuration" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
-  depends_on = [aws_s3_bucket_versioning.repos]
+  depends_on = [aws_s3_bucket_versioning.objects]
 
   rule {
     id     = "noncurrent-and-incomplete-uploads"
@@ -95,10 +144,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "repos" {
   }
 }
 
-resource "aws_s3_bucket_policy" "repos" {
-  bucket = aws_s3_bucket.repos.id
+resource "aws_s3_bucket_policy" "objects" {
+  bucket = aws_s3_bucket.objects.id
 
-  depends_on = [aws_s3_bucket_public_access_block.repos]
+  depends_on = [aws_s3_bucket_public_access_block.objects]
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -109,8 +158,8 @@ resource "aws_s3_bucket_policy" "repos" {
         Principal = "*"
         Action    = "s3:*"
         Resource = [
-          aws_s3_bucket.repos.arn,
-          "${aws_s3_bucket.repos.arn}/*",
+          aws_s3_bucket.objects.arn,
+          "${aws_s3_bucket.objects.arn}/*",
         ]
         Condition = {
           Bool = {
@@ -124,8 +173,8 @@ resource "aws_s3_bucket_policy" "repos" {
         Principal = "*"
         Action    = "s3:*"
         Resource = [
-          aws_s3_bucket.repos.arn,
-          "${aws_s3_bucket.repos.arn}/*",
+          aws_s3_bucket.objects.arn,
+          "${aws_s3_bucket.objects.arn}/*",
         ]
         Condition = {
           StringNotEquals = {
@@ -141,7 +190,7 @@ resource "aws_s3_bucket_policy" "repos" {
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:PutObject"
-        Resource  = "${aws_s3_bucket.repos.arn}/*"
+        Resource  = "${aws_s3_bucket.objects.arn}/*"
         Condition = {
           # Allow omitted headers (bucket default SSE-KMS applies), but deny
           # explicit overrides such as AES256. Note: StringNotEqualsIfExists in
@@ -248,7 +297,7 @@ resource "aws_iam_role_policy" "repos_tenant" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "TenantObjects"
+        Sid    = "TenantRepoObjects"
         Effect = "Allow"
         Action = [
           "s3:GetObject",
@@ -257,17 +306,17 @@ resource "aws_iam_role_policy" "repos_tenant" {
           "s3:AbortMultipartUpload",
         ]
         Resource = [
-          "${aws_s3_bucket.repos.arn}/tenants/$${aws:PrincipalTag/tenant}/*",
+          "${aws_s3_bucket.objects.arn}/tenants/$${aws:PrincipalTag/tenant}/repos/*",
         ]
       },
       {
-        Sid      = "TenantListBucket"
+        Sid      = "TenantRepoListBucket"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
-        Resource = [aws_s3_bucket.repos.arn]
+        Resource = [aws_s3_bucket.objects.arn]
         Condition = {
           StringLike = {
-            "s3:prefix" = "tenants/$${aws:PrincipalTag/tenant}/*"
+            "s3:prefix" = "tenants/$${aws:PrincipalTag/tenant}/repos/*"
           }
         }
       },
@@ -278,7 +327,7 @@ resource "aws_iam_role_policy" "repos_tenant" {
           "kms:GenerateDataKey",
           "kms:Decrypt",
         ]
-        Resource = [aws_kms_key.repos.arn]
+        Resource = [aws_kms_key.objects.arn]
         Condition = {
           StringEquals = {
             "kms:ViaService" = "s3.${var.region}.amazonaws.com"

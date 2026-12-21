@@ -58,7 +58,7 @@ render smoke -f "$here/smoke/values.yaml" --set "imageSha=$sha"
 render repos "${required[@]}" \
   --set repos.enabled=true \
   --set repos.serviceAccount.roleArn=arn:aws:iam::111111111111:role/intent-check-repos \
-  --set repos.bucket=intent-check-repos \
+  --set repos.bucket=intent-check-objects \
   --set repos.tenantRoleArn=arn:aws:iam::111111111111:role/intent-check-repos-tenant
 
 echo "== kubeconform"

@@ -187,13 +187,13 @@ repos:
     # terraform output repos_role_arn (IRSA base role).
     roleArn: ""
     annotations: {}
-  # terraform output repos_bucket_name (intent-<env>-repos).
+  # terraform output objects_bucket_name (intent-<env>-objects).
   bucket: ""
   # Defaults to global.region.
   region: ""
   # terraform output repos_tenant_role_arn (STS role assumed per tenant).
   tenantRoleArn: ""
-  # terraform output repos_kms_key_arn (optional when bucket default SSE-KMS is used).
+  # terraform output objects_kms_key_arn (optional when bucket default SSE-KMS is used).
   kmsKeyArn: ""
   # Ephemeral local pack cache volume (/var/cache/intentd-repos). Kept within
   # the default 20 GiB AL2023 root EBS volume; size node root/ephemeral disks
