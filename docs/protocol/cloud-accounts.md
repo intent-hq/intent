@@ -172,6 +172,25 @@ Org, member and tenant-lifecycle endpoints (`/v1/orgs…`,
 `/v1/tenants/{id}/members…`, `POST`/`PATCH`/`DELETE /v1/tenants…`) take the
 account bearer and are documented here when a client uses them.
 
+### Suspending and resuming a tenant
+
+No desktop client calls these yet.
+
+| Method and path | Auth | Body | Answer |
+|---|---|---|---|
+| `DELETE /v1/tenants/{id}` | account bearer (org owner or admin) | — | `204`; suspends it; `403 forbidden` |
+| `POST /v1/tenants/{id}/resume` | account bearer (org owner or admin) | — | `204`; `403 forbidden`; `409 tenant_deleted` |
+
+Suspending a tenant revokes every token for it (open sockets close with
+`1008`), refuses new ones, and stops servers serving it. Resuming it opens it
+again: its members can get tokens at once, and a server serves it again
+within a few seconds. Tokens from before the suspension stay revoked, so a
+client gets a new one. A tenant suspended before it was ever set up goes back
+to `provisioning` and becomes `active` once it is set up. Resuming a tenant
+that is `active` or `provisioning` succeeds and changes nothing. A deleted
+tenant answers `409 tenant_deleted`. A caller who is not an owner or admin of
+the tenant's org, and an unknown tenant id, get `403 forbidden`.
+
 ### Org invites
 
 An org owner or admin makes an invite; anyone signed in who presents its code
@@ -264,6 +283,7 @@ this rare.
 | `identity_in_use` | 409 | That provider account is linked to another user | Explain |
 | `provider_already_linked` | 409 | The user already has an identity from that provider | Explain |
 | `tenant_unavailable` | 409 | The tenant is provisioning or suspended | Show it as unavailable; try again later |
+| `tenant_deleted` | 409 | The tenant was deleted, so it cannot be resumed | Remove the tenant from the list |
 | `invite_invalid` | 400 | The invite code is unknown, used, expired or revoked, or its org is gone | "This invite is no longer valid. Ask for a new one." |
 | `already_member` | 409 | The caller is already in the invite's org | Say so; open the org's tenants |
 | `provider_error` | 502 | The provider refused or answered badly | Try again later |
