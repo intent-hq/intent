@@ -445,6 +445,14 @@ only `SKILL.md` is linked elsewhere, while the displayed `location` keeps its al
 
 - `name` / `description` are the parsed SKILL.md frontmatter fields; `location` is the absolute path to the SKILL.md file; `scope` is `"project"` for workspace-tier skills (p5-8) and `"user"` for user-tier skills (p1-4); `allowedTools` / `compatibility` are optional frontmatter fields.
 - `resourceDirectory`, when present, is the absolute directory for relative companion files such as scripts and templates. Prompt catalogs include it as `resource_directory` and instruct the agent to resolve relative resources there. It is omitted when the ordinary location's parent is already that canonical directory.
+- **Cloud tenants** *(prepared)*: on a [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared)
+  the user tiers (p1-4) are the server's own folders, shared by every tenant
+  it serves, so a cloud tenant reads no skill from them, nor from the plugin
+  folder ([§5.57](./plugins.md#cloud-tenants-prepared)). `skill.list`,
+  `skill.read`, its agents' prompt skills catalogs and specialists'
+  `missingSkills` hold only its workspace's project skills and the skills Intent
+  itself ships; a change in those folders sends it no `skills:changed`. A remote
+  agent's skills are its machine's, as below. Self-hosted tenants are unchanged.
 - Skills are returned in **name-sorted** order for deterministic output. When a name collision occurs, the higher-precedence tier wins and a warn log is emitted.
 - The daemon watches the eight scan roots and linked targets (using `notify` watchers, the same infrastructure as workspace `file:changed` events); when a SKILL.md file is created/modified/deleted, the daemon re-runs discovery for the affected workspace(s) (user-tier changes affect all workspaces; project-tier changes are workspace-scoped), compares the complete discovered metadata against its own event baseline, and emits `skills:changed` (§6.5) only if the metadata changed (500ms debounce per workspace). A concurrent `skill.list` read does not consume a pending watcher change. Non-existent roots are handled by watching the nearest existing ancestor. The `skill.list` handler also performs a check-on-read as a fallback.
 

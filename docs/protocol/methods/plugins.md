@@ -38,7 +38,9 @@ tenant would share them. A [cloud tenant](../cloud-accounts.md#7-tenant-connecti
 has no plugins yet: `plugin.install`, `plugin.update`, `plugin.uninstall` and
 `plugin.toggle` answer `-32003` with `data.code: "cloud-managed"`
 ([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)) before any handler
-runs, and `plugin.list` answers `{ plugins: [] }`. Clients must not offer plugin
+runs, and `plugin.list` answers `{ plugins: [] }`. Its agents get no plugin
+skill or plugin MCP server, and its skill lists show none
+([§5.34](./agent-aux.md#534-skills--skilllist)). Clients must not offer plugin
 changes on a cloud tenant. Self-hosted, paired and desktop connections are
 unchanged.
 
