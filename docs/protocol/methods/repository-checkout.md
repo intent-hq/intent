@@ -191,7 +191,10 @@ default branch. Retries are explicit. Refresh and reconfirm the selection before
 adopting a newly observed branch or commit; creation never advances the selected
 SHA automatically. Warming exposes no cache path and does not grant later create
 permission. Creation revalidates the original reference and selection before
-admission.
+admission. On an [Intent cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared),
+warming checks the selection but fills no cache on the server and returns
+`cached: false`; the checkout is made on the workspace's machine or sandbox
+home.
 
 ```json
 {"jsonrpc":"2.0","id":304,"method":"workspace.create","params":{"title":"Customer release","repositoryCheckout":{"checkoutId":"checkout-example","revision":"revision-example","projectPath":"team/subgroup/app","branch":"release/customer-a","commitSha":"0123456789abcdef0123456789abcdef01234567","mode":"cached"}}}

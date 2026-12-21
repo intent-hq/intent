@@ -261,7 +261,10 @@ On a cloud tenant, `/invite` answers `404` and `/tunnel` answers `403`.
 Methods for membership, invites, pairing, server tokens and work on the
 server host answer `-32003` with `data.code: "cloud-managed"`
 ([§9](./09-error-codes.md#cloud-tenant-refusals-prepared)); terminals, scripts and
-`host.exec` work only in a workspace with a machine home.
+`host.exec` work only in a workspace with a machine home. A repository
+workspace needs a machine or sandbox home: the server makes no head checkout
+for a cloud tenant, and `sourceControl.checkout.warm` fills no cache there
+(it answers `cached: false`).
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`

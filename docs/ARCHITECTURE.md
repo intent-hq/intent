@@ -2494,6 +2494,9 @@ claimed); every static entry point opens `SelfHosted`.
 | Membership, invites, pairing, server tokens, host-path reads, server-only execution (`CLOUD_TENANT_REFUSED_METHODS`) | `-32003` with `data.code: "cloud-managed"`, before any handler runs |
 | `terminal.create`, `script.start`, `script.run`, `script.restart`, `host.exec`, `host.execStream` | Served when the workspace has a machine home; `cloud-managed` only where they would run on the server host |
 | Repository setup and archive scripts | Never run on the server host |
+| Head checkouts: a repository `workspace.create` with no machine or sandbox home, reviving a retired checkout with no home | `cloud-managed` before anything is written; a chat-only create is not a checkout |
+| `sourceControl.checkout.warm` | Checks the selection, fills no server cache, answers `cached: false` |
+| `githubUrl` of a create with a home | The server's hub clone admits only `https` URLs that do not reach the server's own network |
 | `app.network.fetch` with `allowPrivateNet` | The grant is ignored |
 | Local agents, stdio MCP servers | Already off on every server tenant |
 
@@ -2502,7 +2505,17 @@ every client-callable method a cloud class (`served`, `head-gated` or
 `refused:<class>`), so a new method fails CI until it is classified. The
 source lint `intent-services/tests/cloud_head_execution_lint.rs` lists every
 place that starts a workload with the gate that keeps it off the server, and
-classifies every job kind.
+classifies every job kind. The source lint
+`intent-services/tests/cloud_head_checkout_lint.rs` lists every place that
+clones, checks out or initializes a repository on the daemon's disk with the
+gate that refuses it for a cloud tenant without a home.
+
+Limit: a workspace with a home still has its hub repository and a read-only
+mirror worktree on the server (`methods/nodes.md`, "The home checkout"):
+`workspace.create`'s clone and worktree, the hub operations (`git.push`,
+`git.getConfig`, `git.getRemoteUrl`, `git.removeLockFile`, pull request
+create, merge and publish) and `accept-changes.*`. They are not head
+checkouts a client can write; a later change moves them off the server.
 
 **Config.**
 
