@@ -639,7 +639,7 @@ make_fe_bump_fixture() {
   mkdir -p "$fe_stub"
 
   write_fe_types() {
-    local session_extra=${1:-} node_extra=${2:-} ws_extra=${3:-}
+    local session_extra=${1:-} node_extra=${2:-} ws_extra=${3:-} provider_extra=${4:-}
     mkdir -p "$fe_src/src/shared/types"
     cat >"$fe_src/src/shared/types/agent-session.ts" <<TS
 export interface AgentSession extends AgentNodeFields {
@@ -657,6 +657,12 @@ export interface Workspace {
   id: string;
 ${ws_extra}}
 TS
+    cat >"$fe_src/src/shared/types/cloud-machines.ts" <<TS
+export type CloudProviderKind = 'e2b'${provider_extra};
+TS
+    cat >"$fe_src/src/shared/types/remote-machines.ts" <<TS
+export type RemoteMachineState = 'connected';
+TS
   }
 
   git_fx init -q -b main "$fe_src"
@@ -668,8 +674,9 @@ TS
   git -C "$fe_remote" config uploadpack.allowFilter true
   git -C "$fe_remote" config uploadpack.allowAnySHA1InWant true
 
-  # fe_c1 adopts compactable (direct), cloudStart (inherited), and workDone (Workspace); leaves submodules pending.
-  write_fe_types "  compactable?: true;"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n'
+  # fe_c1 adopts compactable (direct), cloudStart (inherited), workDone (Workspace) and the nomac
+  # CloudProviderKind value; leaves submodules pending.
+  write_fe_types "  compactable?: true;"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n' " | 'nomac'"
   git_fx -C "$fe_src" commit -qam "adopt compactable, cloudStart and workDone"
   fe_c1=$(git -C "$fe_src" rev-parse HEAD)
 
@@ -680,7 +687,7 @@ TS
   fe_c2=$(git -C "$fe_src" rev-parse HEAD)
 
   # fe_c3 adopts the last pending staged field (submodules).
-  write_fe_types "  compactable?: true;"$'\n'"  submodules?: unknown[];"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n'
+  write_fe_types "  compactable?: true;"$'\n'"  submodules?: unknown[];"$'\n' "  cloudStart: z.object({ step: z.string() }).optional(),"$'\n' "  workDone?: boolean;"$'\n' " | 'nomac'"
   git_fx -C "$fe_src" commit -qam "adopt submodules"
   fe_c3=$(git -C "$fe_src" rev-parse HEAD)
 
@@ -703,6 +710,12 @@ Prose before the table.
 | `AgentLite` | `cloudStart` | [Cloud start](./methods/nodes.md#cloud) | Pending fe PR |
 | `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending fe PR |
 | `Workspace` | `workDone` | [Work done](./methods/workspace.md#work-done) | [cloudlands-fe#4900](https://github.com/intent-hq/cloudlands-fe/pull/4900) |
+
+### Staged enum values (app adoption pending)
+
+| Enum | Value | Contract | App adoption |
+|---|---|---|---|
+| `CloudProviderKind` | `nomac` | [Cloud providers](./methods/cloud.md) | [cloudlands-fe#6112](https://github.com/intent-hq/cloudlands-fe/pull/6112) |
 MD
   printf '[submodule "cloudlands-fe"]\n\tpath = packages/cloudlands-fe\n\turl = file://%s\n' "$fe_remote" >"$fe_mono/.gitmodules"
   git_fx -C "$fe_mono" add -A
@@ -746,9 +759,11 @@ staged_row_pruned_on_fe_bump() {
   [[ $ver != *'`compactable`'* ]] || fail "stale direct AgentLite row was not removed"
   [[ $ver != *'`cloudStart`'* ]] || fail "stale inherited AgentLite row was not removed"
   [[ $ver != *'`workDone`'* ]] || fail "stale Workspace row was not removed"
+  [[ $ver != *'`nomac`'* ]] || fail "stale CloudProviderKind value row was not removed"
+  [[ $ver == *'| Enum | Value | Contract | App adoption |'* ]] || fail "enum table header lost: $ver"
   [[ $ver == *'`submodules`'* ]] || fail "pending staged row was wrongly removed"
   body=$(git -C "$fe_origin" log -1 --format=%b "$bump")
-  [[ $body == *'AgentLite.compactable'* && $body == *'Workspace.workDone'* ]] || fail "commit body missing pruned rows: $body"
+  [[ $body == *'AgentLite.compactable'* && $body == *'Workspace.workDone'* && $body == *'CloudProviderKind.nomac'* ]] || fail "commit body missing pruned rows: $body"
   grep -q 'stale staged row field' "$fe_stub/body" || fail "PR body missing pruned rows note: $(<"$fe_stub/body")"
 
   # Land bump on main; next fe commit adopts nothing -> versioning.md untouched.

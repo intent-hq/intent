@@ -40,6 +40,14 @@
 // pin declares it, is a `pin drift` warning (this monorepo worktree is older
 // than <ref>); any other missing field stays an error.
 // Nothing changes at the pins or when <ref> is HEAD or does not resolve.
+//
+// Wire enum values get the same treatment (ENUM_PAIRS): every value a daemon
+// serde enum (unit variants, `rename_all` / `rename` / `skip`) or `&str` const
+// array emits must be a member of the frontend string-literal union, an ignore
+// entry, or a row of the "Staged enum values (app adoption pending)" table in
+// docs/protocol/versioning.md (a warning until the union declares it, then a
+// stale row that `--prune-staged` drops). NoMac shipped in the daemon without
+// an app option (cloudlands-fe#6112).
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -79,9 +87,45 @@ export const PAIRS = [
   },
 ];
 
+const MACHINES_RS = 'packages/intentd/crates/intent-core/src/machines.rs';
+const CLOUD_MACHINES_TS = 'packages/cloudlands-fe/src/shared/types/cloud-machines.ts';
+
+// Wire value sets: a daemon serde enum (`rust.enum`, unit variants only) or a
+// `&str` const array (`rust.consts`), compared with the string-literal union
+// `ts.type`. `name` keys the "Staged enum values" table; `ignore` maps a value
+// the FE deliberately does not handle to its reason.
+export const ENUM_PAIRS = [
+  {
+    name: 'CloudProviderKind',
+    rust: { file: MACHINES_RS, consts: 'CLOUD_PROVIDER_KINDS' },
+    ts: { file: CLOUD_MACHINES_TS, type: 'CloudProviderKind' },
+    ignore: {},
+  },
+  {
+    name: 'CloudMachineSize',
+    rust: { file: MACHINES_RS, enum: 'CloudMachineSize' },
+    ts: { file: CLOUD_MACHINES_TS, type: 'CloudMachineSize' },
+    ignore: {},
+  },
+  {
+    name: 'CloudSandboxState',
+    rust: { file: MACHINES_RS, enum: 'CloudSandboxState' },
+    ts: { file: CLOUD_MACHINES_TS, type: 'CloudSandboxState' },
+    ignore: {},
+  },
+  {
+    name: 'RemoteMachineState',
+    rust: { file: MACHINES_RS, enum: 'RemoteMachineState' },
+    ts: { file: 'packages/cloudlands-fe/src/shared/types/remote-machines.ts', type: 'RemoteMachineState' },
+    ignore: {},
+  },
+];
+
 export const PROTOCOL_DIR = 'docs/protocol';
 export const STAGED_DOC = 'docs/protocol/versioning.md';
 export const STAGED_HEADING = 'Staged row fields (app adoption pending)';
+export const STAGED_ENUM_HEADING = 'Staged enum values (app adoption pending)';
+const STAGED_ENUM_COLUMNS = ['Enum', 'Value', 'Contract', 'App adoption'];
 const AGENTS_METHOD_DOC = 'docs/protocol/methods/agents.md';
 const WORKSPACE_METHOD_DOC = 'docs/protocol/methods/workspace.md';
 const FE_SUBMODULE = 'packages/cloudlands-fe';
@@ -102,13 +146,38 @@ const REMOVAL_VERB_RE = /\b(?:removed|retires?|retired|drops?|dropped)\b/i;
  * (cloudlands-fe PR or issue) that retires it.
  */
 export function parseStagedFields(markdown, file = STAGED_DOC, pairs = PAIRS) {
+  return parseStagedTable(markdown, file, {
+    heading: STAGED_HEADING,
+    columns: STAGED_COLUMNS,
+    owners: new Map(pairs.map((p) => [p.rust.struct, p])),
+    unknownOwner: (row, names) => `Row ${row} is not a checked Rust row struct (${names}); name the Rust struct, not the frontend type, or add a pair to PAIRS in scripts/check-protocol-field-parity.mjs`,
+    ignoreClash: (row, field) => `${row}.${field} is also a PAIRS ignore entry; keep one: the ignore entry for a field the FE never reads, the staged row for pending adoption`,
+  });
+}
+
+/**
+ * Parse the staged daemon-first enum value table under `<STAGED_ENUM_HEADING>`
+ * the way `parseStagedFields` parses the field table. Returns `{ staged, errors }`:
+ * `staged` maps an `ENUM_PAIRS` name to a Map of wire value → `{ file, line, adoption }`.
+ */
+export function parseStagedEnumValues(markdown, file = STAGED_DOC, enumPairs = ENUM_PAIRS) {
+  return parseStagedTable(markdown, file, {
+    heading: STAGED_ENUM_HEADING,
+    columns: STAGED_ENUM_COLUMNS,
+    owners: new Map(enumPairs.map((p) => [p.name, p])),
+    unknownOwner: (name, names) => `Enum ${name} is not a checked wire enum (${names}); add a pair to ENUM_PAIRS in scripts/check-protocol-field-parity.mjs`,
+    ignoreClash: (name, value) => `${name}.${value} is also an ENUM_PAIRS ignore entry; keep one: the ignore entry for a value the FE never handles, the staged row for pending adoption`,
+  });
+}
+
+function parseStagedTable(markdown, file, { heading, columns, owners, unknownOwner, ignoreClash }) {
   const staged = new Map();
   const errors = [];
-  const fail = (line, message) => errors.push({ file, line, message: `${STAGED_HEADING}: ${message}` });
+  const fail = (line, message) => errors.push({ file, line, message: `${heading}: ${message}` });
   const { lines, kinds, headings, tables, brokenTables } = scanMarkdown(markdown);
-  const at = headings.findIndex((h) => h.text === STAGED_HEADING);
+  const at = headings.findIndex((h) => h.text === heading);
   if (at === -1) {
-    fail(1, `heading not found; restore the section (with its ${STAGED_COLUMNS.join(' | ')} table) in ${file}`);
+    fail(1, `heading not found; restore the section (with its ${columns.join(' | ')} table) in ${file}`);
     return { staged, errors };
   }
   const start = headings[at].line;
@@ -121,48 +190,47 @@ export function parseStagedFields(markdown, file = STAGED_DOC, pairs = PAIRS) {
     if (tableByHeader.has(n) || brokenByHeader.has(n) || (kinds[n - 1] === 'paragraph' && /^\s*\|/.test(lines[n - 1]))) headerLine = n;
   }
   if (!headerLine) {
-    fail(start, `no table follows the heading; expected columns ${STAGED_COLUMNS.join(' | ')}`);
+    fail(start, `no table follows the heading; expected columns ${columns.join(' | ')}`);
     return { staged, errors };
   }
   const table = tableByHeader.get(headerLine);
   const broken = brokenByHeader.get(headerLine);
   const header = (table ?? broken)?.header ?? splitRow(lines[headerLine - 1]);
-  if (header.join('|') !== STAGED_COLUMNS.join('|')) {
-    fail(headerLine, `table columns are ${header.join(' | ')}; expected ${STAGED_COLUMNS.join(' | ')}`);
+  if (header.join('|') !== columns.join('|')) {
+    fail(headerLine, `table columns are ${header.join(' | ')}; expected ${columns.join(' | ')}`);
     return { staged, errors };
   }
   if (broken) {
-    fail(broken.delimiterLine, `the | --- | separator row has ${broken.delimiter.length} cell(s); expected ${STAGED_COLUMNS.length} (GitHub renders a mismatched table as plain text)`);
+    fail(broken.delimiterLine, `the | --- | separator row has ${broken.delimiter.length} cell(s); expected ${columns.length} (GitHub renders a mismatched table as plain text)`);
     return { staged, errors };
   }
   if (!table) {
     fail(headerLine + 1, 'the header row must be followed by a | --- | separator row');
     return { staged, errors };
   }
-  const structs = new Map(pairs.map((p) => [p.rust.struct, p]));
   for (const { line, cells } of table.rows) {
-    if (cells.length !== STAGED_COLUMNS.length) {
-      fail(line, `row has ${cells.length} cell(s); expected ${STAGED_COLUMNS.length}`);
+    if (cells.length !== columns.length) {
+      fail(line, `row has ${cells.length} cell(s); expected ${columns.length}`);
       continue;
     }
     const [rowCell, fieldCell, contract, adoption] = cells;
     const row = rowCell.match(STAGED_NAME_RE)?.[2];
     const field = fieldCell.match(STAGED_NAME_RE)?.[2];
     if (!row || !field) {
-      fail(line, `Row and Field must each be one name, in balanced backticks or none (got ${rowCell || '(empty)'} / ${fieldCell || '(empty)'})`);
+      fail(line, `${columns[0]} and ${columns[1]} must each be one name, in balanced backticks or none (got ${rowCell || '(empty)'} / ${fieldCell || '(empty)'})`);
       continue;
     }
     if (!MD_LINK_RE.test(contract) || !adoption) {
       fail(line, `${row}.${field} needs a Markdown link to its Contract and the App adoption (cloudlands-fe PR or issue) that retires it`);
       continue;
     }
-    const pair = structs.get(row);
+    const pair = owners.get(row);
     if (!pair) {
-      fail(line, `Row ${row} is not a checked Rust row struct (${[...structs.keys()].join(', ')}); name the Rust struct, not the frontend type, or add a pair to PAIRS in scripts/check-protocol-field-parity.mjs`);
+      fail(line, unknownOwner(row, [...owners.keys()].join(', ')));
       continue;
     }
     if (Object.hasOwn(pair.ignore, field)) {
-      fail(line, `${row}.${field} is also a PAIRS ignore entry; keep one: the ignore entry for a field the FE never reads, the staged row for pending adoption`);
+      fail(line, ignoreClash(row, field));
       continue;
     }
     if (!staged.has(row)) staged.set(row, new Map());
@@ -177,9 +245,10 @@ export function parseStagedFields(markdown, file = STAGED_DOC, pairs = PAIRS) {
 
 /**
  * Deduplicated `packages/cloudlands-fe`-relative TypeScript source paths read
- * by `pairs` (both primary files and `inherits` entries), in manifest order.
+ * by `pairs` (both primary files and `inherits` entries) and `enumPairs`, in
+ * manifest order.
  */
-export function listTsFiles(pairs = PAIRS) {
+export function listTsFiles(pairs = PAIRS, enumPairs = ENUM_PAIRS) {
   const files = [];
   const seen = new Set();
   const add = (file) => {
@@ -194,6 +263,7 @@ export function listTsFiles(pairs = PAIRS) {
     add(pair.ts.file);
     for (const base of pair.ts.inherits ?? []) add(base.file);
   }
+  for (const pair of enumPairs) add(pair.ts.file);
   return files;
 }
 
@@ -585,14 +655,17 @@ function directionalRename(inner) {
 // serde arguments that never change the emitted field names. Container
 // `into` / `try_into` / `remote` serialize a different type, so the struct's
 // own fields are not the wire shape and they are deliberately absent here.
+// Enum `tag` / `content` / `untagged` change the wire shape and are absent too.
 const HARMLESS_SERDE_ARGS = {
   struct: new Set(['default', 'bound', 'deny_unknown_fields', 'crate', 'from', 'try_from', 'expecting', 'rename']),
   field: new Set(['default', 'bound', 'skip_serializing_if', 'skip_deserializing', 'deserialize_with', 'serialize_with', 'with', 'alias', 'borrow', 'getter']),
+  enum: new Set(['bound', 'crate', 'from', 'try_from', 'expecting', 'rename', 'deny_unknown_fields']),
+  variant: new Set(['alias', 'other', 'skip_deserializing', 'bound']),
 };
 const SIMPLE_ARG_RE = /^([A-Za-z_]+)(?:\s*=\s*"[^"]*")?$/;
 
-// Interpret the attributes on a struct (`level = "struct"`) or field
-// (`level = "field"`). `attrs` are `{ text, line }`. Anything wire-affecting
+// Interpret the attributes on a struct (`level = "struct"`), field
+// (`level = "field"`), enum (`"enum"`) or enum variant (`"variant"`). `attrs` are `{ text, line }`. Anything wire-affecting
 // that is not understood lands in `unsupported` instead of being guessed.
 function parseSerdeAttrs(attrs, level) {
   const out = { renameAll: null, rename: null, skip: false, flatten: false, unsupported: [] };
@@ -607,16 +680,18 @@ function parseSerdeAttrs(attrs, level) {
       if (head === 'serde') out.unsupported.push({ line, text, detail: 'serde attribute form is not understood' });
       continue;
     }
+    const container = level === 'struct' || level === 'enum';
+    const member = level === 'field' || level === 'variant';
     for (const arg of args) {
       let m;
       let dir;
-      if (level === 'struct' && (m = arg.match(/^rename_all\s*=\s*"([^"]*)"$/))) out.renameAll = m[1];
-      else if (level === 'struct' && (m = arg.match(/^rename_all\s*\((.*)\)$/)) && (dir = directionalRename(m[1]))) {
+      if (container && (m = arg.match(/^rename_all\s*=\s*"([^"]*)"$/))) out.renameAll = m[1];
+      else if (container && (m = arg.match(/^rename_all\s*\((.*)\)$/)) && (dir = directionalRename(m[1]))) {
         if (dir.serialize !== undefined) out.renameAll = dir.serialize;
-      } else if (level === 'field' && (m = arg.match(/^rename\s*=\s*"([^"]*)"$/))) out.rename = m[1];
-      else if (level === 'field' && (m = arg.match(/^rename\s*\((.*)\)$/)) && (dir = directionalRename(m[1]))) {
+      } else if (member && (m = arg.match(/^rename\s*=\s*"([^"]*)"$/))) out.rename = m[1];
+      else if (member && (m = arg.match(/^rename\s*\((.*)\)$/)) && (dir = directionalRename(m[1]))) {
         if (dir.serialize !== undefined) out.rename = dir.serialize;
-      } else if (level === 'field' && (arg === 'skip' || arg === 'skip_serializing')) out.skip = true;
+      } else if (member && (arg === 'skip' || arg === 'skip_serializing')) out.skip = true;
       else if (level === 'field' && arg === 'flatten') out.flatten = true;
       else if ((m = arg.match(SIMPLE_ARG_RE)) && HARMLESS_SERDE_ARGS[level].has(m[1])) continue;
       else out.unsupported.push({ line, text, detail: `serde argument \`${arg}\` is not understood and may change the emitted name` });
@@ -1116,6 +1191,221 @@ export function comparePair(pair, rustSource, tsSource, staged = new Map(), inhe
   return errors;
 }
 
+// serde `RenameRule::apply_to_variant`; `null` (no rename_all) keeps the variant name.
+const snakeVariant = (v) => [...v].map((ch, i) => (i > 0 && /[A-Z]/.test(ch) ? '_' : '') + ch.toLowerCase()).join('');
+const VARIANT_RENAME_ALL = {
+  lowercase: (v) => v.toLowerCase(),
+  UPPERCASE: (v) => v.toUpperCase(),
+  PascalCase: (v) => v,
+  camelCase: (v) => v.charAt(0).toLowerCase() + v.slice(1),
+  snake_case: snakeVariant,
+  SCREAMING_SNAKE_CASE: (v) => snakeVariant(v).toUpperCase(),
+  'kebab-case': (v) => snakeVariant(v).replace(/_/g, '-'),
+  'SCREAMING-KEBAB-CASE': (v) => snakeVariant(v).toUpperCase().replace(/_/g, '-'),
+};
+const ENUM_RE = (name) => new RegExp(`^\\s*pub(?:\\([^)]*\\))?\\s+enum\\s+${name}\\s*\\{\\s*$`);
+const UNIT_VARIANT_RE = /^\s*(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*,?\s*$/;
+const CONST_ARRAY_RE = (name) => new RegExp(`^\\s*pub(?:\\([^)]*\\))?\\s+const\\s+${name}\\s*:\\s*&?\\s*(?:'static\\s+)?\\[\\s*&\\s*(?:'static\\s+)?str\\s*(?:;\\s*\\d+\\s*)?\\]\\s*=\\s*&?\\s*\\[`);
+const CONST_STR_RE = /^\s*pub(?:\([^)]*\))?\s+const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&\s*(?:'static\s+)?str\s*=\s*"([^"\\]*)"\s*;/;
+
+/** `pairLabel` for an `ENUM_PAIRS` entry. */
+export function enumPairLabel(pair) {
+  return `${pair.rust.enum ?? pair.rust.consts} → ${pair.ts.type}`;
+}
+
+/**
+ * Collect the wire values of `pub enum <rust.enum>` (unit variants, serde
+ * `rename_all` / `rename` / `skip`) or of `pub const <rust.consts>: [&str; N]`
+ * (string literals or same-file `pub const X: &str = "..."` names) in `source`.
+ * Returns `{ values: [{ value, rustName, line }], declLine, errors }`; `values`
+ * is `null` when the declaration is not found. Anything that may change the
+ * emitted values and is not understood fails closed.
+ */
+export function extractRustEnumValues(source, rust, file) {
+  const lines = logicalLines(stripRustComments(source));
+  const errors = [];
+  if (rust.consts) {
+    const re = CONST_ARRAY_RE(rust.consts);
+    const idx = lines.findIndex((l) => re.test(l.text));
+    if (idx === -1) return { values: null, declLine: null, errors };
+    const declLine = lines[idx].line;
+    const strings = new Map();
+    for (const l of lines) {
+      const m = l.text.match(CONST_STR_RE);
+      if (m) strings.set(m[1], m[2]);
+    }
+    const values = [];
+    let text = lines[idx].text.replace(re, '');
+    let closed = false;
+    for (let i = idx; i < lines.length && !closed; i += 1) {
+      if (i > idx) text = lines[i].text;
+      const end = text.indexOf(']');
+      if (end !== -1) {
+        text = text.slice(0, end);
+        closed = true;
+      }
+      for (const raw of text.split(',')) {
+        const item = raw.trim();
+        if (item === '') continue;
+        const literal = item.match(/^"([^"\\]*)"$/);
+        const named = item.match(/^(?:Self::|crate::[A-Za-z0-9_:]*::)?([A-Za-z_][A-Za-z0-9_]*)$/);
+        if (literal) values.push({ value: literal[1], rustName: item, line: lines[i].line });
+        else if (named && strings.has(named[1])) values.push({ value: strings.get(named[1]), rustName: named[1], line: lines[i].line });
+        else errors.push({ file, line: lines[i].line, message: `const ${rust.consts}: item ${item} is not a string literal or a same-file pub const &str; extend scripts/check-protocol-field-parity.mjs` });
+      }
+    }
+    if (!closed) errors.push({ file, line: declLine, message: `const ${rust.consts}: closing ] not found` });
+    return { values: errors.length > 0 ? [] : values, declLine, errors };
+  }
+
+  const idx = lines.findIndex((l) => ENUM_RE(rust.enum).test(l.text));
+  if (idx === -1) return { values: null, declLine: null, errors };
+  const declLine = lines[idx].line;
+  const enumAttrs = [];
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const l = lines[i].text.trim();
+    if (ATTR_START_RE.test(l)) enumAttrs.push({ text: l, line: lines[i].line });
+    else if (l === '') continue;
+    else break;
+  }
+  const { renameAll, unsupported } = parseSerdeAttrs(enumAttrs, 'enum');
+  for (const u of unsupported) errors.push(unsupportedError(file, `enum ${rust.enum}`, u));
+  const renamer = renameAll === null ? (v) => v : VARIANT_RENAME_ALL[renameAll];
+  if (!renamer) errors.push({ file, line: declLine, message: `enum ${rust.enum} has #[serde(rename_all = "${renameAll}")], which is not a serde rename rule` });
+  if (errors.length > 0) return { values: [], declLine, errors };
+
+  const values = [];
+  let attrs = [];
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const l = lines[i].text.trim();
+    if (l === '}') break;
+    if (l === '') continue;
+    if (ATTR_START_RE.test(l)) {
+      attrs.push({ text: l, line: lines[i].line });
+      continue;
+    }
+    const line = lines[i].line;
+    const m = l.match(UNIT_VARIANT_RE);
+    if (!m) {
+      errors.push({ file, line, message: `enum ${rust.enum}: ${l} is not a unit variant (tuple, struct and explicit-discriminant variants are not supported); extend scripts/check-protocol-field-parity.mjs` });
+      return { values: [], declLine, errors };
+    }
+    const serde = parseSerdeAttrs(attrs, 'variant');
+    attrs = [];
+    if (serde.unsupported.length > 0) {
+      for (const u of serde.unsupported) errors.push(unsupportedError(file, `${rust.enum}::${m[1]}`, u));
+      continue;
+    }
+    if (!serde.skip) values.push({ value: serde.rename ?? renamer(m[1]), rustName: m[1], line });
+  }
+  return { values: errors.length > 0 ? [] : values, declLine, errors };
+}
+
+const TS_TYPE_ALIAS_RE = (name) => new RegExp(`^\\s*(?:export\\s+)?(?:declare\\s+)?type\\s+${name}\\s*=`);
+
+/**
+ * Collect the members of `[export] type <typeName> = 'a' | 'b' ...;` in
+ * `source` (one or several lines, a leading `|` allowed). Returns
+ * `{ values: [{ value, line }], startLine, endLine, error? }`, or `null` when
+ * the alias is not found. A member that is not a string literal is an `error`
+ * (the union cannot be read, so nothing is compared).
+ */
+export function extractTsUnion(source, typeName) {
+  const clean = cleanLines(source);
+  const re = TS_TYPE_ALIAS_RE(typeName);
+  const idx = clean.findIndex((line) => re.test(line));
+  if (idx === -1) return null;
+  const values = [];
+  let error = null;
+  let endLine = idx + 1;
+  let done = false;
+  for (let i = idx; i < clean.length && !done; i += 1) {
+    let text = i === idx ? clean[i].replace(re, '') : clean[i];
+    if (i > idx && text.trim() === '') break;
+    const semi = text.indexOf(';');
+    if (semi !== -1) {
+      text = text.slice(0, semi);
+      done = true;
+    }
+    endLine = i + 1;
+    for (const raw of text.split('|')) {
+      const member = raw.trim();
+      if (member === '') continue;
+      const m = member.match(/^'([^'\\]*)'$|^"([^"\\]*)"$/);
+      if (m) values.push({ value: m[1] ?? m[2], line: i + 1 });
+      else error ??= { line: i + 1, member };
+    }
+  }
+  return { values, startLine: idx + 1, endLine, error };
+}
+
+/**
+ * Compare one `ENUM_PAIRS` entry: every daemon wire value must be a member of
+ * the TS union, an ignore entry, or a staged row (`staged`: value →
+ * `{ file, line, adoption }`, a warning). Missing values and parse failures are
+ * errors (`missingValue: { name, value, rustName }` on a missing value); stale
+ * staged rows and ignore entries are warnings, as in `comparePair`. A TS member
+ * the daemon does not emit is not reported (the app may still handle an older
+ * daemon's value).
+ */
+export function compareEnumPair(pair, rustSource, tsSource, staged = new Map()) {
+  const label = enumPairLabel(pair);
+  const rustFile = pair.rust.file;
+  const tsFile = pair.ts.file;
+  const decl = pair.rust.consts ? `pub const ${pair.rust.consts}` : `pub enum ${pair.rust.enum}`;
+  const rust = extractRustEnumValues(rustSource, pair.rust, rustFile);
+  const errors = [...rust.errors];
+  if (rust.values === null) errors.push({ file: rustFile, line: 1, message: `${label}: ${decl} not found` });
+  const ts = extractTsUnion(tsSource, pair.ts.type);
+  if (ts === null) errors.push({ file: tsFile, line: 1, message: `${label}: type ${pair.ts.type} = '...' | '...' not found` });
+  else if (ts.error) errors.push({ file: tsFile, line: ts.error.line, message: `${label}: union member ${ts.error.member} of ${pair.ts.type} is not a string literal; declare the union inline or extend scripts/check-protocol-field-parity.mjs` });
+  if (rust.values === null || ts === null || errors.length > 0) return errors;
+
+  const tsValues = new Map(ts.values.map((v) => [v.value, v.line]));
+  const emitted = new Set(rust.values.map((v) => v.value));
+  const tsRange = `${tsFile}:${ts.startLine}-${ts.endLine}`;
+  for (const v of rust.values) {
+    if (tsValues.has(v.value) || Object.hasOwn(pair.ignore, v.value)) continue;
+    const entry = staged.get(v.value);
+    if (entry) {
+      errors.push({
+        file: rustFile,
+        line: v.line,
+        severity: 'warning',
+        message: `${label}: staged daemon-first value ${pair.name} '${v.value}' (Rust ${v.rustName}) is not in ${pair.ts.type} yet (${tsRange}); app adoption pending: ${entry.adoption} (${entry.file}:${entry.line})`,
+      });
+      continue;
+    }
+    errors.push({
+      file: rustFile,
+      line: v.line,
+      missingValue: { name: pair.name, value: v.value, rustName: v.rustName },
+      message: `${label}: daemon value ${pair.name} '${v.value}' (Rust ${v.rustName}) is missing from ${pair.ts.type} (${tsRange}); add it to the union (and to every Record, switch and list over it), stage a daemon-first value in the "${STAGED_ENUM_HEADING}" table of ${STAGED_DOC}, or add an ignore entry with a reason to ENUM_PAIRS in scripts/check-protocol-field-parity.mjs for a value the FE never handles`,
+    });
+  }
+  for (const [value, entry] of staged) {
+    if (tsValues.has(value)) {
+      errors.push({
+        file: entry.file,
+        line: entry.line,
+        severity: 'warning',
+        staleStaged: { name: pair.name, value },
+        message: `${label}: stale staged value ${pair.name} '${value}' — ${pair.ts.type} now declares it (${tsFile}:${tsValues.get(value)}); remove the row from the "${STAGED_ENUM_HEADING}" table`,
+      });
+    } else if (!emitted.has(value)) {
+      errors.push({ file: entry.file, line: entry.line, severity: 'warning', message: `${label}: staged value ${pair.name} '${value}' is not emitted by ${decl}; expected while its intentd change has not reached this checkout (docs lead the pin), otherwise remove the row (or fix a misspelled Value)` });
+    }
+  }
+  for (const [value, reason] of Object.entries(pair.ignore)) {
+    if (!emitted.has(value)) {
+      errors.push({ file: rustFile, line: rust.declLine, severity: 'warning', message: `${label}: stale ignore entry '${value}' ("${reason}") — ${decl} no longer emits it; remove the entry from ENUM_PAIRS` });
+    } else if (tsValues.has(value)) {
+      errors.push({ file: tsFile, line: tsValues.get(value), severity: 'warning', message: `${label}: stale ignore entry '${value}' ("${reason}") — ${pair.ts.type} now declares it; remove the entry from ENUM_PAIRS` });
+    }
+  }
+  return errors;
+}
+
 async function exists(p) {
   try {
     await fs.stat(p);
@@ -1179,8 +1469,10 @@ async function readManifestFile(root, { file, sub, dir, explicit }) {
  * `root` (or absolute); unlike absent default submodules, explicitly selected missing roots fail.
  * Optional `base` names the ref of the upstream comparison (see the header); `drift` reports
  * what it did (`{ status, base?, baseSha?, notes }`, status `off` when no base was given).
+ * Optional `enumPairs` (the CLI passes `ENUM_PAIRS`) are compared too, against the
+ * `<STAGED_ENUM_HEADING>` table of the same document.
  */
-export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base, upstream = false } = {}) {
+export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base, upstream = false, enumPairs = [] } = {}) {
   const errors = [];
   const warnings = [];
   const checked = [];
@@ -1267,11 +1559,33 @@ export async function runChecks(root, pairs = PAIRS, { intentdDir, feDir, base, 
     compared.push({ pair, selectedPair, sources, texts: [rust.source, ts.source, ...baseTexts] });
     checked.push(pairLabel(pair));
   }
-  const drift = base ? compareAgainstBase(root, base, { errors, warnings, refs, compared, pairs }) : { status: 'off', notes: [] };
+  const stagedValues = stagedSource && enumPairs.length > 0 ? parseStagedEnumValues(stagedSource, STAGED_DOC, enumPairs) : { staged: new Map(), errors: [] };
+  errors.push(...stagedValues.errors);
+  for (const pair of enumPairs) {
+    const sources = [selectFile(pair.rust.file, dirs), selectFile(pair.ts.file, dirs)];
+    const [rust, ts] = await Promise.all(sources.map((source) => readManifestFile(root, source)));
+    for (const r of [rust, ts]) if (r.error) errors.push(r.error);
+    const missing = [rust.skipped && pair.rust.file, ts.skipped && pair.ts.file].filter(Boolean);
+    if (missing.length > 0) {
+      skipped.push(`skipped: ${enumPairLabel(pair)} (${missing.join(', ')} missing — submodule not initialized)`);
+      continue;
+    }
+    if (rust.error || ts.error) continue;
+    for (const { sub, dir } of sources) {
+      if (sub && !refs.has(sub)) refs.set(sub, describeCheckout(root, dir, { pinDir: sub }));
+    }
+    const selectedPair = { ...pair, rust: { ...pair.rust, file: sources[0].file }, ts: { ...pair.ts, file: sources[1].file } };
+    const pairStaged = stagedValues.staged.get(pair.name) ?? new Map();
+    for (const d of compareEnumPair(selectedPair, rust.source, ts.source, pairStaged)) (d.severity === 'warning' ? warnings : errors).push(d);
+    compared.push({ kind: 'enum', pair, selectedPair, sources, texts: [rust.source, ts.source] });
+    checked.push(enumPairLabel(pair));
+  }
+  const drift = base ? compareAgainstBase(root, base, { errors, warnings, refs, compared, pairs, enumPairs }) : { status: 'off', notes: [] };
   return { errors: drift.errors ?? errors, warnings, checked, skipped, refs: [...refs.values()], drift: { status: drift.status, base: drift.base, baseSha: drift.baseSha, notes: drift.notes } };
 }
 
 const missingKey = ({ struct, wire }) => `${struct}.${wire}`;
+const isMismatch = (e) => e.missing || e.documented || e.missingValue;
 
 /** `git fetch <remote> <branch>` when `base` is a remote-tracking branch, plain `git fetch` otherwise. */
 function fetchCommand(base, cwd) {
@@ -1291,10 +1605,10 @@ function fetchCommand(base, cwd) {
  * `{ status, base, baseSha?, notes, errors? }` where `errors` replaces the first-pass errors.
  * Statuses: `no-missing-fields`, `at-pins`, `unresolved`, `base-is-head`, `base-unreadable`, `compared`.
  */
-function compareAgainstBase(root, base, { errors, warnings, refs, compared, pairs }) {
+function compareAgainstBase(root, base, { errors, warnings, refs, compared, pairs, enumPairs = [] }) {
   const absRoot = path.resolve(root);
   const result = { base, notes: [] };
-  if (!errors.some((e) => e.missing || e.documented)) return { ...result, status: 'no-missing-fields' };
+  if (!errors.some(isMismatch)) return { ...result, status: 'no-missing-fields' };
   // A component the checkout moved (off its pin, or dirty) plays the PR head upstream.
   const moved = new Set([...refs].filter(([, ref]) => ref.checkout && ref.pin && (ref.checkout !== ref.pin || ref.dirty)).map(([sub]) => sub));
   if (moved.size === 0) return { ...result, status: 'at-pins' };
@@ -1313,6 +1627,9 @@ function compareAgainstBase(root, base, { errors, warnings, refs, compared, pair
     result.notes.push(`the comparison against ${base} (${short(baseSha)}) was skipped: ${base}:${STAGED_DOC} is ${baseStaged ? 'malformed there' : 'not readable'}. ${fetchHint}`);
     return { ...result, status: 'base-unreadable' };
   }
+  // A <ref> that predates (or broke) the enum table compares no enum value; field drift still runs.
+  const baseValues = enumPairs.length > 0 ? parseStagedEnumValues(baseDoc, `${base}:${STAGED_DOC}`, enumPairs) : null;
+  const baseEnumStaged = baseValues && baseValues.errors.length === 0 ? baseValues.staged : null;
   const basePins = new Map();
   // `fellBack` marks a component whose base-pin text was unavailable, so the comparison used its checkout.
   let fellBack = false;
@@ -1349,7 +1666,40 @@ function compareAgainstBase(root, base, { errors, warnings, refs, compared, pair
     return { text: shown, pin: entry.pin };
   };
   const passes = new Map();
-  for (const { pair, selectedPair, sources, texts } of compared) {
+  let enumNoted = false;
+  for (const { kind, pair, selectedPair, sources, texts } of compared) {
+    if (kind === 'enum') {
+      if (!errors.some((e) => e.missingValue?.name === pair.name)) continue;
+      if (!baseEnumStaged) {
+        fellBack = true;
+        if (!enumNoted) result.notes.push(`the enum value comparison against ${base} (${short(baseSha)}) was skipped: the "${STAGED_ENUM_HEADING}" table of ${base}:${STAGED_DOC} is missing or malformed.`);
+        enumNoted = true;
+        continue;
+      }
+      const [rust, ts] = sources.map((source, i) => readAtBase(source, texts[i]));
+      const stagedHere = baseEnumStaged.get(pair.name) ?? new Map();
+      const baseDiags = compareEnumPair(selectedPair, rust.text, ts.text, stagedHere);
+      const baseBroken = baseDiags.filter((d) => d.severity !== 'warning' && !d.missingValue);
+      if (baseBroken.length > 0) {
+        fellBack = true;
+        result.notes.push(`the comparison of ${enumPairLabel(pair)} against ${base} (${short(baseSha)}) could not run: ${baseBroken[0].message}`);
+        continue;
+      }
+      const stillMissing = new Set(baseDiags.filter((d) => d.missingValue).map((d) => d.missingValue.value));
+      const baseTsValues = new Set((extractTsUnion(ts.text, pair.ts.type)?.values ?? []).map((v) => v.value));
+      for (const e of errors) {
+        if (e.missingValue?.name !== pair.name || stillMissing.has(e.missingValue.value)) continue;
+        const why = stagedHere.has(e.missingValue.value)
+          ? `staged in ${base}:${STAGED_DOC}`
+          : baseTsValues.has(e.missingValue.value) && ts.pin
+            ? `declared by ${pair.ts.type} at ${base}'s ${path.basename(sources[1].sub)} pin ${short(ts.pin)}`
+            : null;
+        if (why) {
+          passes.set(e, `${enumPairLabel(pair)}: pin drift: daemon value ${pair.name} '${e.missingValue.value}' (Rust ${e.missingValue.rustName}) is missing locally but passes against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes: ${why}. This monorepo worktree is older than ${base}; rebase it onto ${base} to compare locally.`);
+        }
+      }
+      continue;
+    }
     const [rust, ts, ...bases] = sources.map((source, i) => readAtBase(source, texts[i]));
     const stagedHere = baseStaged.staged.get(pair.rust.struct) ?? new Map();
     const baseTexts = bases.map((b) => b.text);
@@ -1391,7 +1741,7 @@ function compareAgainstBase(root, base, { errors, warnings, refs, compared, pair
   }
   for (const [e, message] of passes) warnings.push({ file: e.file, line: e.line, severity: 'warning', message });
   const remaining = errors.filter((e) => !passes.has(e));
-  if (remaining.some((e) => e.missing || e.documented)) {
+  if (remaining.some(isMismatch)) {
     result.notes.push(fellBack
       ? `the missing field(s) above were not fully compared against ${base} (${short(baseSha)}) — see the note(s) above — so they may still come from newer main. If ${base} is stale, run ${fetch} and rerun.`
       : `the missing field(s) above also fail against ${base} (${short(baseSha)}), the comparison monorepo-consumer-checks makes, so they come from the component checkout, not from newer main. If ${base} is stale, run ${fetch} and rerun.`);
@@ -1416,12 +1766,13 @@ function selectTsPath(file, feDir) {
 
 /**
  * Remove staged rows from `docs/protocol/versioning.md` whose field is already
- * declared by the corresponding frontend TypeScript type (including `inherits`).
+ * declared by the corresponding frontend TypeScript type (including `inherits`),
+ * and, for `enumPairs`, staged enum value rows the frontend union now declares.
  * Reads TS files directly (no `.git` required, so partial single-blob fetches
  * in `scripts/auto-bump-submodules.sh` work). Fails closed on any parse or read
  * error without modifying the file.
  */
-export async function pruneStagedFields(root, pairs = PAIRS, { feDir, write = true } = {}) {
+export async function pruneStagedFields(root, pairs = PAIRS, { feDir, write = true, enumPairs = [] } = {}) {
   const errors = [];
   let stagedSource = '';
   try {
@@ -1432,7 +1783,9 @@ export async function pruneStagedFields(root, pairs = PAIRS, { feDir, write = tr
   }
   const { staged, errors: stagedErrors } = parseStagedFields(stagedSource, STAGED_DOC, pairs);
   if (stagedErrors.length > 0) return { errors: stagedErrors, removed: [], wrote: false };
-  if (staged.size === 0) return { errors: [], removed: [], wrote: false };
+  const stagedValues = enumPairs.length > 0 ? parseStagedEnumValues(stagedSource, STAGED_DOC, enumPairs) : { staged: new Map(), errors: [] };
+  if (stagedValues.errors.length > 0) return { errors: stagedValues.errors, removed: [], wrote: false };
+  if (staged.size === 0 && stagedValues.staged.size === 0) return { errors: [], removed: [], wrote: false };
 
   const removed = [];
   for (const pair of pairs) {
@@ -1476,11 +1829,36 @@ export async function pruneStagedFields(root, pairs = PAIRS, { feDir, write = tr
       if (tsKeys.has(wire)) removed.push({ struct: pair.rust.struct, wire, line: entry.line });
     }
   }
+  for (const pair of enumPairs) {
+    const pairStaged = stagedValues.staged.get(pair.name);
+    if (!pairStaged || pairStaged.size === 0) continue;
+    const tsFile = selectTsPath(pair.ts.file, feDir);
+    if (!tsFile) {
+      errors.push({ file: pair.ts.file, line: 1, message: `selected ${FE_SUBMODULE} root must not be empty` });
+      continue;
+    }
+    const tsRead = await readDirectFile(root, tsFile);
+    if (tsRead.error) {
+      errors.push(tsRead.error);
+      continue;
+    }
+    const union = extractTsUnion(tsRead.source, pair.ts.type);
+    if (union === null || union.error) {
+      errors.push({ file: tsFile, line: union?.error?.line ?? 1, message: `${enumPairLabel(pair)}: string-literal union ${pair.ts.type} not readable` });
+      continue;
+    }
+    const declared = new Set(union.values.map((v) => v.value));
+    for (const [value, entry] of pairStaged) {
+      if (declared.has(value)) removed.push({ struct: pair.name, wire: value, line: entry.line });
+    }
+  }
   if (errors.length > 0 || removed.length === 0) return { errors, removed: [], wrote: false };
 
   const updated = removeStagedRows(stagedSource, new Set(removed.map((r) => r.line)));
   const recheck = parseStagedFields(updated, STAGED_DOC, pairs);
   if (recheck.errors.length > 0) return { errors: recheck.errors, removed: [], wrote: false };
+  const recheckValues = enumPairs.length > 0 ? parseStagedEnumValues(updated, STAGED_DOC, enumPairs) : { errors: [] };
+  if (recheckValues.errors.length > 0) return { errors: recheckValues.errors, removed: [], wrote: false };
   if (write) await fs.writeFile(path.resolve(root, STAGED_DOC), updated, 'utf8');
   return { errors: [], removed, wrote: write, updated };
 }
@@ -1507,7 +1885,7 @@ async function main() {
   }
   const root = positionals[0] ? path.resolve(positionals[0]) : process.cwd();
   if (values['prune-staged']) {
-    const { errors, removed } = await pruneStagedFields(root, PAIRS, { feDir: values['fe-dir'] });
+    const { errors, removed } = await pruneStagedFields(root, PAIRS, { feDir: values['fe-dir'], enumPairs: ENUM_PAIRS });
     if (errors.length > 0) {
       for (const e of errors) console.error(formatDiagnostic(e));
       process.exitCode = 1;
@@ -1521,7 +1899,7 @@ async function main() {
     return;
   }
   const { errors, warnings, checked, skipped, refs, drift } = await runChecks(root, PAIRS, {
-    intentdDir: values['intentd-dir'], feDir: values['fe-dir'], base: values.base || undefined, upstream: Boolean(values.upstream),
+    intentdDir: values['intentd-dir'], feDir: values['fe-dir'], base: values.base || undefined, upstream: Boolean(values.upstream), enumPairs: ENUM_PAIRS,
   });
   for (const ref of refs) {
     const banner = formatRefBanner(ref);
@@ -1531,7 +1909,7 @@ async function main() {
   }
   for (const s of skipped) console.log(s);
   for (const w of warnings) console.error(formatDiagnostic(w));
-  const warningSummary = warnings.length > 0 ? `${warnings.length} warning(s): stale ignore entries, staged daemon-first fields or pin drift` : '';
+  const warningSummary = warnings.length > 0 ? `${warnings.length} warning(s): stale ignore entries, staged daemon-first fields or values, or pin drift` : '';
   if (errors.length === 0) {
     const suffix = warningSummary ? ` ${warningSummary}; see the warnings above.` : '';
     console.log(`Protocol field parity holds for ${checked.length} pair(s): ${checked.join('; ')}.${suffix}`);
