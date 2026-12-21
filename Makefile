@@ -1340,7 +1340,7 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 # This reruns the method snapshot tests with INTENTD_UPDATE_GOLDENS=1 (and the
 # client.hello fixture test with UPDATE_HELLO_CAPABILITIES=1 when it drifts)
 # through test-select, then lists the files that changed.
-update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new daemon method touches (method catalog, agent RPC classes, node-mode refusals, client.hello capabilities) and list the changed files
+update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new daemon method touches (method catalog, agent RPC classes, node-mode refusals, method access, cloud tenant, replica decision, resource class and deadline goldens, client.hello capabilities) and list the changed files
 	@python3 scripts/update_method_goldens.py
 
 # Adding an additive bound ws.* command in tools.rs touches the session-surface

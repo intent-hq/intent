@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Refresh every snapshot a new daemon method touches (`make update-method-goldens`).
 
-Reruns the intent-transport method snapshot tests through `make test-select`
-with INTENTD_UPDATE_GOLDENS=1, then checks the client.hello capabilities test
+Reruns the intent-transport method snapshot tests (the eight goldens a new
+router method lands in; intentd's `make method-registries` lists the hand-kept
+tables to fill first) through `make test-select` with INTENTD_UPDATE_GOLDENS=1,
+then checks the client.hello capabilities test
 on its own. Only when that check fails does it rerun the test with
 UPDATE_HELLO_CAPABILITIES=1, which rewrites the canonical docs/protocol fixture
 from the daemon (dropping capabilities documented ahead of it). Then it prints
@@ -25,6 +27,10 @@ SNAPSHOTS = (
     f"{GOLDENS}/agent_rpc_classes.txt",
     f"{GOLDENS}/node_mode_refused.txt",
     f"{GOLDENS}/method_access.txt",
+    f"{GOLDENS}/cloud_tenant_methods.txt",
+    f"{GOLDENS}/replica_methods.txt",
+    f"{GOLDENS}/replica_resource_classes.txt",
+    f"{GOLDENS}/replica_forward_deadlines.txt",
     HELLO_CANONICAL,
 )
 UPDATE_VARS = ("INTENTD_UPDATE_GOLDENS", "UPDATE_HELLO_CAPABILITIES")
@@ -34,6 +40,10 @@ GOLDEN_TESTS = (
     "agent_rpc::tests::agent_rpc_classes_match_golden",
     "catalog::node_mode_tests::node_mode_refused_remainder_matches_golden",
     "catalog::tests::method_access_matches_golden",
+    "catalog::cloud_tenant_tests::cloud_tenant_classes_match_golden",
+    "replica_gate::tests::every_method_has_a_replica_decision",
+    "replica_resource::tests::every_refused_method_has_a_resource_class_and_extractor",
+    "forward_deadline::tests::every_forwarded_method_has_a_deadline",
 )
 
 
