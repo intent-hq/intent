@@ -31,6 +31,17 @@ A folder placed in `~/.intent/plugins/` by hand loads too. It is enabled unless 
 registry disables it, and it has no source, so `plugin.update` refuses it.
 Folders whose names start with `.` are ignored.
 
+### Cloud tenants *(prepared)*
+
+These paths are the daemon process's own, so on a multi-tenant server every
+tenant would share them. A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared)
+has no plugins yet: `plugin.install`, `plugin.update`, `plugin.uninstall` and
+`plugin.toggle` answer `-32003` with `data.code: "cloud-managed"`
+([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)) before any handler
+runs, and `plugin.list` answers `{ plugins: [] }`. Clients must not offer plugin
+changes on a cloud tenant. Self-hosted, paired and desktop connections are
+unchanged.
+
 ### Loading
 
 Each plugin is validated as the specification requires. Failures stay at the

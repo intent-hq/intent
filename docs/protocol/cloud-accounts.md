@@ -293,8 +293,8 @@ a suspended tenant) closes open sockets with `1008` (the router's reason is
 `access revoked`), as in §2.4. Token expiry closes nothing.
 
 On a cloud tenant, `/invite` answers `404` and `/tunnel` answers `403`.
-Methods for membership, invites, pairing, server tokens and work on the
-server host answer `-32003` with `data.code: "cloud-managed"`
+Methods for membership, invites, pairing, server tokens, plugin changes and
+work on the server host answer `-32003` with `data.code: "cloud-managed"`
 ([§9](./09-error-codes.md#cloud-tenant-refusals-prepared)); terminals, scripts and
 `host.exec` work only in a workspace with a machine home. A repository
 workspace needs a machine or sandbox home: the server makes no head checkout
