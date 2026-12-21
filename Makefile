@@ -1127,13 +1127,8 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 	fi
 	@$(HERMETIC_PREFLIGHT)
 	@$(PG_HINT_ENV)$(POSTGRES_STORE_HINT)$(TEST_SELECT_FEATURES) || true
-	@$(if $(PG_BUILDS_ROUTER),if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
-		echo "[test-changed] DRY_RUN: $(PG_ROUTER_NOTE) would build intentd-router first"; \
-	else \
-		echo "$(PG_ROUTER_NOTE) builds intentd-router first: replica_two_process_e2e spawns it"; \
-		cd "$(INTENTD_DIR)" && cargo build -p intentd-router --bin intentd-router --features postgres -j '$(BUILD_JOBS)'; \
-	fi,:)
-	@INTENTD_DIR="$(INTENTD_DIR)" BASE="$(BASE)" DRY_RUN="$(DRY_RUN)" \
+	@$(if $(PG_BUILDS_ROUTER),$(PG_ROUTER_PREBUILD)) \
+	INTENTD_DIR="$(INTENTD_DIR)" BASE="$(BASE)" DRY_RUN="$(DRY_RUN)" \
 		BUILD_JOBS="$(BUILD_JOBS)" TEST_THREADS="$(TEST_THREADS)" \
 		GATE_REPO_ROOT="$(CURDIR)" GATE_CACHE_DIR="$(GATE_CACHE_DIR)" \
 		RESUME="$(RESUME)" GATE_FORCE="$(GATE_FORCE)" NO_FAIL_FAST="$(NO_FAIL_FAST)" \
@@ -1239,6 +1234,19 @@ FEATURES_GIVEN = $(strip $(subst $(COMMA), ,$(FEATURES)))
 PG_ADDS_ROUTER = $(if $(PG_ON),$(if $(filter intentd-server/postgres,$(FEATURES_GIVEN)),$(if $(filter intentd-router/postgres postgres,$(FEATURES_GIVEN)),,1)))
 PG_BUILDS_ROUTER = $(if $(PG_ON),$(filter intentd-server/postgres postgres,$(FEATURES_GIVEN)))
 PG_ROUTER_NOTE = [$@] PG=1 with $(firstword $(PG_BUILDS_ROUTER))
+# The runner builds the tests in its own --target-dir, so the binary is handed
+# over by path: router_bin() reads INTENTD_ROUTER_BIN first.
+PG_ROUTER_ARTIFACT = python3 -c 'import json, sys; print(next((m["executable"] for m in (json.loads(l) for l in sys.stdin if l.strip()) if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "intentd-router"), ""))'
+PG_ROUTER_PREBUILD = if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
+		echo "[test-changed] DRY_RUN: $(PG_ROUTER_NOTE) would build intentd-router first"; \
+	else \
+		echo "$(PG_ROUTER_NOTE) builds intentd-router first: replica_two_process_e2e spawns it"; \
+		artifacts=$$(cd "$(INTENTD_DIR)" && cargo build -p intentd-router --bin intentd-router --features postgres \
+			-j '$(BUILD_JOBS)' --message-format=json-render-diagnostics) || exit $$?; \
+		INTENTD_ROUTER_BIN=$$(printf '%s\n' "$$artifacts" | $(PG_ROUTER_ARTIFACT)) || exit $$?; \
+		[ -n "$$INTENTD_ROUTER_BIN" ] || { echo "[test-changed] ERROR: cargo build named no intentd-router binary" >&2; exit 1; }; \
+		export INTENTD_ROUTER_BIN; \
+	fi;
 PG_ROUTER_ADD_NOTE = $(if $(PG_ADDS_ROUTER),echo "$(PG_ROUTER_NOTE) adds intentd-router/postgres: replica_two_process_e2e spawns the intentd-router binary",:)
 TEST_SELECT_FEATURES_LIST = $(FEATURES_GIVEN)$(if $(PG_ADDS_ROUTER), intentd-router/postgres)
 TEST_SELECT_FEATURES = $(if $(TEST_SELECT_FEATURES_LIST), --features '$(subst ','\'',$(TEST_SELECT_FEATURES_LIST))')

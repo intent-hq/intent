@@ -55,6 +55,11 @@ ln -s "$(command -v node)" "$bin_dir/node"
 cat >"$bin_dir/cargo" <<'SH'
 #!/usr/bin/env bash
 printf '%s: %s\n' "$PWD" "$*" >>"$CARGO_TEST_LOG"
+if [[ "${1-}" == build && "$*" == *intentd-router* ]]; then
+  echo '{"reason":"compiler-artifact","target":{"name":"intent-store"},"executable":null}'
+  echo '{"reason":"compiler-artifact","target":{"name":"intentd-router"},"executable":"/built/intentd-router"}'
+  echo '{"reason":"build-finished","success":true}'
+fi
 if [[ -n "${CARGO_STUB_MISSING-}" && "${1-}" == "$CARGO_STUB_MISSING" ]]; then
   echo "error: no such command: $1" >&2
   exit 101
@@ -113,6 +118,7 @@ cat >"$mk/packages/intentd/scripts/changed-tests.sh" <<'SH'
   for knob in BASE DRY_RUN BUILD_JOBS TEST_THREADS NEXTEST_SHOW_PROGRESS CARGO_TERM_PROGRESS_WHEN; do
     printf 'env %s=%s\n' "$knob" "${!knob-}"
   done
+  [[ -z "${INTENTD_ROUTER_BIN-}" ]] || echo "router: $INTENTD_ROUTER_BIN"
   if [[ -n "${NEXTEST_RUNNER-}" ]]; then
     eval "set -- $NEXTEST_RUNNER"
     echo "runner:"
@@ -218,19 +224,21 @@ else
   done
   # replica_two_process_e2e spawns the intentd-router binary, which a plan
   # for intentd-server alone never builds.
-  router_build="packages/intentd: build -p intentd-router --bin intentd-router --features postgres -j 3"
+  router_build="packages/intentd: build -p intentd-router --bin intentd-router --features postgres -j 3 --message-format=json-render-diagnostics"
   case_name="test-changed PG=1 with the server feature builds the router binary first"
   run_make test-changed PG=1 FEATURES=intentd-server/postgres BUILD_JOBS=3
   expect_make_ok
   [[ "$cargo_log" == *"$router_build" ]] || fail "$case_name: cargo log: '$cargo_log'"
   [[ "$stdout" == *"builds intentd-router"* ]] || fail "$case_name: no note: $stdout"
+  # The runner tests in its own --target-dir, so the binary goes by path.
+  [[ "$planner_log" == *$'\n'"router: /built/intentd-router"$'\n'* ]] || fail "$case_name: planner log: $planner_log"
   for args in "FEATURES=intentd-server/postgres BUILD_JOBS=3" "PG=1 FEATURES=intent-store/postgres BUILD_JOBS=3" \
     "PG=1 FEATURES=intentd-server/postgres DRY_RUN=1 BUILD_JOBS=3"; do
     case_name="test-changed $args builds no router binary"
     # shellcheck disable=SC2086 # one make argument per word
     run_make test-changed $args
     expect_make_ok
-    [[ "$cargo_log" != *"intentd-router"* ]] || fail "$case_name: cargo log: '$cargo_log'"
+    [[ "$cargo_log" != *"intentd-router"* && "$planner_log" != *"router: "* ]] || fail "$case_name: cargo log: '$cargo_log'"
   done
 
   case_name="test-changed recipe passes NO_FAIL_FAST=1 through without announcing it outside DRY_RUN"
