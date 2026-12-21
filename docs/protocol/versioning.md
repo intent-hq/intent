@@ -26,6 +26,14 @@ active computer before switching. Older daemons (`< 18.2`) return `-32601` for
 `workspace.getPrimaryClient` / `workspace.setPrimaryClient`; clients gate on `protocolVersion >= 18.2`
 and fall back to the legacy names. No store migration; no `harnessVersion` bump.
 
+Also within 18.2 (additive optional response field, presence-detected; no method-catalog
+change, so no version bump): **runner waits** ([§5.7](./05-method-catalog.md#systemstatus--runner-waits-additive)).
+On a machine that runs agents for backends, `system.status` gains administrator-only
+`runnerWaits`: per backend, the launches not started yet with their stage and wait, the
+home locks with the operation holding each and its waiters, and the checkout caches' lock.
+[Diagnose a stuck runner](./methods/nodes.md#diagnose-a-stuck-runner) says how to read it.
+Older daemons omit it.
+
 Also within 18.2 (additive optional field, presence-detected; no method-catalog change, so no
 version bump): **structured MCP tool identity** ([§7](./07-agent-streaming.md)). `agent:tool:call`
 carries optional `mcp: { server, tool }` and the `tool_use` block carries the same value as
