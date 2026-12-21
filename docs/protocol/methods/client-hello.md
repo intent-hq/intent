@@ -343,6 +343,13 @@ files, terminals and scripts on the workspace's
 home, the detached banner and **Move home…** only when it is exactly `1`; it
 grants no caller authority.
 
+**Terminal targets (additive, docs first).** Exact integer
+`server.capabilities.terminalTargets: 1` means `terminal.create` takes a
+`target` and the backend implements `terminal.targets`
+([terminal targets](./nodes.md#terminal-targets)). It is advertised only
+together with `workspaceHomes: 1`. Clients show the terminal target picker only
+when it is exactly `1`; it grants no caller authority.
+
 **Machine order (additive, docs first).** Exact integer
 `server.capabilities.machineOrder: 1` means the backend keeps the
 [ordered machine list](./nodes.md#ordered-machine-list): it implements

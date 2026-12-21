@@ -2115,6 +2115,12 @@ it again, so the backend may resend a steer whose answer was lost. A daemon that
 implements it offers `{ min: 7, max: 28 }` on both sides. On a link below 28 the
 backend sends each steer once.
 
+**nodeProtocol 29** is protocol 28 plus [terminals on other targets](#terminals-on-other-targets-nodeprotocol-29):
+`ptyOpen` may carry `agentId` or `machine: true` instead of `homeId`. A daemon
+that implements it offers `{ min: 7, max: 29 }` on both sides. On a link below
+29 the backend opens terminals only on a home there and refuses other targets
+with `machine-update-required`.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -4768,6 +4774,33 @@ interface PtyExitedFrame { type: "ptyExited"; terminalId: string; exitCode?: num
    `foregroundProcess` and `lastProcess` come from the orchestrator's own
    process inspection, so a home terminal's row omits them.
 7. **Busy.** An open terminal counts as busy for a cloud home's idle pause.
+
+#### Terminals on other targets (nodeProtocol 29)
+
+On nodeProtocol 29 or later, `ptyOpen` carries exactly one of:
+
+```ts
+interface PtyOpenFrame {
+  // ...the members above, with homeId now optional
+  homeId?: string;                 // a home checkout, as above
+  agentId?: string;                // the remote agent's checkout on this machine
+  machine?: true;                  // the machine user's home directory
+}
+```
+
+1. **Where.** With `agentId` the shell starts in that agent's checkout and
+   `cwd` is relative to it. With `machine: true` it starts in the home
+   directory of the user the machine's intentd runs as, and `cwd` is relative
+   to that directory. `workspaceId` is still sent and is used only for
+   attribution.
+2. **Same rules.** `mode` is `"terminal"` only (no exec streams here); output,
+   acks, input order, a lost link and unknown terminals work as on the home.
+   An open terminal on a cloud sandbox counts as busy for its idle pause.
+3. **Errors.** A `ptyOpen` that cannot start answers `ptyExited` with
+   `error`: `node-agent-unknown` (no live checkout for `agentId`),
+   `node-pty-invalid-cwd` (`cwd` leaves the checkout or home directory),
+   `node-pty-target-invalid` (not exactly one of the three, or `mode: "exec"`
+   with `agentId` or `machine`) or `node-pty-start-failed`.
 
 #### Home runs and setup
 

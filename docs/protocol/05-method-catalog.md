@@ -127,6 +127,8 @@ owner-only `remoteMachines.setStrategy`, gated by `machineStrategy: 1`.
 `remoteMachines.setRole`, gated by `machineRoles: 1`.
 [Workspace homes](./methods/nodes.md#workspace-homes) add `workspace.setHome`
 (owner and managers), gated by `workspaceHomes: 1`.
+[Terminal targets](./methods/nodes.md#terminal-targets) add `terminal.targets`
+(owner and managers), gated by `terminalTargets: 1`.
 [Link traffic capture](./methods/nodes.md#link-traffic-capture) adds three
 owner-only router methods, `remoteLinkTraffic.*`, gated by
 `remoteLinkTraffic: 1`.
@@ -172,9 +174,9 @@ adds two workspace-scoped read router methods (`agent.getCondensedTimeline`, `ag
 and the opt-in `chat.subscribe` `timeline: "condensed"` mode (`kind: "timeline_delta"` settlement
 patches), gated by `condensedTimeline: 1`.
 
-The documented surface reserves **582 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The documented surface reserves **583 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
 
-- **Router methods:** 524 methods dispatched via the main router (`router::dispatch`)
+- **Router methods:** 525 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 2 (`workspace.getBrowserClient` → `workspace.getPrimaryClient`, `workspace.setBrowserClient` → `workspace.setPrimaryClient`; temporarily also listed in the router table during the docs-lead-the-pin rename window, so 580 unique names until post-bump cleanup)
 
@@ -195,7 +197,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (524 total)
+### Router methods by namespace (525 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -255,7 +257,7 @@ which desktop release contains the feature. All existing methods remain present.
 | storage | 4 | delete, runCleanup, scan, status — daemon-global disk space monitoring, consumption-rate prediction, and prioritized cleanup of Intent-managed temporary directories (§5.61; owner-only, no `workspaceId`) |
 | system (router) | 1 | capabilities — machine-level capabilities, optional routing-only workspaceId; distinct from the `system.*` fast-path controls below (v2.3, see the note after the fast-path catalog) |
 | task | 15 | assignAgent, convertBlocks, createPrerequisite, get, getMyTask, linkAgent, list, listAgentLinks, markAsTask, removeAgentFromAllTasks, setRelations, unlinkAgent, update, updateNoteStatus, updateStatus |
-| terminal | 7 | create, getBuffer, kill, list, readOutput, resize, write |
+| terminal | 8 | create, getBuffer, kill, list, readOutput, resize, targets, write |
 | unsloth | 2 | status, stop — observe / gracefully stop the daemon-managed singleton Unsloth server (§5.37; v2.5, daemon-global — no `workspaceId`) |
 | voice | 5 | getWorkspaceVocabulary, transcribe, whisperModels.delete, whisperModels.download, whisperModels.list — `getWorkspaceVocabulary` is the auto-derived per-workspace vocabulary served for client-side transcription engines (§5.41; v5.1, `workspaceId` req); `transcribe` is daemon-owned speech-to-text via the configured provider (§5.41; v4.3, daemon-global — no required `workspaceId`; optional `workspaceId?` workspace-vocabulary injection since v5.1); `whisperModels.*` manage the local Whisper models on the daemon host (§5.41; owner-only, gated by `localWhisper: 1`) |
 | workspace | 58 | archive, cancelDelete, cleanup, create, delete, detectProjectType, diskUsage, dismissAttention, export.abort, export.finalize, export.read, export.start, findByPullRequest, findRepositories, generateSetupScript, get, getAutoCommit, getBrowserClient, getContext, getPrimaryClient, getSetupScript, getTokenUsage, getUiContext, import.abort, import.begin, import.chunk, import.commit, initializeRepository, invite.list, invite.revoke, list, localChanges, markSeen, members.add, members.leave, members.list, members.remove, members.setRole, repositoryContext, repositoryContext.capture, repositoryContext.release, repositorySelection.capture, repositorySelection.reconcile, repositorySelection.release, repositorySelection.reset, repositorySelection.save, restore, retire, saveSetupScript, setAutoCommit, setBrowserClient, setHome, setPrimaryClient, transfer.plan, unarchive, update, updateContext, updateUiContext — workspace lifecycle, primary client pinning (§5.1), and multiplayer membership (§5.48): `members.list` (any member); owner-only `members.add` / `members.remove` and collaborator `members.leave` publish `workspace:updated` membership deltas (§6.5); `invite.list` and `invite.revoke` are owner-only (`invite.create` is fast-path, below) |
