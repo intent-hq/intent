@@ -3358,12 +3358,16 @@ interface TerminalTarget {
 2. **Sandbox.** `{ kind: "agent", remoteAgentId }` opens the user's shell in
    that agent's checkout on its machine or cloud sandbox. `cwd` is relative to
    that checkout. The agent must belong to `workspaceId`. A stopped cloud
-   sandbox is not started: the call fails.
+   sandbox is not started: the call fails. The terminal ends when the
+   checkout is removed, and while it is open the checkout counts as in use.
 3. **Machine.** `{ kind: "machine", nodeId }` of a machine that is not the home
    opens the user's shell in the machine user's home directory. No workspace
    checkout is made there. `cwd` is relative to that directory.
 4. **Who.** As for home terminals: owner and managers; collaborators get
-   `-32003`.
+   `-32003`. A machine that is not the home also needs host execution (host
+   owner or host member); other callers get `-32003`, and `terminal.targets`
+   omits machine rows for them. Off the home, an absolute `cwd` is refused
+   with `-32602`.
 5. **Rows.** Each `terminal.list` row of a terminal opened on a target carries
    `target: TerminalTarget` (as it was at create); a home terminal's row omits
    it. The terminal's buffer, replay offsets and multi-client attach stay on
