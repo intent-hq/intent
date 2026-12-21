@@ -87,3 +87,33 @@ output "planetscale_endpoint_dns" {
   description = "DNS entries of each PlanetScale PrivateLink endpoint, by key."
   value       = { for k, e in aws_vpc_endpoint.planetscale : k => e.dns_entry }
 }
+
+output "repos_bucket_name" {
+  description = "S3 bucket storing tenant repository pack objects (repos.bucket in the server Helm chart)."
+  value       = aws_s3_bucket.repos.bucket
+}
+
+output "repos_bucket_arn" {
+  description = "ARN of the tenant repository pack bucket."
+  value       = aws_s3_bucket.repos.arn
+}
+
+output "repos_kms_key_arn" {
+  description = "KMS key ARN encrypting tenant repository packs (repos.kmsKeyArn in the server Helm chart)."
+  value       = aws_kms_key.repos.arn
+}
+
+output "repos_role_arn" {
+  description = "IRSA base role ARN for the intentd-repos ServiceAccount (repos.serviceAccount.roleArn in the server Helm chart)."
+  value       = module.repos_irsa.arn
+}
+
+output "repos_tenant_role_arn" {
+  description = "Per-tenant STS role ARN assumed by intentd-repos with session tag tenant=<id> (repos.tenantRoleArn in the server Helm chart)."
+  value       = aws_iam_role.repos_tenant.arn
+}
+
+output "s3_vpc_endpoint_id" {
+  description = "S3 gateway VPC endpoint ID attached to the private route tables."
+  value       = aws_vpc_endpoint.s3.id
+}

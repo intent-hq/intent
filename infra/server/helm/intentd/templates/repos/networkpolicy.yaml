@@ -1,0 +1,23 @@
+{{- if and .Values.repos.enabled .Values.networkPolicy.enabled }}
+# Admits intentd-server pods only on the internal mTLS port. The health port
+# is reached only by the kubelet for probes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "intentd.name" (list . "repos") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-repos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-repos") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-server") | nindent 14 }}
+      ports:
+        - port: internal
+          protocol: TCP
+{{- end }}

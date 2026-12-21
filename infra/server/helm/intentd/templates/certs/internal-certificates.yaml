@@ -59,6 +59,28 @@ spec:
     - server auth
   {{- include "intentd.certs.leafSpec" (dict "root" . "component" "accounts") | nindent 2 }}
 {{- end }}
+{{- if .Values.repos.enabled }}
+---
+# Repository service internal mTLS listener (ClusterIP Service). Presents
+# role SAN urn:intent:peer:repos and admits only urn:intent:peer:server.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "intentd.secretName" (list . "repos-mtls") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-certs") | nindent 4 }}
+spec:
+  secretName: {{ include "intentd.secretName" (list . "repos-mtls") }}
+  commonName: {{ include "intentd.name" (list . "repos") }}
+  dnsNames:
+    {{- include "intentd.certs.serviceNames" (dict "root" . "name" (include "intentd.name" (list . "repos"))) | nindent 4 }}
+  uris:
+    - urn:intent:peer:repos
+  usages:
+    - digital signature
+    - server auth
+  {{- include "intentd.certs.leafSpec" (dict "root" . "component" "repos") | nindent 2 }}
+{{- end }}
 {{- if .Values.nats.enabled }}
 ---
 # NATS: client connections (Service <nats>) and cluster routes between the

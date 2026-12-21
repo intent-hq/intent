@@ -8,6 +8,7 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
 | `intentd-router` | Deployment, PDB | NLB TCP:443 passthrough → TargetGroupBinding → pod `:5191` | `/ready`, `/health` (HTTPS) |
 | `intentd-server` | Deployment, PDB, NetworkPolicy | router and peer servers over internal mTLS, pod IP `:5192` | `/ready`, `/health` (HTTPS `:5191`) |
 | `intentd-accounts` | Deployment, PDB, NetworkPolicy | ALB → TargetGroupBinding → pod `:8080`; internal mTLS `:8443` via the `intentd-accounts-internal` ClusterIP Service | `/readyz`, `/healthz` |
+| `intentd-repos` (optional, `repos.enabled`) | Deployment, PDB, NetworkPolicy, ServiceAccount | `intentd-server` pods only over internal mTLS `:8444` via the `intentd-repos` ClusterIP Service | `/ready`, `/health` (`:8081`) |
 | `intentd-nats` | StatefulSet (official NATS chart) | `tls://intentd-nats.<ns>.svc:4222` | chart defaults |
 | `intentd-migrate-tenant`, `intentd-migrate-accounts` | Jobs, pre-install and pre-upgrade hooks | direct Postgres port 5432 | — |
 
@@ -60,6 +61,7 @@ this table, or when a Secret here is unused. Names are
 | `intentd-router-mtls` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:router`, client auth | `tls.crt`, `tls.key`, `ca.crt` | router | `/etc/intentd/mtls` (`INTENTD_ROUTER_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
 | `intentd-server-mtls` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:server` and DNS `intentd-server.internal`, server and client auth | `tls.crt`, `tls.key`, `ca.crt` | servers (listener, peer forwarding, account API client) | `/etc/intentd/mtls` (`INTENTD_SERVER_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
 | `intentd-accounts-internal-tls` | kubernetes.io/tls, internal CA, DNS `intentd-accounts-internal`, `.<ns>.svc`, `.<ns>.svc.cluster.local`, server auth | `tls.crt`, `tls.key`, `ca.crt` | accounts internal listener | `/etc/intentd/mtls` (`INTENTD_ACCOUNTS_INTERNAL_CERT`/`_KEY`/`_CA`); `ca.crt` also `/etc/intentd/internal-ca` |
+| `intentd-repos-mtls` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:repos` and DNS `intentd-repos`, `.<ns>.svc`, `.<ns>.svc.cluster.local`, server auth (`repos.enabled`) | `tls.crt`, `tls.key`, `ca.crt` | repos internal listener | `/etc/intentd/mtls` (`INTENTD_REPOS_TLS_CERT`/`_KEY`/`_CA`) |
 | `intentd-router-cloud-tls` | kubernetes.io/tls, Let's Encrypt DNS-01, `*.<cloud.domain>` | `tls.crt`, `tls.key` | router | `/etc/intentd/cloud-tls` (`INTENTD_ROUTER_CLOUD_CERT`/`_KEY`; reloaded in place) |
 | `intentd-nats-tls` | kubernetes.io/tls, internal CA, DNS `intentd-nats`, `intentd-nats.<ns>.svc`, `*.intentd-nats-headless.<ns>.svc` (and `.cluster.local`) | `tls.crt`, `tls.key`, `ca.crt` | NATS client and cluster ports | NATS chart |
 | `intentd-nats-auth` | Opaque | `auth.conf` | NATS | `/etc/nats-auth/auth.conf`: operator JWT, `resolver: MEMORY`, preloaded account JWT |
@@ -68,7 +70,7 @@ this table, or when a Secret here is unused. Names are
 | `intentd-nats-creds-accounts` | Opaque | `nats.creds` | accounts | `/etc/intentd/nats/nats.creds` (`INTENTD_ACCOUNTS_NATS_CREDS`) |
 | `intentd-server-keyring` | Opaque | `keys`, `active` | servers, router | `keys` staged to `/run/intentd/keyring/keys` at 0400 (`INTENTD_SECRETS_KEYS_FILE`); `active` → `INTENTD_SECRETS_ACTIVE_KEY` |
 | `intentd-accounts-keyring` | Opaque | `keys`, `active` | accounts | `keys` staged to `/run/intentd/accounts-keyring/keys` at 0400 (`INTENTD_ACCOUNTS_KEYS_FILE`); `active` → `INTENTD_ACCOUNTS_ACTIVE_KEY` |
-| `intentd-neki-pooler` | Opaque | `url` | servers, router | `INTENTD_POSTGRES_URL` (port 6432) |
+| `intentd-neki-pooler` | Opaque | `url` | servers, router, repos | `INTENTD_POSTGRES_URL` (port 6432) |
 | `intentd-neki-direct` | Opaque | `url` | tenant migrate Job | `INTENTD_POSTGRES_URL` (port 5432) |
 | `intentd-neki-provisioner` | Opaque | `url` | accounts (`accounts.provisioner`) | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` |
 | `intentd-accounts-db-pooler` | Opaque | `url` | accounts | `INTENTD_ACCOUNTS_DATABASE_URL` (port 6432) |

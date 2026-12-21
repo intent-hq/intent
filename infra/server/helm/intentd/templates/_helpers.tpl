@@ -37,7 +37,7 @@ app.kubernetes.io/name: {{ index . 1 }}
 app.kubernetes.io/instance: {{ $root.Release.Name }}
 {{- end -}}
 
-{{/* The image of one binary: (list . "server"|"router"|"accounts"). */}}
+{{/* The image of one binary: (list . "server"|"router"|"accounts"|"repos"). */}}
 {{- define "intentd.image" -}}
 {{- $root := index . 0 -}}
 {{- $sha := $root.Values.imageSha | default "" -}}
@@ -59,6 +59,18 @@ app.kubernetes.io/instance: {{ $root.Release.Name }}
 
 {{- define "intentd.accountsInternalUrl" -}}
 {{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "accounts-internal")) .Release.Namespace .Values.accounts.internalPort -}}
+{{- end -}}
+
+{{- define "intentd.reposUrl" -}}
+{{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "repos")) .Release.Namespace .Values.repos.port -}}
+{{- end -}}
+
+{{- define "intentd.reposServiceAccountName" -}}
+{{- .Values.repos.serviceAccount.name | default (include "intentd.name" (list . "repos")) -}}
+{{- end -}}
+
+{{- define "intentd.reposRegion" -}}
+{{- .Values.repos.region | default .Values.global.region | default "" -}}
 {{- end -}}
 
 {{/*
@@ -191,5 +203,19 @@ SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
 {{- end -}}
 {{- if and (eq .Values.router.mode "spread") (not .Values.server.forwarding) -}}
 {{- fail "router.mode spread needs server.forwarding: replicas must forward to the holder" -}}
+{{- end -}}
+{{- if .Values.repos.enabled -}}
+{{- if lt (int .Values.repos.terminationGracePeriodSeconds) 30 -}}
+{{- fail "repos.terminationGracePeriodSeconds must be at least 30" -}}
+{{- end -}}
+{{- if and .Values.repos.serviceAccount.roleArn (not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/" .Values.repos.serviceAccount.roleArn)) -}}
+{{- fail (printf "repos.serviceAccount.roleArn must be an IAM role ARN, got %q" .Values.repos.serviceAccount.roleArn) -}}
+{{- end -}}
+{{- if and .Values.repos.tenantRoleArn (not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/" .Values.repos.tenantRoleArn)) -}}
+{{- fail (printf "repos.tenantRoleArn must be an IAM role ARN, got %q" .Values.repos.tenantRoleArn) -}}
+{{- end -}}
+{{- if and .Values.repos.kmsKeyArn (not (regexMatch "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(key|alias)/" .Values.repos.kmsKeyArn)) -}}
+{{- fail (printf "repos.kmsKeyArn must be a KMS key or alias ARN, got %q" .Values.repos.kmsKeyArn) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

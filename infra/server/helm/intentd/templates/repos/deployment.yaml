@@ -1,0 +1,143 @@
+{{- if .Values.repos.enabled }}
+# intentd-repos: central repository service for cloud tenants (A3d).
+# Serves HTTP/2 over internal mTLS (peer role urn:intent:peer:repos) to
+# intentd-server pods only, caches git packs on a local ephemeral volume,
+# and assumes a per-tenant STS role (session tag tenant=<id>) for S3.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "intentd.name" (list . "repos") }}
+  labels:
+    {{- include "intentd.labels" (list . "intentd-repos") | nindent 4 }}
+  annotations:
+    {{- include "intentd.reloadOn" (list . "repos-mtls" "neki-pooler") | nindent 4 }}
+spec:
+  replicas: {{ .Values.repos.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "intentd.selectorLabels" (list . "intentd-repos") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "intentd.labels" (list . "intentd-repos") | nindent 8 }}
+    spec:
+      {{- include "intentd.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "intentd.reposServiceAccountName" . }}
+      # IRSA injects its own projected aws-iam-token volume; no K8s API token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.repos.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-repos") | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "intentd.selectorLabels" (list . "intentd-repos") | nindent 14 }}
+      containers:
+        - name: intentd-repos
+          image: {{ include "intentd.image" (list . "repos") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: internal
+              containerPort: {{ .Values.repos.port }}
+            - name: health
+              containerPort: {{ .Values.repos.healthPort }}
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # Uses the shared pooler Secret until a dedicated least-privilege
+            # repos DB role secret is provisioned (design §6.2).
+            - name: INTENTD_POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "intentd.secretName" (list . "neki-pooler") }}
+                  key: url
+            - name: INTENTD_REPOS_LISTEN
+              value: 0.0.0.0:{{ .Values.repos.port }}
+            - name: INTENTD_REPOS_HEALTH_LISTEN
+              value: 0.0.0.0:{{ .Values.repos.healthPort }}
+            - name: INTENTD_REPOS_TLS_CERT
+              value: /etc/intentd/mtls/tls.crt
+            - name: INTENTD_REPOS_TLS_KEY
+              value: /etc/intentd/mtls/tls.key
+            - name: INTENTD_REPOS_TLS_CA
+              value: /etc/intentd/mtls/ca.crt
+            - name: INTENTD_REPOS_CACHE_DIR
+              value: /var/cache/intentd-repos
+            {{- with .Values.repos.bucket }}
+            - name: INTENTD_REPOS_S3_BUCKET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with (include "intentd.reposRegion" .) }}
+            - name: INTENTD_REPOS_S3_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.repos.tenantRoleArn }}
+            - name: INTENTD_REPOS_TENANT_ROLE_ARN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.repos.kmsKeyArn }}
+            - name: INTENTD_REPOS_KMS_KEY_ARN
+              value: {{ . | quote }}
+            {{- end }}
+            - name: TMPDIR
+              value: /tmp
+            {{- with .Values.repos.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /ready, port: health}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health, port: health}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.repos.resources | nindent 12 }}
+          volumeMounts:
+            - name: internal-tls
+              mountPath: /etc/intentd/mtls
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache/intentd-repos
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: internal-tls
+          secret:
+            secretName: {{ include "intentd.secretName" (list . "repos-mtls") }}
+            defaultMode: 0440
+        - name: cache
+          emptyDir:
+            sizeLimit: {{ .Values.repos.cacheSizeLimit }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.repos.tmpSizeLimit }}
+      {{- with .Values.repos.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.repos.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

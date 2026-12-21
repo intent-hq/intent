@@ -290,6 +290,20 @@ variable "reloader_chart_version" {
   default     = "2.2.21"
 }
 
+# --- Repository service ------------------------------------------------------
+
+variable "repos_namespace" {
+  description = "Kubernetes namespace where the intentd Helm chart runs intentd-repos (for IRSA trust)."
+  type        = string
+  default     = "intentd"
+}
+
+variable "repos_service_account" {
+  description = "Kubernetes ServiceAccount name for intentd-repos (for IRSA trust)."
+  type        = string
+  default     = "intentd-repos"
+}
+
 variable "extra_tags" {
   description = "Extra tags for every resource."
   type        = map(string)
