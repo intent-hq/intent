@@ -206,6 +206,32 @@ else
   run_make test-changed PG=1
   [[ "$status" -ne 0 && "$stderr" == *"FEATURES=intent-store/postgres"* ]] || fail "$case_name: status $status, stderr: $stderr"
   [[ -z "$planner_log" ]] || fail "$case_name: planner ran: $planner_log"
+  # An exported PG=1 was dropped without a word, so a run reported as
+  # Postgres skipped every Postgres test (intentd#4594).
+  for knob in PG=1 FEATURES=intent-store/postgres LINTS=0; do
+    case_name="test-changed refuses $knob from the environment"
+    export "${knob?}"
+    run_make test-changed
+    unset "${knob%%=*}"
+    [[ "$status" -ne 0 && "$stderr" == *"pass $knob as a make argument"* ]] || fail "$case_name: status $status, stderr: $stderr"
+    [[ -z "$planner_log$scratch_log$cargo_log" ]] || fail "$case_name: work ran: $planner_log$scratch_log$cargo_log"
+  done
+  # replica_two_process_e2e spawns the intentd-router binary, which a plan
+  # for intentd-server alone never builds.
+  router_build="packages/intentd: build -p intentd-router --bin intentd-router --features postgres -j 3"
+  case_name="test-changed PG=1 with the server feature builds the router binary first"
+  run_make test-changed PG=1 FEATURES=intentd-server/postgres BUILD_JOBS=3
+  expect_make_ok
+  [[ "$cargo_log" == *"$router_build" ]] || fail "$case_name: cargo log: '$cargo_log'"
+  [[ "$stdout" == *"builds intentd-router"* ]] || fail "$case_name: no note: $stdout"
+  for args in "FEATURES=intentd-server/postgres BUILD_JOBS=3" "PG=1 FEATURES=intent-store/postgres BUILD_JOBS=3" \
+    "PG=1 FEATURES=intentd-server/postgres DRY_RUN=1 BUILD_JOBS=3"; do
+    case_name="test-changed $args builds no router binary"
+    # shellcheck disable=SC2086 # one make argument per word
+    run_make test-changed $args
+    expect_make_ok
+    [[ "$cargo_log" != *"intentd-router"* ]] || fail "$case_name: cargo log: '$cargo_log'"
+  done
 
   case_name="test-changed recipe passes NO_FAIL_FAST=1 through without announcing it outside DRY_RUN"
   run_make test-changed NO_FAIL_FAST=1
@@ -276,7 +302,7 @@ else
 
   # FEATURES reaches the planner as --features (intentd's changed-tests.sh
   # puts it in the plans of the crates that have it) and the Postgres hint,
-  # as for test-select; an exported FEATURES is ignored there too.
+  # as for test-select; an exported FEATURES fails there too.
   case_name="test-changed recipe passes FEATURES to the planner and the hint"
   run_make test-changed DRY_RUN=1 FEATURES=intentd-server/postgres
   expect_make_ok
@@ -287,12 +313,6 @@ else
   run_make test-changed "FEATURES=intent-store/postgres,a'b"
   expect_make_ok
   expect_planner "--features"$'\n'"intent-store/postgres a'b" "" "" -2 -2 none never
-
-  case_name="test-changed recipe ignores an exported FEATURES"
-  FEATURES=intent-store/postgres run_make test-changed
-  expect_make_ok
-  expect_planner "" "" "" -2 -2 none never
-  [[ "$hint_log" != *"--features"* ]] || fail "$case_name: hint argv was"$'\n'"$hint_log"
 
   case_name="coverage-changed recipe passes FEATURES to the planner"
   run_make coverage-changed DRY_RUN=1 FEATURES=' intentd-server/postgres , '

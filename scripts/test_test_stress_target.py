@@ -196,13 +196,22 @@ class TestStressTargetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         argv = self.stress_call(calls)["runner"]
         self.assertEqual(argv[argv.index("--features") + 1], "a/b c", "commas become spaces")
-        for arguments, env in (((), None), ((), {"FEATURES": "intent-store/postgres"}),
-                               (("FEATURES=",), None), (("FEATURES= , ,",), None)):
+        for arguments, env in (((), None), (("FEATURES=",), None), (("FEATURES= , ,",), None),
+                               ((), {"FEATURES": ""})):
             with self.subTest(arguments=arguments, env=env):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.run_make("E=test(/one/)", *arguments, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("--features", self.stress_call(calls)["runner"])
+        # An exported FEATURES or PG used to be dropped without a word (intentd#4594).
+        self.log.unlink(missing_ok=True)
+        for env in ({"FEATURES": "intent-store/postgres"}, {"PG": "1"}):
+            with self.subTest(env=env):
+                result, _ = self.run_make("E=test(/one/)", env=env)
+                self.assertNotEqual(result.returncode, 0)
+                name, value = next(iter(env.items()))
+                self.assertIn(f"pass {name}={value} as a make argument", result.stderr)
+                self.assertFalse(self.log.exists())
 
     def test_postgres_feature_hint_gets_the_selection_and_never_fails_the_run(self):
         # Without intent-store/postgres a filtered run silently skips the

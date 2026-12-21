@@ -1738,7 +1738,9 @@ class ResumableNextestTests(unittest.TestCase):
                     ([event("ok", "alpha::one$fails")], 0),
                 ],
             )
-            self.assertEqual(harness.execute(make_args(root, plan=plans)), 0)
+            with mock.patch.dict(os.environ):
+                os.environ.pop(gate.POSTGRES_URL_ENV, None)
+                self.assertEqual(harness.execute(make_args(root, plan=plans)), 0)
 
             run_dir = root / "cache" / KEY
             record_dir = run_dir / "changed" / gate.plan_key(gate.split_plans(plans))
@@ -1795,8 +1797,10 @@ class ResumableNextestTests(unittest.TestCase):
             )
             self.assertEqual((latest_attempt(record_dir) / "summary.txt").read_text(), summary + "\n")
             self.assertEqual(
-                harness.output_lines[-2:], [summary, f"[test-changed] record: {latest_attempt(record_dir)}"]
+                harness.output_lines[-3:], ["[test-changed] postgres: off (0 tests need it, 0 ran)",
+                                            summary, f"[test-changed] record: {latest_attempt(record_dir)}"]
             )
+            self.assertEqual(run_record["postgres"], {"on": False, "need": 0, "ran": 0})
             self.assertEqual(
                 gate.load_passed(run_dir / "passed.jsonl"),
                 {("alpha::one", "passes"), ("alpha::one", "fails")},
@@ -5632,6 +5636,34 @@ class StaleExecutableTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertTrue(oldest.exists())
             self.assertTrue(previous.exists())
+
+
+class PostgresReportTests(unittest.TestCase):
+    """A Postgres run that never ran its Postgres tests must say so (intentd#4594)."""
+
+    IDENTITIES = {
+        "executed-passed": [["intentd-server::replica_two_process_e2e", "router_takeover::takes_over"],
+                            ["intent-store", "postgres::lease::claims"],
+                            ["intent-store::postgres_backend_lint", "lint"],
+                            ["intent-core", "postgres::not_the_store"]],
+        "resumed-passed": [["intent-store::postgres_backend", "parity::notes"]],
+        "failed": [["intentd-router::routing", "routes"]],
+        "ignored": [["intent-accounts::sign_in", "slow"]],
+        "unfinished": [["intent-store::postgres_neki", "branches"]],
+    }
+
+    def test_counts_the_gated_tests_and_those_that_ran_against_postgres(self):
+        cases = (({gate.POSTGRES_URL_ENV: "postgres://scratch"}, {"on": True, "need": 6, "ran": 3},
+                  "[test-select] postgres: on (6 tests need it, 3 ran)"),
+                 ({gate.POSTGRES_URL_ENV: ""}, {"on": False, "need": 6, "ran": 0},
+                  "[test-select] postgres: off (6 tests need it, 0 ran)"),
+                 ({}, {"on": False, "need": 6, "ran": 0},
+                  "[test-select] postgres: off (6 tests need it, 0 ran)"))
+        for env, expected, line in cases:
+            with self.subTest(env=env):
+                report = gate.postgres_report(self.IDENTITIES, env)
+                self.assertEqual(report, expected)
+                self.assertEqual(gate.postgres_line("test-select", report), line)
 
 
 if __name__ == "__main__":

@@ -1382,7 +1382,7 @@ class MakeTargetTests(unittest.TestCase):
 
     def test_exported_values_are_ignored(self):
         argv = self.run_make(env={"E": "test(/x/)", "PR": "1", "BRANCH": "main", "RUN": "1", "BASE": "x",
-                                  "COUNT": "5", "PG": "1", "KEEP": "1"})["argv"]
+                                  "COUNT": "5", "KEEP": "1"})["argv"]
         for flag in ("--filterset", "--pr", "--branch", "--run", "--base"):
             self.assertEqual(self.value(argv, flag), "", flag)
         self.assertNotIn("--stress-arg", argv)

@@ -1127,6 +1127,12 @@ test-changed: ensure-intentd-submodule ## Run only the Rust tests the intentd br
 	fi
 	@$(HERMETIC_PREFLIGHT)
 	@$(PG_HINT_ENV)$(POSTGRES_STORE_HINT)$(TEST_SELECT_FEATURES) || true
+	@$(if $(PG_BUILDS_ROUTER),if [ -n "$(DRY_RUN)" ] && [ "$(DRY_RUN)" != 0 ]; then \
+		echo "[test-changed] DRY_RUN: $(PG_ROUTER_NOTE) would build intentd-router first"; \
+	else \
+		echo "$(PG_ROUTER_NOTE) builds intentd-router first: replica_two_process_e2e spawns it"; \
+		cd "$(INTENTD_DIR)" && cargo build -p intentd-router --bin intentd-router --features postgres -j '$(BUILD_JOBS)'; \
+	fi,:)
 	@INTENTD_DIR="$(INTENTD_DIR)" BASE="$(BASE)" DRY_RUN="$(DRY_RUN)" \
 		BUILD_JOBS="$(BUILD_JOBS)" TEST_THREADS="$(TEST_THREADS)" \
 		GATE_REPO_ROOT="$(CURDIR)" GATE_CACHE_DIR="$(GATE_CACHE_DIR)" \
@@ -1200,19 +1206,41 @@ fe-verify-changed: ensure-fe-submodule ensure-fe-toolchain ## Run only the front
 # with them, e.g. FEATURES=intent-store/postgres for the Postgres store tests,
 # which compile to empty binaries without it. A filter that selects no runnable
 # test fails either target; the runner validates the list. Like E, only a
-# make-line or makefile FEATURES counts: an exported one is ignored.
+# make-line or makefile FEATURES counts: an exported one fails the run.
 # test-changed and coverage-changed hand FEATURES to intentd's changed-tests.sh
 # as --features: it joins the plans of the crates that have each feature, and a
 # plan whose targets all build empty without a feature that is off fails before
 # running, naming the FEATURES value to use
 # (FEATURES=intentd-server/postgres for the orchestrator's tests).
 TEST_SELECT_E = $(subst ','\'',$(value E))
+# PG, FEATURES and LINTS count only as make arguments. These targets used to
+# drop an exported one without a word, so `PG=1 make test-changed` reported
+# 20,281 passes "on Postgres" with no Postgres test run (intentd#4594); now
+# they fail and name the make argument. Other targets still ignore them.
+MAKE_ARGUMENT_GOALS := test-select test-stress test-changed coverage-changed flake-triage
+MAKE_ARGUMENT_GOAL = $(firstword $(filter $(MAKE_ARGUMENT_GOALS),$(MAKECMDGOALS)))
+ifneq ($(MAKE_ARGUMENT_GOAL),)
+MAKE_ARGUMENT_FROM_ENV := $(firstword $(foreach v,PG FEATURES LINTS,$(if $(findstring environment,$(origin $(v))),$(if $(strip $($(v))),$(v)))))
+ifneq ($(MAKE_ARGUMENT_FROM_ENV),)
+$(error $(MAKE_ARGUMENT_FROM_ENV) came from the environment, which make $(MAKE_ARGUMENT_GOAL) does not read: pass $(MAKE_ARGUMENT_FROM_ENV)=$(strip $($(MAKE_ARGUMENT_FROM_ENV))) as a make argument (make $(MAKE_ARGUMENT_GOAL) $(MAKE_ARGUMENT_FROM_ENV)=$(strip $($(MAKE_ARGUMENT_FROM_ENV))) ...) and unset the exported one)
+endif
+endif
 ifneq ($(findstring environment,$(origin FEATURES)),)
 FEATURES :=
 endif
 # Commas become spaces, so FEATURES=' , ' is no features rather than a bad list.
 COMMA := ,
-TEST_SELECT_FEATURES_LIST = $(strip $(subst $(COMMA), ,$(FEATURES)))
+FEATURES_GIVEN = $(strip $(subst $(COMMA), ,$(FEATURES)))
+# replica_two_process_e2e (intentd-server) spawns the intentd-router binary,
+# which builds only with intentd-router/postgres: without it 11 tests failed
+# under PG=1 with "intentd-router binary not found". test-select and
+# test-stress (--workspace) add the feature; test-changed's per-crate plans
+# never build that binary, so it builds it first.
+PG_ADDS_ROUTER = $(if $(PG_ON),$(if $(filter intentd-server/postgres,$(FEATURES_GIVEN)),$(if $(filter intentd-router/postgres postgres,$(FEATURES_GIVEN)),,1)))
+PG_BUILDS_ROUTER = $(if $(PG_ON),$(filter intentd-server/postgres postgres,$(FEATURES_GIVEN)))
+PG_ROUTER_NOTE = [$@] PG=1 with $(firstword $(PG_BUILDS_ROUTER))
+PG_ROUTER_ADD_NOTE = $(if $(PG_ADDS_ROUTER),echo "$(PG_ROUTER_NOTE) adds intentd-router/postgres: replica_two_process_e2e spawns the intentd-router binary",:)
+TEST_SELECT_FEATURES_LIST = $(FEATURES_GIVEN)$(if $(PG_ADDS_ROUTER), intentd-router/postgres)
 TEST_SELECT_FEATURES = $(if $(TEST_SELECT_FEATURES_LIST), --features '$(subst ','\'',$(TEST_SELECT_FEATURES_LIST))')
 unexport E FEATURES
 # test-changed's fallback hands FEATURES on inside single quotes; the shown
@@ -1294,6 +1322,7 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	@$(HERMETIC_PREFLIGHT)
 	@$(SCCACHE_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
+	@$(PG_ROUTER_ADD_NOTE)
 	@lints=; $(if $(filter 0,$(strip $(LINTS))),,lints=$$($(SOURCE_LINT_SELECTION)) || exit $$?;) \
 	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		$${lints:+--extra-filterset "$$lints"}
@@ -1418,6 +1447,7 @@ test-stress: ensure-intentd-submodule | check-transfer-fixture ## Repeat the Rus
 	@$(HERMETIC_PREFLIGHT)
 	@$(SCCACHE_PREFLIGHT)
 	@$(PG_HINT_ENV)$(TEST_SELECT_HINT) || true
+	@$(PG_ROUTER_ADD_NOTE)
 	@$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-stress --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		--stress-count '$(COUNT)' --load '$(strip $(LOAD))'$(if $(strip $(LOAD_CPUS)), --load-cpus '$(strip $(LOAD_CPUS))')$(if $(strip $(LOAD_CORES)), --load-cores '$(strip $(LOAD_CORES))') \
 		--stall '$(strip $(STALL))'$(if $(strip $(STALL_MS)), --stall-ms '$(strip $(STALL_MS))')$(if $(strip $(STALL_EVERY_MS)), --stall-every-ms '$(strip $(STALL_EVERY_MS))') \
