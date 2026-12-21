@@ -1,0 +1,221 @@
+# Plan-time checks for the repository service infrastructure (repos.tf):
+# S3 bucket hardening, TLS-only and VPC-endpoint-only bucket policy, KMS key
+# with rotation and Bucket Keys, S3 gateway VPC endpoint, and the two-role
+# IRSA -> repos-tenant STS session-tag IAM boundary.
+
+mock_provider "aws" {
+  mock_data "aws_availability_zones" {
+    defaults = {
+      names    = ["us-east-2a", "us-east-2b", "us-east-2c"]
+      zone_ids = ["use2-az1", "use2-az2", "use2-az3"]
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition  = "aws"
+      dns_suffix = "amazonaws.com"
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111111111111"
+      arn        = "arn:aws:iam::111111111111:role/plan"
+    }
+  }
+
+  mock_data "aws_iam_session_context" {
+    defaults = {
+      issuer_arn = "arn:aws:iam::111111111111:role/plan"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      name   = "us-east-2"
+      region = "us-east-2"
+    }
+  }
+}
+
+mock_provider "helm" {}
+mock_provider "tls" {}
+mock_provider "time" {}
+mock_provider "null" {}
+mock_provider "cloudinit" {}
+
+variables {
+  environment                            = "staging"
+  cloud_zone_name                        = "staging.intentapp.dev"
+  accounts_zone_name                     = "staging.intentapp.dev"
+  cloud_domain                           = "cloud.staging.intentapp.dev"
+  accounts_domain                        = "accounts.staging.intentapp.dev"
+  accounts_server_keepalive_idle_seconds = 75
+  cluster_admin_principal_arns           = ["arn:aws:iam::111111111111:role/intent-admin"]
+}
+
+run "repos_bucket_kms_endpoint_and_iam" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.repos
+    override_during = plan
+    values = {
+      id  = "intent-staging-repos"
+      arn = "arn:aws:s3:::intent-staging-repos"
+    }
+  }
+
+  override_resource {
+    target          = aws_kms_key.repos
+    override_during = plan
+    values = {
+      arn = "arn:aws:kms:us-east-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+    }
+  }
+
+  override_resource {
+    target          = aws_vpc_endpoint.s3
+    override_during = plan
+    values = {
+      id = "vpce-0123456789abcdef0"
+    }
+  }
+
+  override_resource {
+    target          = aws_iam_role.repos_tenant
+    override_during = plan
+    values = {
+      arn = "arn:aws:iam::111111111111:role/intent-staging-repos-tenant"
+    }
+  }
+
+  override_module {
+    target          = module.repos_irsa
+    override_during = plan
+    outputs = {
+      arn  = "arn:aws:iam::111111111111:role/intent-staging-repos"
+      name = "intent-staging-repos"
+    }
+  }
+
+  assert {
+    condition     = aws_s3_bucket.repos.bucket == "intent-staging-repos"
+    error_message = "Bucket name must be intent-<env>-repos."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.repos.block_public_acls &&
+      aws_s3_bucket_public_access_block.repos.block_public_policy &&
+      aws_s3_bucket_public_access_block.repos.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.repos.restrict_public_buckets
+    )
+    error_message = "All four S3 public access block settings must be enabled."
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_ownership_controls.repos.rule).object_ownership == "BucketOwnerEnforced"
+    error_message = "Bucket ownership must be BucketOwnerEnforced."
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_versioning.repos.versioning_configuration).status == "Enabled"
+    error_message = "Bucket versioning must be Enabled."
+  }
+
+  assert {
+    condition     = aws_kms_key.repos.enable_key_rotation == true
+    error_message = "KMS key rotation must be enabled."
+  }
+
+  assert {
+    condition = (
+      one(aws_s3_bucket_server_side_encryption_configuration.repos.rule).bucket_key_enabled == true &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.repos.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+    )
+    error_message = "Bucket must use SSE-KMS with S3 Bucket Keys enabled."
+  }
+
+  assert {
+    condition = anytrue([
+      for r in aws_s3_bucket_lifecycle_configuration.repos.rule :
+      r.status == "Enabled" &&
+      length(r.noncurrent_version_expiration) == 1 &&
+      one(r.noncurrent_version_expiration).noncurrent_days == 7
+    ])
+    error_message = "Lifecycle must expire noncurrent versions after 7 days."
+  }
+
+  assert {
+    condition = (
+      aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" &&
+      aws_vpc_endpoint.s3.service_name == "com.amazonaws.us-east-2.s3"
+    )
+    error_message = "S3 VPC endpoint must be a Gateway endpoint in the stack region."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      s.Effect == "Deny" &&
+      try(s.Condition.Bool["aws:SecureTransport"], "") == "false"
+    ])
+    error_message = "Bucket policy must deny non-TLS requests (aws:SecureTransport == false)."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_s3_bucket_policy.repos.policy).Statement :
+      s.Effect == "Deny" &&
+      contains(keys(try(s.Condition.StringNotEquals, {})), "aws:SourceVpce")
+    ])
+    error_message = "Bucket policy must deny requests outside the S3 VPC endpoint."
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement) == 1 &&
+      toset(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Action) == toset(["sts:AssumeRole", "sts:TagSession"]) &&
+      jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Effect == "Allow" &&
+      try(jsondecode(aws_iam_role_policy.repos_assume_tenant.policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant"], "") == "?*"
+    )
+    error_message = "Base IRSA role may only call sts:AssumeRole and sts:TagSession with a tenant session tag."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
+      s.Effect == "Allow" &&
+      toset(s.Action) == toset(["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]) &&
+      alltrue([for r in tolist(s.Resource) : endswith(r, "/tenants/$${aws:PrincipalTag/tenant}/*")])
+    ])
+    error_message = "repos-tenant must scope S3 object access to tenants/$${aws:PrincipalTag/tenant}/*."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
+      s.Effect == "Allow" &&
+      toset(s.Action) == toset(["s3:ListBucket"]) &&
+      try(s.Condition.StringLike["s3:prefix"], "") == "tenants/$${aws:PrincipalTag/tenant}/*"
+    ])
+    error_message = "repos-tenant must scope s3:ListBucket to prefix tenants/$${aws:PrincipalTag/tenant}/*."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.repos_tenant.policy).Statement :
+      s.Effect == "Allow" &&
+      toset(s.Action) == toset(["kms:GenerateDataKey", "kms:Decrypt"])
+    ])
+    error_message = "repos-tenant must allow kms:GenerateDataKey and kms:Decrypt on the bucket KMS key."
+  }
+}
