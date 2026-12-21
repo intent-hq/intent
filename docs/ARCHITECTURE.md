@@ -2494,7 +2494,7 @@ claimed); every static entry point opens `SelfHosted`.
 | Membership, invites, pairing, server tokens, host-path reads, server-only execution (`CLOUD_TENANT_REFUSED_METHODS`) | `-32003` with `data.code: "cloud-managed"`, before any handler runs |
 | `terminal.create`, `script.start`, `script.run`, `script.restart`, `host.exec`, `host.execStream` | Served when the workspace has a machine home; `cloud-managed` only where they would run on the server host |
 | Repository setup and archive scripts | Never run on the server host |
-| Head checkouts: a repository `workspace.create` with no machine or sandbox home, reviving a retired checkout with no home | `cloud-managed` before anything is written; a chat-only create is not a checkout |
+| Head checkouts: a repository `workspace.create` with no machine or sandbox home, reviving a retired checkout with no home, a `workspace.import.commit` whose archive carries a repository | `cloud-managed` before anything is written; a chat-only create is not a checkout |
 | `sourceControl.checkout.warm` | Checks the selection, fills no server cache, answers `cached: false` |
 | `githubUrl` of a create with a home | The server's hub clone admits only `https` URLs that do not reach the server's own network |
 | `app.network.fetch` with `allowPrivateNet` | The grant is ignored |

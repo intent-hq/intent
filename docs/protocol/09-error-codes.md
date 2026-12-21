@@ -182,8 +182,9 @@ host. `terminal.create`, `script.start`, `script.run`, `script.restart`,
 home and refused with `cloud-managed` only where they would run on the server
 host. A repository workspace needs a machine or sandbox home too: a
 `workspace.create` that names a repository, folder or path without one, and
-the revive of a retired checkout without one, are refused with
-`cloud-managed` before anything is written. On the server, a create with an
+the revive of a retired checkout without one, and a `workspace.import.commit`
+whose archive carries a repository, are refused with `cloud-managed` before
+anything is written. On the server, a create with an
 empty machine list fails first with `placement-unavailable` reason
 `no-agent-machine`. A chat-only create names no repository and is not
 refused for this reason. Clients must not offer these actions on a cloud tenant; a
