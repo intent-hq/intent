@@ -3745,6 +3745,48 @@ pick a smaller size or change the Vercel plan; a refusal for the team's
 allocation rate) is `rate`. The [session cap](#vercel-stop-and-resume) is
 not an error.
 
+##### Diagnose a stuck runner
+
+When agents on a machine do not start, ask the live machine what it waits
+on. No restart is needed, and no log reading:
+
+```sh
+intentd status            # on the machine: the runnerWaits block
+intentd call system.status | jq .runnerWaits
+```
+
+`system.status.runnerWaits` ([§5.7](../05-method-catalog.md#systemstatus--runner-waits-additive))
+has one entry per backend the machine runs agents for. Read it in this
+order:
+
+1. **`launches`**: each launch whose agent has not started, longest waiting
+   first. `waitedMs` counts from the launch frame, `stageMs` from the start
+   of `stage`. The stage says what the launch waits for:
+   - `checkoutRemoval`: the removal of the agent's previous checkout (a bind
+     sweep or a final stop).
+   - `reclaim`: idle local agents being stopped to free a slot.
+   - `homeLock`: another operation on the agent's home. Find the home in
+     `homeLocks` to see which one.
+   - `homeSetup`: the home's setup script.
+   - `checkout`: the agent's own checkout (fetches, the caches' lock, its
+     setup script). See `cacheLock`.
+   - `provider`: the provider process and its ACP session.
+2. **`homeLocks`**: each home lock held or waited for. `holder.op` is the
+   operation that holds it (`open`, `reopen`, `push`, `stop`, `purge`, or
+   `removePartialCheckout` after an open that did not finish) and
+   `holder.heldMs` how long. `waiters` are the operations waiting behind it.
+   `lock: "stop"` is the separate one-stop-at-a-time lock of a home.
+3. **`cacheLock`**: the machine's checkout caches' lock, when held or waited
+   for, with the git operation that holds it (`checkout`, `seed`,
+   `checkout_modules`, `prune`, `remove`, ...).
+
+A holder with a large `heldMs` is the cause; the waiters and the launches
+behind it are the effect. For example, an `open` that holds a home for
+14 minutes with a `reopen` waiting and a launch in `homeLock` means the
+home's fresh checkout stalled, and the launch waits for it. The machine log
+has the detail of that operation (search for the home id). An empty entry
+means nothing is in flight for that backend.
+
 ##### Link traffic capture
 
 The owner can record the frames of this daemon's

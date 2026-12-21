@@ -580,6 +580,49 @@ The `system.status` result additionally counts the live daemon-to-daemon links o
 - Follows the **presence-detection convention**: a daemon that implements it always serves the object; older daemons **omit** `remoteLinks` (never `null`). Clients must detect it by **presence**, not by protocol version.
 - The per-agent memory of agents run for a backend is on `agent.memoryUsage` (§5.5), tagged `remoteOwner`.
 
+#### `system.status` — runner waits (additive)
+
+On a machine that runs agents for backends ([remote machines](./methods/nodes.md#daemon-to-daemon-remote-machines)), the `system.status` result additionally says what each backend's runner waits on now. [Diagnose a stuck runner](./methods/nodes.md#diagnose-a-stuck-runner) says how to read it.
+
+```jsonc
+{
+  "runnerWaits": [
+    {
+      "backend": "Studio",                 // the backend's name
+      "launches": [                        // launches not started yet, longest waiting first
+        {
+          "agentId": "agent-1",
+          "workspaceId": "ws-1",
+          "stage": "homeLock",             // checkoutRemoval | reclaim | homeLock | homeSetup | checkout | provider
+          "homeId": "home-1",              // only for an agent in a workspace home
+          "waitedMs": 840000,              // since the launch arrived
+          "stageMs": 840000                // since it entered `stage`
+        }
+      ],
+      "homeLocks": [                       // home locks held or waited for
+        {
+          "homeId": "home-1",
+          "lock": "home",                  // home (open, reopen, push, stop, purge) | stop (one stop at a time)
+          "holder": { "op": "open", "heldMs": 842000 },
+          "waiters": [{ "op": "reopen", "waitedMs": 840000 }]
+        }
+      ],
+      "cacheLock": {                       // the checkout caches' lock, only while held or waited for
+        "holder": { "op": "seed", "heldMs": 1200 },
+        "waiters": []
+      }
+    }
+  ]
+  // ...existing status fields (running, listenMode, transports, port, ...)
+}
+```
+
+- `runnerWaits` has one entry per backend linked to this machine now, sorted by `backend`; `[]` when none is linked. Omitted on a daemon that cannot run agents for backends.
+- `holder` is omitted while a lock is free and only waited for (a moment between holders). `waiters` are longest waiting first.
+- `op` and `stage` values are diagnostic names, not a closed set: clients show them as text.
+- Administrator-only: a collaborator's `system.status` omits it.
+- Follows the **presence-detection convention**: older daemons **omit** `runnerWaits` (never `null`).
+
 #### `system.gitCredential` (UDS-only, v2.5)
 
 Resolves the daemon-managed GitHub credential for the `intentd git-credential` helper (monorepo#884): the daemon-spawned children (PTY terminals, agent provider shells) run the helper as a github.com-scoped git credential helper, and the helper fetches the credential from the daemon over UDS on demand — no token bytes in child environments.
