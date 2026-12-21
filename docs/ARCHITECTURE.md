@@ -2501,7 +2501,7 @@ claimed); every static entry point opens `SelfHosted`.
 | `sourceControl.checkout.warm` | Checks the selection, fills no server cache, answers `cached: false` |
 | `githubUrl` of a create with a home | The server's hub clone admits only `https` URLs that do not reach the server's own network |
 | `app.network.fetch` with `allowPrivateNet` | The grant is ignored |
-| `plugin.install`, `plugin.update`, `plugin.uninstall`, `plugin.toggle` | `cloud-managed` (in `CLOUD_TENANT_REFUSED_METHODS`, and refused again in the services): the plugin folder is the server process's own, shared by every tenant. `plugin.list` answers `{ plugins: [] }`. Per-tenant plugin storage is a follow-up |
+| `plugin.install`, `plugin.update`, `plugin.uninstall`, `plugin.toggle` | `cloud-managed` (in `CLOUD_TENANT_REFUSED_METHODS`, and refused again in the services): the plugin folder is the server process's own, shared by every tenant. `plugin.list` answers `{ plugins: [] }`. Plugins return for cloud tenants after MVP, with per-tenant storage |
 | Local agents, stdio MCP servers | Already off on every server tenant |
 
 The golden `intent-transport/tests/goldens/cloud_tenant_methods.txt` gives
