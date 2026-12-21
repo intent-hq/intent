@@ -74,6 +74,9 @@ this table, or when a Secret here is unused. Names are
 | `intentd-accounts-db-pooler` | Opaque | `url` | accounts | `INTENTD_ACCOUNTS_DATABASE_URL` (port 6432) |
 | `intentd-accounts-db-direct` | Opaque | `url` | accounts migrate Job | `INTENTD_ACCOUNTS_DATABASE_URL` (port 5432) |
 | `intentd-accounts-oauth` | Opaque | `INTENTD_ACCOUNTS_GITHUB_CLIENT_ID`, `INTENTD_ACCOUNTS_GITHUB_CLIENT_SECRET`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_ID`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_SECRET` | accounts | `envFrom` |
+| `intentd-internal-ca` | kubernetes.io/tls, the private CA key pair (Secrets Manager `internal-ca`) | `tls.crt`, `tls.key` | cert-manager Issuer `intentd-internal-ca` | not mounted by workloads; signs every internal leaf |
+| `intentd-role-test-norole` | kubernetes.io/tls, internal CA, no SAN URI (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/norole`; must be refused at the handshake |
+| `intentd-role-test-unknown` | kubernetes.io/tls, internal CA, SAN URI `urn:intent:peer:admin` (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/unknown`; must be refused at the handshake |
 | `intentd-ghcr-pull` | kubernetes.io/dockerconfigjson | `.dockerconfigjson` | every pod (only with `secrets.ghcrPull.enabled`) | `imagePullSecrets` |
 <!-- secret-contract:end -->
 
