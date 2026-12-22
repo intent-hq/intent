@@ -320,12 +320,13 @@ work on the server host answer `-32003` with `data.code: "cloud-managed"`
 workspace needs a machine or sandbox home: the server makes no head checkout
 for a cloud tenant without one, and `sourceControl.checkout.warm` fills no
 cache ahead of the create (it answers `cached: false`). With the central
-repository service (prepared; see
+repository service (see
 [The home checkout](./methods/nodes.md#the-home-checkout) and
 [Repository service errors](./09-error-codes.md#repository-service-errors)),
 the hub for a workspace with a home is the repository service and the server
-keeps no repository cache or read-only mirror on its disk (until that service
-is deployed, the server still keeps a repository cache and a read-only mirror).
+keeps no repository cache or read-only mirror on its disk (a cloud server
+without `INTENTD_REPOS_URL` fails closed with `cloud-managed`, with no local
+disk fallback).
 Attachments, note assets, published files, app bundles and script output
 snapshots are stored in object storage, not on the server's disk (prepared; see
 [Cloud tenant storage](./methods/files-terminal-browser.md#cloud-tenant-storage-prepared)
