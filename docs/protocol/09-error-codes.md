@@ -198,7 +198,7 @@ refused for this reason. Clients must not offer these actions on a cloud tenant;
 `cloud-managed` refusal is not a permission problem the user can fix in the
 tenant. Self-hosted, paired and desktop connections never see this code.
 
-### Repository service errors *(prepared)*
+### Repository service errors
 
 Cloud tenants whose repositories are served by the central repository service
 (`intentd-repos`; see

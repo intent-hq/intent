@@ -322,7 +322,7 @@ for a cloud tenant without one, and `sourceControl.checkout.warm` fills no
 cache ahead of the create (it answers `cached: false`). With the central
 repository service (prepared; see
 [The home checkout](./methods/nodes.md#the-home-checkout) and
-[Repository service errors](./09-error-codes.md#repository-service-errors-prepared)),
+[Repository service errors](./09-error-codes.md#repository-service-errors)),
 the hub for a workspace with a home is the repository service and the server
 keeps no repository cache or read-only mirror on its disk (until that service
 is deployed, the server still keeps a repository cache and a read-only mirror).
