@@ -1,6 +1,7 @@
 # Shared per-tenant object storage (intent-<env>-objects), encryption, network
-# path, and central repository service (intentd-repos) per-tenant IAM boundary
-# (A3d design §7, shared across object kinds under tenants/<tenant>/<kind>/...).
+# path, and per-tenant IAM boundaries for intentd-repos (A3d design §7) and
+# intentd-server (A7 design §5), sharing tenants/<tenant>/<kind>/... in one
+# bucket with disjoint kind prefixes.
 #
 # - Bucket intent-<env>-objects: private, BucketOwnerEnforced, versioned,
 #   SSE-KMS with S3 Bucket Keys, 7-day noncurrent-version retention, and a
@@ -16,6 +17,12 @@
 #   tenants/${aws:PrincipalTag/tenant}/repos/* (cannot reach other kinds in the
 #   shared bucket) and grants kms:GenerateDataKey + kms:Decrypt on the bucket
 #   KMS key via S3.
+# - Two-role IRSA boundary for intentd-server: the intentd-server ServiceAccount
+#   assumes a base role whose only permission is sts:AssumeRole + sts:TagSession
+#   on server-tenant with the same tenant session tag conditions. server-tenant
+#   scopes S3 object access and ListBucket strictly to
+#   tenants/${aws:PrincipalTag/tenant}/{attachments,note-assets,apps,script-output}/*
+#   (cannot reach repos/) and grants kms:GenerateDataKey + kms:Decrypt via S3.
 
 moved {
   from = aws_kms_key.repos
@@ -317,6 +324,144 @@ resource "aws_iam_role_policy" "repos_tenant" {
         Condition = {
           StringLike = {
             "s3:prefix" = "tenants/$${aws:PrincipalTag/tenant}/repos/*"
+          }
+        }
+      },
+      {
+        Sid    = "BucketKey"
+        Effect = "Allow"
+        Action = [
+          "kms:GenerateDataKey",
+          "kms:Decrypt",
+        ]
+        Resource = [aws_kms_key.objects.arn]
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = "s3.${var.region}.amazonaws.com"
+          }
+        }
+      },
+    ]
+  })
+}
+
+# --- Server IRSA base role and per-tenant STS role (A7 §5) -------------------
+# Same two-role pattern as repos above, scoped strictly to the four server
+# object kinds (attachments, note-assets, apps, script-output) with no access
+# to repos/.
+
+module "server_irsa" {
+  source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
+  version = "6.12.0"
+
+  name = "${local.name}-server"
+
+  oidc_providers = {
+    this = merge(local.oidc_provider, {
+      namespace_service_accounts = ["${var.server_namespace}:${var.server_service_account}"]
+    })
+  }
+
+  create_policy = false
+}
+
+resource "aws_iam_role" "server_tenant" {
+  name                 = "${local.name}-server-tenant"
+  max_session_duration = 3600
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "AllowServerBaseRoleWithTenantTag"
+        Effect = "Allow"
+        Principal = {
+          AWS = module.server_irsa.arn
+        }
+        Action = [
+          "sts:AssumeRole",
+          "sts:TagSession",
+        ]
+        Condition = {
+          StringLike = {
+            "aws:RequestTag/tenant" = "?*"
+          }
+          StringNotLike = {
+            "aws:RequestTag/tenant" = ["*/*", "*..*"]
+          }
+          "ForAllValues:StringEquals" = {
+            "aws:TagKeys" = ["tenant"]
+          }
+        }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "server_assume_tenant" {
+  name = "${local.name}-server-assume-tenant"
+  role = module.server_irsa.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "AssumeServerTenantRole"
+        Effect   = "Allow"
+        Action   = ["sts:AssumeRole", "sts:TagSession"]
+        Resource = aws_iam_role.server_tenant.arn
+        Condition = {
+          StringLike = {
+            "aws:RequestTag/tenant" = "?*"
+          }
+          StringNotLike = {
+            "aws:RequestTag/tenant" = ["*/*", "*..*"]
+          }
+          "ForAllValues:StringEquals" = {
+            "aws:TagKeys" = ["tenant"]
+          }
+        }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "server_tenant" {
+  name = "${local.name}-server-tenant-s3-kms"
+  role = aws_iam_role.server_tenant.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "TenantServerObjects"
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:AbortMultipartUpload",
+        ]
+        Resource = [
+          "${aws_s3_bucket.objects.arn}/tenants/$${aws:PrincipalTag/tenant}/attachments/*",
+          "${aws_s3_bucket.objects.arn}/tenants/$${aws:PrincipalTag/tenant}/note-assets/*",
+          "${aws_s3_bucket.objects.arn}/tenants/$${aws:PrincipalTag/tenant}/apps/*",
+          "${aws_s3_bucket.objects.arn}/tenants/$${aws:PrincipalTag/tenant}/script-output/*",
+        ]
+      },
+      {
+        Sid      = "TenantServerListBucket"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.objects.arn]
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "tenants/$${aws:PrincipalTag/tenant}/attachments/*",
+              "tenants/$${aws:PrincipalTag/tenant}/note-assets/*",
+              "tenants/$${aws:PrincipalTag/tenant}/apps/*",
+              "tenants/$${aws:PrincipalTag/tenant}/script-output/*",
+            ]
           }
         }
       },

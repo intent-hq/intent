@@ -32,6 +32,8 @@ spec:
         {{- include "intentd.cloudConfigChecksum" . | nindent 8 }}
     spec:
       {{- include "intentd.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "intentd.serverServiceAccountName" . }}
+      # IRSA injects its own projected aws-iam-token volume; no K8s API token.
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
@@ -120,6 +122,22 @@ spec:
             {{- if .Values.repos.enabled }}
             - name: INTENTD_REPOS_URL
               value: {{ include "intentd.reposUrl" . | quote }}
+            {{- end }}
+            {{- with .Values.server.objects.bucket }}
+            - name: INTENTD_OBJECTS_S3_BUCKET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with (include "intentd.serverObjectsRegion" .) }}
+            - name: INTENTD_OBJECTS_S3_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.objects.tenantRoleArn }}
+            - name: INTENTD_OBJECTS_TENANT_ROLE_ARN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.objects.kmsKeyArn }}
+            - name: INTENTD_OBJECTS_KMS_KEY_ARN
+              value: {{ . | quote }}
             {{- end }}
             {{- if include "intentd.natsOn" . }}
             - name: INTENTD_NATS_URL

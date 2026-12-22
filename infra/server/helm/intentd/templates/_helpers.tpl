@@ -61,6 +61,16 @@ app.kubernetes.io/instance: {{ $root.Release.Name }}
 {{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "accounts-internal")) .Release.Namespace .Values.accounts.internalPort -}}
 {{- end -}}
 
+{{- define "intentd.serverServiceAccountName" -}}
+{{- .Values.server.serviceAccount.name | default (include "intentd.name" (list . "server")) -}}
+{{- end -}}
+
+{{- define "intentd.serverObjectsRegion" -}}
+{{- if or .Values.server.objects.bucket .Values.server.objects.region -}}
+{{- .Values.server.objects.region | default .Values.global.region | default "" -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "intentd.reposUrl" -}}
 {{- printf "https://%s.%s.svc:%v" (include "intentd.name" (list . "repos")) .Release.Namespace .Values.repos.port -}}
 {{- end -}}
@@ -191,6 +201,15 @@ SSL_CERT_DIR. reqwest in intentd uses webpki roots and is unaffected.
 {{- end -}}
 {{- if lt (int .Values.server.terminationGracePeriodSeconds) 90 -}}
 {{- fail "server.terminationGracePeriodSeconds must be at least 90 (the hand-off on SIGTERM)" -}}
+{{- end -}}
+{{- if and .Values.server.serviceAccount.roleArn (not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/" .Values.server.serviceAccount.roleArn)) -}}
+{{- fail (printf "server.serviceAccount.roleArn must be an IAM role ARN, got %q" .Values.server.serviceAccount.roleArn) -}}
+{{- end -}}
+{{- if and .Values.server.objects.tenantRoleArn (not (regexMatch "^arn:aws[a-z-]*:iam::[0-9]{12}:role/" .Values.server.objects.tenantRoleArn)) -}}
+{{- fail (printf "server.objects.tenantRoleArn must be an IAM role ARN, got %q" .Values.server.objects.tenantRoleArn) -}}
+{{- end -}}
+{{- if and .Values.server.objects.kmsKeyArn (not (regexMatch "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:(key|alias)/" .Values.server.objects.kmsKeyArn)) -}}
+{{- fail (printf "server.objects.kmsKeyArn must be a KMS key or alias ARN, got %q" .Values.server.objects.kmsKeyArn) -}}
 {{- end -}}
 {{- if le (int .Values.accounts.terminationGracePeriodSeconds) (add (int .Values.accounts.preStopSleepSeconds) 20) -}}
 {{- fail "accounts.terminationGracePeriodSeconds must exceed accounts.preStopSleepSeconds plus the 20 s in-flight grace" -}}

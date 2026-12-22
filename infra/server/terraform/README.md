@@ -38,7 +38,7 @@ flowchart LR
 | External Secrets | `addons.tf` | Helm. May read only this stack's secrets |
 | cert-manager | `addons.tf` | Helm, with CRDs. Its IRSA role may write only the `_acme-challenge.<cloud_domain>` TXT record (Route53 DNS-01 for the router's wildcard certificate). The chart's CA Issuer signs the internal mTLS certificates |
 | Reloader | `addons.tf` | Helm. Rolls a Deployment when a Secret named in its `secret.reloader.stakater.com/reload` annotation changes (intentd reads internal certificates and keyrings only at start) |
-| Shared tenant objects S3, KMS, S3 gateway endpoint, repos IRSA | `repos.tf` | Bucket `intent-<env>-objects` (`tenants/<tenant>/<kind>/...`, private, `BucketOwnerEnforced`, versioned, 7-day noncurrent retention, TLS-only + VPC-endpoint-only policy), KMS key with rotation + Bucket Keys, S3 gateway VPC endpoint, and two-role IRSA → `repos-tenant` STS session-tag IAM boundary scoped to `tenants/<tenant>/repos/*` |
+| Shared tenant objects S3, KMS, S3 gateway endpoint, repos & server IRSA | `repos.tf` | Bucket `intent-<env>-objects` (`tenants/<tenant>/<kind>/...`, private, `BucketOwnerEnforced`, versioned, 7-day noncurrent retention, TLS-only + VPC-endpoint-only policy), KMS key with rotation + Bucket Keys, S3 gateway VPC endpoint, two-role IRSA → `repos-tenant` scoped to `repos/*`, and two-role IRSA → `server-tenant` scoped to `{attachments,note-assets,apps,script-output}/*` |
 
 GHCR: the nodes pull over NAT. If the images are private, put a
 `dockerconfigjson` in the `ghcr-pull` secret and reference it from the chart.
@@ -268,10 +268,12 @@ terraform output accounts_target_group_arn   # TargetGroupBinding, port 8080
 terraform output cloud_zone_id               # certs.public.route53.hostedZoneID
 terraform output region                      # global.region (SecretStore, Route53 solver)
 terraform output secrets_manager_prefix      # intent/<environment>, from global.environment
-terraform output objects_bucket_name         # repos.bucket (when repos.enabled=true)
-terraform output objects_kms_key_arn         # repos.kmsKeyArn
+terraform output objects_bucket_name         # repos.bucket, server.objects.bucket
+terraform output objects_kms_key_arn         # repos.kmsKeyArn, server.objects.kmsKeyArn
 terraform output repos_role_arn              # repos.serviceAccount.roleArn
 terraform output repos_tenant_role_arn       # repos.tenantRoleArn
+terraform output server_role_arn             # server.serviceAccount.roleArn
+terraform output server_tenant_role_arn      # server.objects.tenantRoleArn
 ```
 
 The cert-manager and External Secrets roles are attached to those
