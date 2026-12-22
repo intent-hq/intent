@@ -1041,7 +1041,7 @@ gate: check | check-callback-fixture check-transfer-fixture ## Run all local Rus
 test: test-intentd ## Run Rust tests; after interruption use RESUME=1 (GATE_FORCE=1 runs all, NO_FAIL_FAST=1 continues past failures; hides provider CLIs like CI by default on Linux with bwrap, HERMETIC=0 opts out)
 
 test-scripts: ## Run the Python script unit tests (Python 3.10+, no submodules needed)
-	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_shared_build_dir scripts.test_sweep_shared_build_dir scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
+	python3 -S -B -m unittest -v scripts.test_resumable_nextest scripts.test_compact_gate scripts.test_gate_storage scripts.test_rust_test_policy scripts.test_intentd_checkout scripts.test_seed_dev_providers scripts.test_seed_dev_workspaces scripts.test_cleanup_prereleases scripts.test_script_test_target scripts.test_check_changed scripts.test_shared_build_dir scripts.test_sweep_shared_build_dir scripts.test_test_select_target scripts.test_test_stress_target scripts.test_postgres_store_hint scripts.test_scratch_postgres scripts.test_flake_triage scripts.test_nextest_stress scripts.test_required_features scripts.test_host_load scripts.test_watch_capacity scripts.test_intentd_tree_preflight scripts.test_sandbox_shot_target scripts.test_live_rig scripts.test_make_fixture_env scripts.test_run_parallel_suites scripts.test_update_method_goldens scripts.test_update_surface_goldens
 
 # DRY_RUN must never start real work: run every target whose help or recipe
 # mentions DRY_RUN, plus every coverage-*, with DRY_RUN=1 and stub cargo/rustup,
@@ -1199,8 +1199,11 @@ fe-verify-changed: ensure-fe-submodule ensure-fe-toolchain ## Run only the front
 # never reaches Cargo or test processes.
 # FEATURES=<Cargo features> (test-select and test-stress) builds the selection
 # with them, e.g. FEATURES=intent-store/postgres for the Postgres store tests,
-# which compile to empty binaries without it. A filter that selects no runnable
-# test fails either target; the runner validates the list. Like E, only a
+# which compile to empty binaries without it. When E matches a target with
+# Cargo required-features (e.g. intentd::e2e_wss_gitlab_auth requiring
+# repository-test-fixtures), non-Postgres features are enabled automatically
+# before building; an empty run on any still-disabled required-features target
+# fails naming the exact FEATURES=<crate/feature> to rerun with. Like E, only a
 # make-line or makefile FEATURES counts: an exported one fails the run.
 # test-changed and coverage-changed hand FEATURES to intentd's changed-tests.sh
 # as --features: it joins the plans of the crates that have each feature, and a

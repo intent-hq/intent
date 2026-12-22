@@ -4004,6 +4004,84 @@ class FilterSelectionTests(unittest.TestCase):
             self.assertEqual(harness.output_lines[-1],
                              f"[test-select] record: {latest_attempt(record_dir)}")
 
+    def test_filterset_auto_enables_required_features_and_keys_the_record(self):
+        expr = "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)"
+        lints = "binary_id(=intentd::tmp_hygiene_lint)"
+        extra = f"({lints}) - ({expr})"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            intentd = root / "intentd"
+            test_file = intentd / "crates/intentd/tests/e2e_wss_gitlab_auth.rs"
+            test_file.parent.mkdir(parents=True)
+            (intentd / "Cargo.toml").write_text("[workspace]\n")
+            test_file.write_text(
+                "#[tokio::test]\nasync fn gitlab_env_token_is_bound_to_the_configured_host_over_wss() {}\n"
+            )
+            metadata = {
+                "workspace_members": ["intentd 0.0.0"],
+                "packages": [{
+                    "id": "intentd 0.0.0",
+                    "name": "intentd",
+                    "features": {"default": [], "repository-test-fixtures": []},
+                    "targets": [{
+                        "name": "e2e_wss_gitlab_auth",
+                        "kind": ["test"],
+                        "src_path": str(test_file),
+                        "required-features": ["repository-test-fixtures"],
+                        "test": True,
+                    }],
+                }],
+            }
+            plans = [gate.shlex.join(gate.filterset_selection(expr)),
+                     gate.shlex.join(gate.filterset_selection(extra))]
+            harness = PlannedRunHarness(root, [
+                ([event("ok", "alpha::one$passes")], 0),
+                ([], 0),
+            ])
+            args = make_args(root, plan=plans, label="test-select", require_runnable=True,
+                             optional_selections={2}, filterset=expr, features=None)
+            with mock.patch("required_features.load_metadata", return_value=metadata), self.fixtures(root):
+                self.assertEqual(harness.execute(args), 0)
+            self.assertIn("enabling FEATURES=intentd/repository-test-fixtures", harness.stdout.getvalue())
+            for cmd in harness.list_commands:
+                self.assertEqual(cmd[cmd.index("--features") + 1], "intentd/repository-test-fixtures")
+            record_dir = root / "cache" / KEY / "changed"
+            receipt = json.loads((next(record_dir.glob("*/attempts/*/run.json"))).read_text())
+            self.assertEqual(receipt["cargo_features"], ["feature:intentd/repository-test-fixtures"])
+
+    def test_empty_filterset_names_missing_required_features(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            intentd = root / "intentd"
+            src_file = intentd / "crates/intentd-server/src/main.rs"
+            src_file.parent.mkdir(parents=True)
+            (intentd / "Cargo.toml").write_text("[workspace]\n")
+            src_file.write_text("#[test]\nfn server_pg_only() {}\n")
+            metadata = {
+                "workspace_members": ["intentd-server 0.0.0"],
+                "packages": [{
+                    "id": "intentd-server 0.0.0",
+                    "name": "intentd-server",
+                    "features": {"default": [], "postgres": []},
+                    "targets": [{
+                        "name": "intentd-server",
+                        "kind": ["bin"],
+                        "src_path": str(src_file),
+                        "required-features": ["postgres"],
+                        "test": True,
+                    }],
+                }],
+            }
+            plans = [gate.shlex.join(gate.filterset_selection("package(intentd-server)"))]
+            harness = PlannedRunHarness(root, [([], 4)])
+            args = make_args(root, plan=plans, label="test-select", require_runnable=True,
+                             filterset="package(intentd-server)", features=None)
+            stderr = io.StringIO()
+            with mock.patch("required_features.load_metadata", return_value=metadata), \
+                    contextlib.redirect_stderr(stderr), self.fixtures(root):
+                self.assertEqual(harness.execute(args), 4)
+            self.assertIn("PG=1 FEATURES=intentd-server/postgres", stderr.getvalue())
+
     def test_non_callback_filterset_runs_without_callback_fixture_on_unsupported_host(self):
         plans = [gate.shlex.join(["--workspace", "-E", "test(claude_account_models::tests::)"])]
         with tempfile.TemporaryDirectory() as temporary:

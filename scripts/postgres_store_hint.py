@@ -21,10 +21,25 @@ It always exits 0: a git failure (unknown REF, no checkout) prints nothing.
 """
 import argparse
 import os
+from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
+
+
+def _load_required_features():
+    try:
+        if __package__:
+            from . import required_features
+        else:
+            here = str(Path(__file__).resolve().parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import required_features
+        return required_features
+    except ImportError:
+        return None
 
 STORE = "intent-store"
 SERVER = "intentd-server"
@@ -96,6 +111,16 @@ def hint(label, intentd_dir, base, features, filterset):
             feature = f"{SERVER}/postgres" if SERVER in named else f"{STORE}/postgres"
             lines += [f"WARNING: E names Postgres tests, which build only with FEATURES={feature};"
                       " without it they are left out of this run."]
+        else:
+            helper = _load_required_features()
+            if helper is not None:
+                pg_features, pg_targets = helper.postgres_required_for_filterset(
+                    Path(intentd_dir), filterset, sorted(enabled)
+                )
+                if pg_features:
+                    feature_arg = ",".join(pg_features)
+                    lines += [f"WARNING: E matches {', '.join(pg_targets)}, which builds only with "
+                              f"FEATURES={feature_arg}; without it those tests are left out of this run."]
     if (STORE in covered and not os.environ.get("INTENT_STORE_TEST_PG_URL")
             and os.environ.get("INTENT_STORE_REQUIRE_PG") != "1"):
         lines += ["WARNING: INTENT_STORE_TEST_PG_URL is unset, so the Postgres backend tests skip (and pass)."

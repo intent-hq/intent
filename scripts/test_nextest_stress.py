@@ -725,6 +725,9 @@ with open(os.environ["FAKE_CARGO_LOG"], "a") as log:
                           "callback_fixture": os.environ.get("INTENT_ACP_CALLBACK_ADAPTER_FIXTURE"),
                           "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                           "nice": os.getpriority(os.PRIO_PROCESS, 0) if hasattr(os, "getpriority") else None}) + "\\n")
+if sys.argv[1] == "metadata":
+    print(os.environ.get("FAKE_CARGO_METADATA", "{}"))
+    sys.exit(0)
 if sys.argv[2:4] == ["run", "--help"]:
     print(os.environ.get("FAKE_CARGO_HELP", "--retries <N>\\n--stress-count <COUNT>"))
 elif sys.argv[2] == "list":
@@ -916,6 +919,78 @@ class RunStressTests(unittest.TestCase):
         self.assertEqual(calls[1]["argv"][2:7], expected)
         self.assertEqual(calls[2]["argv"][2:7], expected)
         self.assertIn("[test-stress] selected 1 test\n", stdout)
+
+    def test_required_features_of_a_matched_test_target_are_enabled_automatically(self):
+        # Regression (intentd#4637): e2e_wss_gitlab_auth requires repository-test-fixtures;
+        # without auto-enabling it, `make test-stress E='test(gitlab_env_token_...)'` built
+        # for 6 minutes and exited with no tests.
+        intentd = self.root / "packages/intentd"
+        (intentd / "Cargo.toml").write_text("[workspace]\n")
+        test_file = intentd / "crates/intentd/tests/e2e_wss_gitlab_auth.rs"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "#[tokio::test]\nasync fn gitlab_env_token_is_bound_to_the_configured_host_over_wss() {}\n"
+        )
+        metadata = json.dumps({
+            "workspace_members": ["intentd 0.0.0"],
+            "packages": [{
+                "id": "intentd 0.0.0",
+                "name": "intentd",
+                "features": {"default": [], "repository-test-fixtures": []},
+                "targets": [{
+                    "name": "e2e_wss_gitlab_auth",
+                    "kind": ["test"],
+                    "src_path": str(test_file),
+                    "required-features": ["repository-test-fixtures"],
+                    "test": True,
+                }],
+            }],
+        })
+        expr = "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)"
+        text = "".join(
+            f"        PASS [   0.002s] [{i}/3] (1/1) intentd::e2e_wss_gitlab_auth "
+            "gitlab_env_token_is_bound_to_the_configured_host_over_wss\n"
+            for i in (1, 2, 3)
+        )
+        with mock.patch.dict(os.environ, {"FAKE_CARGO_METADATA": metadata}):
+            status, stdout, calls = self.run_stress(text, filterset=expr)
+        self.assertEqual(status, 0, stdout + self.stderr.getvalue())
+        self.assertIn("[test-stress] enabling FEATURES=intentd/repository-test-fixtures "
+                      "(required by intentd::e2e_wss_gitlab_auth)", stdout)
+        expected = ["--workspace", "--features", "intentd/repository-test-fixtures", "-E", expr]
+        self.assertEqual(self.prepared, [expected])
+        nextest_calls = [c["argv"] for c in calls if c["argv"][:1] == ["nextest"]]
+        self.assertEqual(nextest_calls[1][2:7], expected)
+        self.assertEqual(nextest_calls[2][2:7], expected)
+
+    def test_empty_run_for_postgres_required_features_names_exact_features(self):
+        intentd = self.root / "packages/intentd"
+        (intentd / "Cargo.toml").write_text("[workspace]\n")
+        src_file = intentd / "crates/intentd-server/src/main.rs"
+        src_file.parent.mkdir(parents=True)
+        src_file.write_text("#[test]\nfn server_pg_only() {}\n")
+        metadata = json.dumps({
+            "workspace_members": ["intentd-server 0.0.0"],
+            "packages": [{
+                "id": "intentd-server 0.0.0",
+                "name": "intentd-server",
+                "features": {"default": [], "postgres": []},
+                "targets": [{
+                    "name": "intentd-server",
+                    "kind": ["bin"],
+                    "src_path": str(src_file),
+                    "required-features": ["postgres"],
+                    "test": True,
+                }],
+            }],
+        })
+        with mock.patch.dict(os.environ, {"FAKE_CARGO_METADATA": metadata}):
+            status, _, calls = self.run_stress("", filterset="test(server_pg_only)", listed=listing())
+        self.assertEqual(status, stress.NO_TESTS_EXIT)
+        self.assertIn("FEATURES=intentd-server/postgres", self.stderr.getvalue())
+        self.assertIn("PG=1 FEATURES=intentd-server/postgres", self.stderr.getvalue())
+        nextest_calls = [c["argv"] for c in calls if c["argv"][:1] == ["nextest"]]
+        self.assertNotIn("--features", nextest_calls[1], "postgres features are not auto-enabled without PG=1")
 
     def test_a_clean_exit_without_any_status_line_is_not_a_pass(self):
         # The listing found a test, so this is not an empty selection: the

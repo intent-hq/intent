@@ -89,8 +89,10 @@ import uuid
 
 if __package__:
     from . import host_load
+    from . import required_features
 elif __name__ != "__main__":
     import host_load
+    import required_features
 # else: the --stall-helper process, which runs this file in isolated mode
 # (python -I, so scripts/ is not on sys.path) and never reports host load.
 
@@ -1054,7 +1056,15 @@ def run_stress(args, gate) -> int:
     repo_root = Path(args.repo_root).resolve()
     intentd_dir = (repo_root / args.intentd_dir).resolve()
     stress_dir = Path(args.cache_dir).expanduser().resolve() / "stress"
-    selection = gate.filterset_selection(args.filterset, getattr(args, "features", None))
+    features = getattr(args, "features", None)
+    auto_features, auto_targets = required_features.auto_features_for_filterset(
+        intentd_dir, args.filterset, features
+    )
+    if auto_features:
+        features = required_features.merge_features(features, auto_features)
+        print(f"[{label}] enabling FEATURES={','.join(auto_features)} "
+              f"(required by {', '.join(auto_targets)})", flush=True)
+    selection = gate.filterset_selection(args.filterset, features)
     host = host_load.check()
     if host:
         print(host_load.warning(host, label), flush=True)
@@ -1103,8 +1113,9 @@ def run_stress(args, gate) -> int:
                                 "--message-format", "json", *cargo_config, *output_args], intentd_dir, env)
             selected = selected_tests(listing, gate)
             if not selected:
+                hint = required_features.missing_features_hint(intentd_dir, selection, env=env) or gate.NO_MATCH_HINT
                 print(f"[{label}] ERROR: {shlex.join(selection)} matched no runnable tests, so there is "
-                      f"nothing to stress; {gate.NO_MATCH_HINT}", file=sys.stderr, flush=True)
+                      f"nothing to stress; {hint}", file=sys.stderr, flush=True)
                 status = NO_TESTS_EXIT
                 return status
             if fixture_identity is None and gate.needs_callback_fixture([selection], [listing]):

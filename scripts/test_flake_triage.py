@@ -1205,6 +1205,87 @@ wait
         for call in self.stress_calls(calls):
             self.assertEqual([a for a in call["argv"] if a.startswith("FEATURES=")], ["FEATURES=intent-store/postgres"])
 
+    def test_run_and_filterset_infer_cargo_required_features_from_metadata(self):
+        # Regression (intentd#4637): e2e_wss_gitlab_auth has required-features = ["repository-test-fixtures"]
+        # in Cargo.toml, not #[cfg(feature = "postgres")]. Both RUN= and E= infer it without PG=1.
+        gitlab_test = "intentd::e2e_wss_gitlab_auth gitlab_env_token_is_bound_to_the_configured_host_over_wss"
+        main = self.commit({
+            "flaky": f"{gitlab_test} 3\n",
+            "Cargo.toml": "[workspace]\n",
+            "crates/intentd/tests/e2e_wss_gitlab_auth.rs":
+                "#[tokio::test]\nasync fn gitlab_env_token_is_bound_to_the_configured_host_over_wss() {}\n",
+        }, "base")
+        pr = self.commit({"x": "1"}, "pr", branch="feature", parent=main)
+        self.push("main", f"{pr}:refs/pull/4637/head")
+        cargo = self.bin / "cargo"
+        cargo.write_text(textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import json, os, sys
+            if sys.argv[1] == "metadata":
+                root = os.getcwd()
+                print(json.dumps({
+                    "workspace_members": ["intentd 0.0.0", "intentd-server 0.0.0"],
+                    "packages": [
+                        {
+                            "id": "intentd 0.0.0",
+                            "name": "intentd",
+                            "features": {"default": [], "repository-test-fixtures": []},
+                            "targets": [{
+                                "name": "e2e_wss_gitlab_auth",
+                                "kind": ["test"],
+                                "src_path": os.path.join(root, "crates/intentd/tests/e2e_wss_gitlab_auth.rs"),
+                                "required-features": ["repository-test-fixtures"],
+                                "test": True,
+                            }],
+                        },
+                        {
+                            "id": "intentd-server 0.0.0",
+                            "name": "intentd-server",
+                            "features": {"default": [], "postgres": []},
+                            "targets": [{
+                                "name": "intentd-server",
+                                "kind": ["bin"],
+                                "src_path": os.path.join(root, "crates/intentd-server/src/main.rs"),
+                                "required-features": ["postgres"],
+                                "test": True,
+                            }],
+                        },
+                    ],
+                }))
+                sys.exit(0)
+            sys.exit(1)
+        """))
+        cargo.chmod(0o755)
+        log = self.tmp / "gitlab_failed.log"
+        log.write_text(ci_line(colored(
+            "  TRY 2 FAIL", "intentd::e2e_wss_gitlab_auth", "",
+            "gitlab_env_token_is_bound_to_the_configured_host_over_wss",
+        ).replace(f"{ESC}[36m{ESC}[0m{ESC}[36m::{ESC}[0m", "")) + "\n")
+        result, calls = self.triage(
+            "--run", "https://github.com/intent-hq/intentd/actions/runs/99/job/1",
+            env={"STUB_HEAD_BRANCH": f"gh-readonly-queue/main/pr-4637-{main}", "STUB_FAILED_LOG": str(log)},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertIn("FEATURES=intentd/repository-test-fixtures", call["argv"])
+            self.assertFalse([a for a in call["argv"] if a.startswith("PG=")], "non-postgres feature needs no PG=1")
+
+        # Direct E= without RUN= also infers required-features, and postgres required-features still gets PG=1.
+        result, calls = self.triage(
+            "--pr", "4637", "--filterset", "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertIn("FEATURES=intentd/repository-test-fixtures", call["argv"])
+
+        result, calls = self.triage(
+            "--pr", "4637", "--filterset", "binary_id(=intentd-server::bin/intentd-server)",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.stress_calls(calls):
+            self.assertIn("FEATURES=intentd-server/postgres", call["argv"])
+            self.assertIn("PG=1", call["argv"])
+
     def test_missing_postgres_fails_before_any_stress_run(self):
         main = self.commit({"flaky": f"{TEST} 0\n"}, "base")
         self.commit({"x": "1"}, "pr", branch="feature", parent=main)
