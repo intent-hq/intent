@@ -286,11 +286,11 @@ def _tokenize_rust(text: str) -> list[tuple[str, str]]:
             i = j
             continue
         if ch == "'":
-            if i + 1 < n and text[i + 1] == "\\":
-                j = i + 2
-                while j < n and text[j] != "'":
-                    j += 2 if text[j] == "\\" else 1
-                i = min(j + 1, n)
+            if i + 2 < n and text[i + 1] == "\\":
+                j = i + 3
+                while j < n and text[j] not in ("'", "\n"):
+                    j += 1
+                i = j + 1 if j < n and text[j] == "'" else j
                 continue
             if i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\n":
                 i += 3
@@ -659,14 +659,7 @@ class _FilterParser:
         self._skip_ws()
         if self._peek_word() != word:
             return False
-        end = self.i + len(word)
-        # Do not consume a predicate name like `not(...)` if followed by `(`.
-        j = end
-        while j < self.n and self.s[j].isspace():
-            j += 1
-        if j < self.n and self.s[j] == "(":
-            return False
-        self.i = end
+        self.i += len(word)
         return True
 
     def _parse_primary(self):
@@ -1096,7 +1089,7 @@ def missing_features_hint(
             or (t.kind == "bench" and t.name in parsed["bench_names"])
         ]
     if parsed["filtersets"]:
-        expr = " & ".join(f"({item})" for item in parsed["filtersets"])
+        expr = " | ".join(f"({item})" for item in parsed["filtersets"])
         matched = match_filterset(candidates, skip_map, expr, allow_package_broad=True)
     elif parsed["packages"] or explicit_targets:
         matched = candidates

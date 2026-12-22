@@ -130,6 +130,37 @@ class SourceScanningTests(unittest.TestCase):
             self.assertNotIn("fake_in_comment", found)
             self.assertNotIn("fake_in_block_comment", found)
 
+    def test_escaped_char_literals_do_not_swallow_following_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "tests/escaped_chars.rs"
+            src.parent.mkdir(parents=True)
+            src.write_text(
+                "fn helper<'a>(_s: &'a str) -> [char; 4] {\n"
+                "    ['\\\\', '\\'', '\\x7f', '\\u{1F600}']\n"
+                "}\n"
+                "#[tokio::test]\n"
+                "async fn after_escaped_backslash_and_quote() {\n"
+                "    let _ = ('\\\\', '\\'', b'\\\\', b'\\'');\n"
+                "}\n"
+                "#[test]\n"
+                "fn second_test_after_escapes() {}\n"
+            )
+            target = rf.GatedTarget(
+                package="demo",
+                name="escaped_chars",
+                kind="test",
+                binary_id="demo::escaped_chars",
+                src_path=src,
+                required_features=("demo/gate",),
+                raw_features=("gate",),
+                default_features=frozenset(),
+            )
+            self.assertEqual(
+                rf.target_tests(target),
+                ("after_escaped_backslash_and_quote", "second_test_after_escapes"),
+            )
+
 
 class FiltersetMatchingTests(unittest.TestCase):
     def setUp(self):
@@ -163,6 +194,10 @@ class FiltersetMatchingTests(unittest.TestCase):
             "binary_id(=intentd::e2e_wss_gitlab_auth)",
             "binary_id(=intentd::e2e_wss_gitlab_auth) & test(=macro_generated_name)",
             "package(intentd) & test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)",
+            "binary_id(=intentd::e2e_wss_gitlab_auth) and (test(gitlab_env_token_is_bound_to_the_configured_host_over_wss))",
+            "test(unrelated) or (binary_id(=intentd::e2e_wss_gitlab_auth) and (test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)))",
+            "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss) and not (test(other))",
+            "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss) and not(test(other))",
             "test(gitlab_env_token_is_bound_to_the_configured_host_over_wss) - test(other)",
             "binary_id(=intentd::e2e_wss_gitlab_auth) & test(shared_common_helper_test)",
         )
@@ -183,6 +218,7 @@ class FiltersetMatchingTests(unittest.TestCase):
             "not test(unrelated)",
             "package(intent-store) & test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)",
             "not binary(e2e_wss_gitlab_auth) & test(gitlab_env_token_is_bound_to_the_configured_host_over_wss)",
+            "not (binary(e2e_wss_gitlab_auth)) and (test(gitlab_env_token_is_bound_to_the_configured_host_over_wss))",
             "test(shared_common_helper_test)",
             "test(does_not_exist_anywhere)",
             "invalid(((filter",
@@ -212,6 +248,21 @@ class FiltersetMatchingTests(unittest.TestCase):
         self.assertIn("intentd-server::bin/intentd-server", hint)
         self.assertIsNone(self.hint(["--workspace", "-E", "test(does_not_exist_anywhere)"]))
         self.assertIsNone(self.hint(["--workspace", "-E", "all()"]))
+
+    def test_multiple_filterset_flags_are_unioned_like_nextest(self):
+        hint = self.hint([
+            "--workspace",
+            "-E", "test(does_not_exist_anywhere)",
+            "-E", "test(server_unit_test)",
+        ])
+        self.assertIsNotNone(hint)
+        self.assertIn("PG=1 FEATURES=intentd-server/postgres", hint)
+        hint_grouped = self.hint([
+            "--workspace",
+            "-E", "binary_id(=intentd-server::bin/intentd-server) and (test(server_unit_test))",
+        ])
+        self.assertIsNotNone(hint_grouped)
+        self.assertIn("PG=1 FEATURES=intentd-server/postgres", hint_grouped)
 
     def test_plan_selection_hint_handles_package_and_test_flags(self):
         hint = self.hint(["-p", "intentd", "--test", "e2e_wss_gitlab_auth"])
