@@ -2121,6 +2121,13 @@ that implements it offers `{ min: 7, max: 29 }` on both sides. On a link below
 29 the backend opens terminals only on a home there and refuses other targets
 with `machine-update-required`.
 
+**nodeProtocol 30** is protocol 29 plus [per-run script secrets](#per-run-script-secrets-nodeprotocol-30):
+`scriptStart` may carry `secretEnv` (`[{ variable, secretName }]`, names only)
+for a remote agent's command-mode run. A daemon that implements it offers
+`{ min: 7, max: 30 }` on both sides. On a link below 30 the backend never sends
+`secretEnv` on `scriptStart` and refuses `ws.script.start` / `ws.script.run`
+with `secretEnv`.
+
 ### Frames
 
 Each WebSocket binary message on `/node/link` is one JSON frame of at most
@@ -4801,6 +4808,32 @@ interface PtyOpenFrame {
    `node-pty-invalid-cwd` (`cwd` leaves the checkout or home directory),
    `node-pty-target-invalid` (not exactly one of the three, or `mode: "exec"`
    with `agentId` or `machine`) or `node-pty-start-failed`.
+
+#### Per-run script secrets (nodeProtocol 30)
+
+On nodeProtocol 30 or later, `scriptStart` carries an optional `secretEnv`
+array for a remote agent's command-mode run:
+
+```ts
+interface ScriptSecretEnvVar {
+  variable: string;    // environment variable name to set on the child
+  secretName: string;  // agent secret name held in memory on the machine
+}
+```
+
+1. **Names only on the link.** Secret values never travel in `scriptStart`; the
+   machine resolves each `secretName` from the named `agentId`'s in-memory
+   `HeldSecrets` (nodeProtocol 14) and overlays `variable` last on the child
+   environment.
+2. **Command mode and agent owner only.** A `scriptStart` carrying non-empty
+   `secretEnv` with `mode !== "command"` or a home owner (`workspaceId` +
+   `homeId`) is refused with `scriptExited` (`node-script-start-failed`). A
+   missing secret is refused with `scriptExited` carrying `secret-unavailable`
+   without spawning a process.
+3. **Streaming redaction before egress.** The machine applies a streaming
+   leftmost-longest byte redactor in the PTY reader thread before output reaches
+   scrollback or `scriptOutput` frames, so raw secret bytes never leave the
+   machine or hit the backend's script output logs.
 
 #### Home runs and setup
 
