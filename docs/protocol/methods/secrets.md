@@ -3,19 +3,28 @@
 ## 5.56 Secret requests
 
 This is a **shipped additive contract**: the pinned intentd and cloudlands-fe
-implement it.
+implement `ws.secret.*` and `ws.host.exec` with `secretEnv`.
 It lets a top-level agent on any provider ask the user for a secret (an API key
-or token) through a masked input card, and use it in `ws.host.exec` or on a
-command-mode `ws.script.start` / `ws.script.run` call without the model ever
-receiving the value.
+or token) through a masked input card, and use it in `ws.host.exec` — or, with
+the upcoming per-run script-secret extension (`intent-hq/intentd#4680`, pending
+pin), on a command-mode `ws.script.start` / `ws.script.run` call — without the
+model ever receiving the value.
 
 ### Status and discovery
 
-The daemon advertises `server.capabilities.secretRequests: 1` (§5.17) only when
-it implements the contract below; the pinned intentd does. Missing or unknown values mean
-unsupported. Clients render secret-request cards and call the `secret.*` methods
-only when the capability is present. Capability describes implementation, not
-permission.
+The daemon advertises `server.capabilities.secretRequests: 1` (§5.17) when it
+implements the shipped `ws.secret.*` and `ws.host.exec` contract; the pinned
+intentd does. Missing or unknown values mean unsupported. Clients render
+secret-request cards and call the `secret.*` methods only when the capability
+is present. Capability describes implementation, not permission.
+
+Per-run `secretEnv` on command-mode `ws.script.start` and `ws.script.run` is an
+upcoming additive extension (`intent-hq/intentd#4680`, pending pin; remote
+agents additionally require
+[nodeProtocol 30](../node-link.md#per-run-script-secrets-nodeprotocol-30)).
+Because `secretRequests: 1` predates this addition, that capability alone does
+not establish script-secret support on older daemons; daemons before this
+extension reject `secretEnv` on `ws.script.start` / `ws.script.run`.
 
 ### Agent feature availability
 
@@ -26,17 +35,20 @@ captures the effective value, persists it in its feature snapshot, and uses it
 for the prompt, MCP bridge, help and dispatch checks. A setting change applies
 to new sessions only.
 
-Because `ws.host.exec` is the only way to use a secret, the effective feature is
-on only when `agentFeatures.secretRequests` is on, `agentFeatures.hostExec` is
-on, and the session's help variant exposes `ws.host.exec`. A session missing any
-of these never sees `ws.secret` or `secretEnv`, so an agent is never told to use
-a secret it cannot use.
+To ensure a session is never told to request a secret without an execution path,
+the effective feature is on only when `agentFeatures.secretRequests` is on,
+`agentFeatures.hostExec` is on, and the session's help variant exposes
+`ws.host.exec`. A session missing any of these never sees `ws.secret` or
+`secretEnv`. Using per-run `secretEnv` on `ws.script.start` / `ws.script.run`
+additionally requires `agentFeatures.scripts` to be on (when `scripts` is off,
+script references are scrubbed from `ws.secret.*` help).
 
 When the effective feature is off, omit the `ws.secret` namespace and the
-`secretEnv` option from discovery and help, and reject `ws.secret.*` calls and
-any `ws.host.exec` call carrying `secretEnv` with the existing feature-disabled
-tool-failure convention. The `secret.*` router methods stay callable so a client
-can still dismiss or forget; they never create a request.
+`secretEnv` option from discovery and help, and reject `ws.secret.*` calls as
+well as any `ws.host.exec`, `ws.script.start`, or `ws.script.run` call carrying
+`secretEnv` with the existing feature-disabled tool-failure convention. The
+`secret.*` router methods stay callable so a client can still dismiss or
+forget; they never create a request.
 
 ### Storage and lifetime
 
@@ -55,7 +67,8 @@ over for the agent's own interactive work (setting it through an API, storing it
 in a cluster secret), not for unattended reuse. A hook run therefore sees
 `agentFeatures.secretRequests` as off whatever the setting
 ([§5.40 API surface per run](./hooks.md#540-background-hooks--hook-v210)): it has
-no `ws.secret` namespace, and a `ws.host.exec` call with `secretEnv` is rejected.
+no `ws.secret` namespace, and any `ws.host.exec`, `ws.script.start`, or
+`ws.script.run` call with `secretEnv` is rejected.
 A hook that needs a secret should return `{ dispatch: true, message }` so the
 owning agent wakes and runs the command in its own turn.
 
@@ -120,15 +133,17 @@ after the caller's or script's `env`. If any listed secret is missing, nothing
 is spawned and the call fails with the `secret-unavailable` tool error below.
 
 Every exact occurrence of a resolved value in the returned `stdout` and `stderr`
-(or, for `ws.script.start` / `ws.script.run`, in the PTY output stream before
-bytes reach scrollback, on-disk script logs, `script:output` events, or
-monitors) is replaced with `[secret:NAME]`, including occurrences split across
-read chunks or cut off by output truncation. Redaction is a single left-to-right
-pass over the raw output that, at each position, replaces the **longest**
-matching value among all resolved secrets; replaced text is never scanned again.
-So when one value contains another, the longer one is hidden whole, and a value
-that happens to look like a placeholder cannot reveal part of another. Redaction
-covers exact bytes only: an encoded, split or transformed value is not detected.
+(or, for `ws.script.start` / `ws.script.run`, in the PTY output stream —
+including Unix PTY `ONLCR` newline expansion `\n` → `\r\n` for multiline
+secrets — before bytes reach scrollback, on-disk script logs, `script:output`
+events, or monitors) is replaced with `[secret:NAME]`, including occurrences
+split across read chunks or cut off by output truncation. Redaction is a single
+left-to-right pass over the raw output that, at each position, replaces the
+**longest** matching value among all resolved secrets; replaced text is never
+scanned again. So when one value contains another, the longer one is hidden
+whole, and a value that happens to look like a placeholder cannot reveal part
+of another. Redaction covers exact bytes (plus PTY newline conversion) only: an
+encoded, split or transformed value is not detected.
 
 `secretEnv` is accepted only by the agent bindings `ws.host.exec`,
 `ws.script.start` and `ws.script.run`, in the top-level agent's own turn;
@@ -137,8 +152,12 @@ background hooks and sub-agents reject it. The wire `host.exec`,
 reject it with `-32602`, because a client connection has no agent identity.
 `ws.script.create` rejects a `secretEnv` key (secrets are never saved on script
 definitions), `ws.script.restart` rejects `secretEnv`, and `ws.script.start` /
-`ws.script.run` reject `secretEnv` on `service`-mode scripts or when the script
-is already running.
+`ws.script.run` reject `secretEnv` on `service`-mode scripts, when the script
+is already running, or when a local agent targets a script running on a remote
+workspace home (secret values never cross `/node/link`; remote agents use their
+machine-local secrets via `nodeProtocol 30`). An empty `secretEnv` (`[]` or
+`{}`) is validated against feature availability and syntax, then runs without
+injecting secrets.
 
 **`secret-unavailable` tool error.** The text starts with
 `secret-unavailable:` and names the missing secret, then instructs the agent:
