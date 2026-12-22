@@ -2744,9 +2744,10 @@ typed `intent-repo-pre-receive` hook, compaction/retention/sweep), `intentd-repo
 `intentd-server/src/repos.rs` (`ReposServiceClient` and `ReposServiceHost`),
 `intent-services` (`RepositoryHost` port and `hub_entry_points_lint` golden), and
 Terraform/Helm (`infra/server/helm/intentd/templates/repos/`). End-to-end
-coverage lives in `intentd-server/tests/repos_service_e2e.rs` (cloud workspace
-lifecycle, hub operations, and two-server holder failover with PR create/merge
-against mock GitHub over Postgres + MinIO).
+coverage lives in `intentd-server/tests/repos_service_e2e.rs` (unconfigured-cloud
+fail-closed refusal, self-hosted host selection, cloud workspace lifecycle,
+hub operations, stale-epoch fencing, and cold-cache config lookup over Postgres
+and MinIO).
 
 ### Tenant object storage (cloud tenants)
 
