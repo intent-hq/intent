@@ -183,7 +183,11 @@ process's own, shared by its tenants; `plugin.list` answers an empty list,
 [§5.57](./methods/plugins.md#cloud-tenants-prepared)). `terminal.create`, `script.start`, `script.run`, `script.restart`,
 `host.exec` and `host.execStream` are served in a workspace with a machine
 home and refused with `cloud-managed` only where they would run on the server
-host. A repository workspace needs a machine or sandbox home too: a
+host. On a cloud tenant, `file.*` writes in the Assistant workspace other
+than attachments are refused (they would write the server's disk), and so is
+`app.install` from a workspace path (the server has no checkout to read it
+from); see [Tenant object storage errors](#tenant-object-storage-errors-prepared). A
+repository workspace needs a machine or sandbox home too: a
 `workspace.create` that names a repository, folder or path without one, and
 the revive of a retired checkout without one, and a `workspace.import.commit`
 whose archive carries a repository, are refused with `cloud-managed` before
@@ -217,6 +221,26 @@ non-GitHub host for cloud v1) and a cloud tenant on a server without the
 repository service configured use `-32003` with `data.code: "cloud-managed"`
 (above). A node push whose pack exceeds 1 GiB remains a git receive-pack
 refusal. Self-hosted tenants and desktop connections never see these codes.
+
+### Tenant object storage errors *(prepared)*
+
+A cloud tenant stores attachments, note assets, published files, app bundles
+and script output snapshots in object storage (see
+[Tenant object storage](../ARCHITECTURE.md#tenant-object-storage-cloud-tenants)).
+These failures use structured `error.data.code` values on existing numeric
+codes. No new numeric error is introduced. Clients match on `error.data.code`,
+never the message.
+
+| Numeric code | `data.code` | `data` fields | Retryable | When |
+| --- | --- | --- | --- | --- |
+| -32602 | `storage-quota` | `{ code, limit, current, max }` | No | The write would take the tenant's stored bytes for these kinds over its quota (`limit: "bytes"`, default 20 GiB). Separate from `repository-quota`. |
+| -32603 | `storage-busy` | `{ code, retryable: true }` | Yes | The server's upload staging budget is full (default 8 GiB per server process). Safe to retry with backoff. |
+| -32603 | `storage-unavailable` | `{ code, retryable: true }` | Yes | Object storage is unreachable or returned a transient failure, for a write or a read of these kinds. Chats, notes and homes keep working; safe to retry with backoff. |
+
+A cloud tenant on a server without object storage configured refuses
+attachment, asset, publish, app install and import writes with `-32003`
+`data.code: "cloud-managed"` (above); it never falls back to the server's disk.
+Self-hosted tenants and desktop connections never see these codes.
 
 ### Prepared node execution errors
 

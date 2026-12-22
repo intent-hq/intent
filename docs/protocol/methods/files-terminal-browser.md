@@ -978,6 +978,53 @@ services directly and are unchanged.
 > `terminals[]` entry of the v4.0 envelope) with a `"Terminal"` fallback — see the
 > `terminal.list` row above.
 
+### Cloud tenant storage *(prepared)*
+
+A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) keeps no
+file on the server's disk (see
+[Tenant object storage](../../ARCHITECTURE.md#tenant-object-storage-cloud-tenants)).
+The method shapes do not change; what changes is where the bytes live:
+
+- **Attachments.** `file.placeAttachment`, `file.attachmentUpload.commit` and
+  `workspace.create` attachments store the bytes in object storage under the
+  attachment id. With a machine home, the home also places the file as on a
+  self-hosted tenant, and the call fails if the server's copy cannot be stored;
+  a retry with the same `idempotencyKey` replays the home placement and stores
+  the copy again.
+  A workspace without a home (the Assistant, a chat-only workspace) accepts
+  attachments too; they live in object storage only. `path` stays
+  `.intent/attachments/<fileName>`.
+- **Reads by id.** `ws.file.getAttachment` reads the stored bytes, and
+  `file.getAttachmentInfo` answers from the stored attachment, so both work
+  while the home is detached and after the tenant moves to another server.
+  `exists` reports the stored object, not the home's copy: deleting
+  `.intent/attachments/<name>` on the home does not delete it.
+- **Reads by path.** `file.read`, `file.readChunk`, `file.exists` and
+  `file.stat` of an attachment path go to the home while it is attached (an
+  agent may have changed or deleted the file, and the home's answer stands),
+  and to the stored bytes only when the home is detached or the workspace has
+  none.
+- **Published files.** `ws.file.publish` and the automatic remote artifact
+  transfer store the file like a note asset
+  ([§5.2](./notes-tasks.md#cloud-tenants-prepared)).
+- **Assistant files.** In the Assistant workspace, `file.*` writes other than
+  attachments answer `-32003` `cloud-managed`
+  ([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)).
+- **Errors.** `storage-unavailable` (retryable), `storage-quota` and
+  `storage-busy` (retryable), as in
+  [§9](../09-error-codes.md#tenant-object-storage-errors-prepared). A server
+  without object storage configured refuses these writes with `cloud-managed`.
+- **Uploads in progress.** An open `file.attachmentUpload.*` session is staged
+  on the server that holds the tenant. If the tenant moves, the session is
+  gone (`no attachment upload in progress`) and the client begins again with
+  the same `idempotencyKey`. If the commit had already succeeded before the
+  move, that `begin` answers `-32602` (already committed) and the client
+  recovers the result with `file.getAttachmentInfo { workspaceId,
+  idempotencyKey }`, as for any lost commit reply. `workspace-create` and
+  `app-package` uploads carry no key and simply begin a new upload.
+
+Self-hosted tenants and the desktop are unchanged.
+
 ### Agent file pull
 
 `ws.file.pull({ fromAgentId, path, to? }) → { path, kind, size, sha256, files, skipped }`

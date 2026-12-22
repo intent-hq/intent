@@ -2735,6 +2735,126 @@ the local disk). Self-hosted tenants and the desktop daemon keep
 `LocalGitStorage`, the hub, and the read-only mirror unchanged. The desktop
 `intentd` binary does not link the S3 client or the repository service crates.
 
+### Tenant object storage (cloud tenants)
+
+**Status:** prepared (not yet built). A cloud tenant keeps nothing durable on
+the `intentd-server` pod. The pod's data folder is an `emptyDir`, so a file
+written there is lost when the pod restarts or the tenant moves to another
+server. Every byte a cloud tenant stores goes to S3 as an immutable object, and
+a row in the tenant database points at it.
+
+```mermaid
+flowchart LR
+  D[Desktop] -->|WSS via router| S[intentd-server holder]
+  A[Remote agent or home] -->|node link: attachment pieces, publish| S
+  S -->|put, ranged get, delete: server-tenant STS session| B[(S3 intent-env-objects, SSE-KMS)]
+  S -->|pointer rows, fenced writes| P[(Tenant DB)]
+  R[intentd-repos] -->|repos-tenant STS session| B
+```
+
+**Where each kind of data goes.**
+
+| Data | Cloud tenant |
+|---|---|
+| Attachments (placed, uploaded, `workspace.create`, imported) | S3 object plus the `attachments` row (`object_key`, `sha256`) |
+| Note assets, workspace status images, published files and remote-agent artifacts | S3 object plus a `note_assets` row (replaces the `<asset id>.meta.json` sidecar) |
+| App library bundles | S3 objects; the app record lists each file path with its sha256 |
+| Script output logs | Live log on scratch; S3 snapshots with a `script_output_snapshot` pointer row |
+| Provider profile metadata, remote choices, user specialists | Postgres rows in the tenant database |
+| Upload and import/export staging, the model list cache, `ws.file.pull` snapshots | Scratch |
+| Agent logs, configs and temp files, agent session files, archive script logs | Never written on the server: providers and archive scripts run on machines |
+| Assistant workspace files other than attachments | Refused (`cloud-managed`) |
+| Secrets, settings, rules overrides, logs, terminal scrollback | Already in Postgres or memory |
+| Repositories | The [repository service](#repository-service-cloud-tenants) |
+
+**Objects and pointers.** Keys share the repository service's bucket
+(`intent-<env>-objects`), KMS key and tenant prefix. Every segment is a random
+id or a content hash, so no file name appears in a key or a log:
+
+```text
+tenants/<tenant>/attachments/<workspace id>/<attachment id>
+tenants/<tenant>/note-assets/<workspace id>/<asset id>
+tenants/<tenant>/apps/<app id>/<bundle hash>/<file sha256>
+tenants/<tenant>/script-output/<workspace id>/<script id>/<run id>/<seq>.log
+```
+
+Objects never change. A write uploads the object first, then commits the row
+on the tenant write path, so a stale holder's row write fails the tenant-lease
+fence ([What a request write checks instead](#what-a-request-write-checks-instead)).
+A failed row write leaves an orphan object that the daily sweep deletes. Data
+that changes (a running script's log, an app replaced at a new hash) writes a
+new object, moves the pointer in one fenced transaction, then deletes the old
+object.
+
+**Ports by tenant kind.** Attachments, assets, app bundles and script output
+archives each go through a port chosen when the tenant's services are built: a
+local implementation (today's folders) for self-hosted tenants and the desktop,
+an object implementation for cloud tenants. A cloud tenant's services get no
+durable disk root, and the source lint `server_disk_roots_lint` lists every
+place that gets a disk root with its cloud class, so a new one fails the lint
+until it is classified.
+
+**Scratch.** A cloud tenant's folder on the server holds only `scratch/`. The
+server deletes and recreates it when the tenant opens and deletes it on close.
+Upload staging has a per-process budget (8 GiB by default), so many tenants
+cannot fill the pod.
+
+**Behaviour.**
+
+- **Attachments.** With a machine home, the home places the file as on a
+  self-hosted tenant and the server uploads its copy to S3; the call fails if
+  that upload fails, and a retry with the same idempotency key replays the home
+  placement and uploads again.
+  Without a home (the Assistant, chat-only workspaces), the attachment is in S3
+  only. Reads by id come from S3. A read by path (`.intent/attachments/<name>`)
+  goes to the home while it is attached, and to S3 only when the home is
+  detached or the workspace has none.
+- **Note assets.** `note.saveAsset`, status images and published files upload an
+  object and insert the row. Asset ids and `workspace-asset://` URLs are
+  unchanged.
+- **App bundles.** Each file is an object; `app.readBundle` reads one object.
+  `app.install` from a workspace path is refused for a cloud tenant; package
+  installs work.
+- **Script output.** The live log stays on scratch. The server uploads a
+  snapshot when a run ends and at most every 60 s or 1 MiB while it runs; a new
+  holder serves `script.output` from the latest snapshot, so a failover loses at
+  most the last 60 s of a running script's output.
+- **Assistant files.** Other `file.*` writes in the Assistant workspace are
+  refused with `cloud-managed`; its agents run on machines with their own
+  folders.
+- **Fail closed.** A cloud tenant on a server without object storage configured
+  refuses attachment, asset, publish, app install and import writes with
+  `cloud-managed` and never falls back to the disk.
+  `/ready` reports object storage health.
+
+**Security.** The server's IRSA base role may only assume a second role,
+`server-tenant`, with session tag `tenant=<id>`. `server-tenant` may get, put
+and delete objects, and abort multipart uploads, only under
+`tenants/${aws:PrincipalTag/tenant}/{attachments,note-assets,apps,script-output}/`,
+and list only those prefixes. It has no access to `repos/`, and the repository
+service's role has none to these kinds.
+
+**Deletion and limits.** Wire error codes are defined in
+[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#tenant-object-storage-errors-prepared).
+
+| Item | Rule |
+|---|---|
+| Workspace hard delete | Rows, then every object under the workspace's attachment, note-asset and script-output prefixes |
+| Tenant deletion | The server deletes its four kinds with its own role; the repository service deletes `repos/` |
+| Orphan sweep | Daily: objects older than 24 h with no row are deleted |
+| Attachment size | 1 GiB |
+| Published file | 100 MiB |
+| Stored bytes per tenant (these kinds) | 20 GiB, `storage-quota` |
+| Upload staging per server process | 8 GiB, `storage-busy` (retryable) |
+| S3 unavailable | `storage-unavailable` (retryable); chats, notes and homes keep working |
+
+**Self-hosted tenants and the desktop are unchanged.** They keep today's
+folders through the local implementations. The desktop `intentd` binary does
+not link the object store crate. Every `intentd-server` tenant, self-hosted
+ones included, keeps its provider profiles and user specialists in the tenant
+database rather than in files on the pod, which is shared by its tenants and
+lost on restart.
+
 ### Dynamic tenant placement
 
 **Status:** on intentd `main` ([intentd#4603](https://github.com/intent-hq/intentd/pull/4603),
