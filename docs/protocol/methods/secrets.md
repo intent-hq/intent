@@ -5,8 +5,9 @@
 This is a **shipped additive contract**: the pinned intentd and cloudlands-fe
 implement it.
 It lets a top-level agent on any provider ask the user for a secret (an API key
-or token) through a masked input card, and use it in `ws.host.exec` without the
-model ever receiving the value.
+or token) through a masked input card, and use it in `ws.host.exec` or on a
+command-mode `ws.script.start` / `ws.script.run` call without the model ever
+receiving the value.
 
 ### Status and discovery
 
@@ -108,28 +109,36 @@ ws.secret.forget(name) → { ok, forgotten }
 - `forget` drops the calling agent's secret; `forgotten` is `false` when the
   agent held no secret of that name.
 
-**Using a secret.** `ws.host.exec` accepts an additive `secretEnv` option:
-either an array of names, where each environment variable has the secret's name,
-or an object mapping an environment variable name to a secret name. The daemon
-resolves every listed secret from the calling agent's secrets before spawning
-and overlays them last, after the caller's `env`. If any listed secret is
-missing, nothing is spawned and the call fails with the `secret-unavailable`
-tool error below.
+**Using a secret.** `ws.host.exec` (short commands within the `workspace_api`
+eval budget, ≤20s interactively) and command-mode `ws.script.start` /
+`ws.script.run` (for commands longer than 20s) accept an additive `secretEnv`
+option: either an array of names, where each environment variable has the
+secret's name, or an object mapping an environment variable name to a secret
+name. The daemon resolves every listed secret from the calling agent's secrets
+before spawning (and before admitting a script run) and overlays them last,
+after the caller's or script's `env`. If any listed secret is missing, nothing
+is spawned and the call fails with the `secret-unavailable` tool error below.
 
 Every exact occurrence of a resolved value in the returned `stdout` and `stderr`
-is replaced with `[secret:NAME]`, including an occurrence cut off by output
-truncation. Redaction is a single left-to-right pass over the raw output that,
-at each position, replaces the **longest** matching value among all resolved
-secrets; replaced text is never scanned again. So when one value contains
-another, the longer one is hidden whole, and a value that happens to look like a
-placeholder cannot reveal part of another. Redaction covers exact bytes only: an
-encoded, split or transformed value is not detected.
+(or, for `ws.script.start` / `ws.script.run`, in the PTY output stream before
+bytes reach scrollback, on-disk script logs, `script:output` events, or
+monitors) is replaced with `[secret:NAME]`, including occurrences split across
+read chunks or cut off by output truncation. Redaction is a single left-to-right
+pass over the raw output that, at each position, replaces the **longest**
+matching value among all resolved secrets; replaced text is never scanned again.
+So when one value contains another, the longer one is hidden whole, and a value
+that happens to look like a placeholder cannot reveal part of another. Redaction
+covers exact bytes only: an encoded, split or transformed value is not detected.
 
-`secretEnv` is accepted only by the agent binding `ws.host.exec`, in the agent's
-own turn; background hooks reject it. The wire `host.exec` and `host.execStream` methods (§5.14)
+`secretEnv` is accepted only by the agent bindings `ws.host.exec`,
+`ws.script.start` and `ws.script.run`, in the top-level agent's own turn;
+background hooks and sub-agents reject it. The wire `host.exec`,
+`host.execStream` (§5.14), `script.start` and `script.run` (§5.8) methods
 reject it with `-32602`, because a client connection has no agent identity.
-`ws.script.create` rejects a `secretEnv` key with an error saying that secrets
-work only with `ws.host.exec`; saved scripts never receive secrets.
+`ws.script.create` rejects a `secretEnv` key (secrets are never saved on script
+definitions), `ws.script.restart` rejects `secretEnv`, and `ws.script.start` /
+`ws.script.run` reject `secretEnv` on `service`-mode scripts or when the script
+is already running.
 
 **`secret-unavailable` tool error.** The text starts with
 `secret-unavailable:` and names the missing secret, then instructs the agent:
@@ -164,8 +173,15 @@ that one agent. The backend never stores it.
   value is on its way the request is taken: a second `secret.provide` or a
   `secret.dismiss` of it fails `secret-request-unknown`.
 - **Use.** `ws.host.exec` with `secretEnv` runs on the machine and resolves the
-  agent's values there, with the same overlay and output redaction. Other agents on
-  the machine get `secret-unavailable`.
+  agent's values there, with the same overlay and output redaction. On
+  [nodeProtocol 30](../node-link.md#per-run-script-secrets-nodeprotocol-30) or
+  later, command-mode `ws.script.start` and `ws.script.run` with `secretEnv`
+  also work for remote agents: only the `(variable, secretName)` mapping travels
+  on `scriptStart`; the machine resolves values locally from its in-memory
+  secrets and redacts the PTY stream before emitting `scriptOutput` frames.
+  Other agents on the machine get `secret-unavailable`. On a link below 30,
+  passing `secretEnv` to `ws.script.start` / `ws.script.run` fails asking to
+  update Intent.
 - **List.** `secret.list` and `ws.secret.list` read `secrets` from the machine;
   `pendingRequests` and `answeredRequests` come from the backend. When the machine
   cannot answer (not connected, below protocol 14, a refusal, or no answer within
@@ -273,7 +289,7 @@ agent starts a turn; a busy agent queues it like a question answer):
 
 | Outcome | Text (example) | `messageMetadata` |
 | --- | --- | --- |
-| Provided | The user provided secret OPENROUTER_API_KEY. Use it with ws.host.exec and secretEnv: ["OPENROUTER_API_KEY"]. | `{ type: "secret_provided", source: "system", requestId, name }` |
+| Provided | The user provided secret OPENROUTER_API_KEY. Use it with ws.host.exec (short commands, ≤20s) or ws.script.start / ws.script.run on a command-mode script with secretEnv: ["OPENROUTER_API_KEY"]; its value is never shown to you. | `{ type: "secret_provided", source: "system", requestId, name }` |
 | Declined | The user declined to provide secret OPENROUTER_API_KEY. | `{ type: "secret_declined", source: "system", requestId, name }` |
 
 A notice is never merged with another queued message, even one the same user
