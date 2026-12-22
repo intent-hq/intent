@@ -56,7 +56,8 @@ not in a library folder on the server, so an installed app survives the tenant
 moving to another server. `app.install` with `uploadId` works as described
 here. `app.install` with `workspaceId` + `path` answers `-32003`
 `data.code: "cloud-managed"` ([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)):
-the server has no checkout to read it from. Storage failures use
+the server has no checkout to read it from. A server without object storage
+configured refuses `app.install` with `cloud-managed` too. Storage failures use
 `storage-unavailable`, `storage-quota` and `storage-busy`
 ([§9](../09-error-codes.md#tenant-object-storage-errors-prepared)).
 Self-hosted tenants and the desktop are unchanged.

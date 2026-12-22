@@ -221,8 +221,8 @@ not under a server assets folder:
   database instead of an `<assetId>.meta.json` sidecar. `note.readAsset` and
   `note.readAssetChunk` answer as before, from the stored bytes, on any server
   that holds the tenant.
-- Errors: `storage-unavailable` (retryable), `storage-quota`, `storage-busy`
-  (retryable) ([§9](../09-error-codes.md#tenant-object-storage-errors-prepared));
+- Errors: `storage-unavailable` (retryable) and `storage-quota`
+  ([§9](../09-error-codes.md#tenant-object-storage-errors-prepared));
   a server without object storage configured refuses asset writes with
   `cloud-managed`.
 

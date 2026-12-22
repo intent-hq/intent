@@ -184,9 +184,9 @@ process's own, shared by its tenants; `plugin.list` answers an empty list,
 `host.exec` and `host.execStream` are served in a workspace with a machine
 home and refused with `cloud-managed` only where they would run on the server
 host. On a cloud tenant, `file.*` writes in the Assistant workspace other
-than attachments, and `app.install` from a workspace path, are refused too
-(they would write the server's disk; see
-[Tenant object storage errors](#tenant-object-storage-errors-prepared)). A
+than attachments are refused (they would write the server's disk), and so is
+`app.install` from a workspace path (the server has no checkout to read it
+from); see [Tenant object storage errors](#tenant-object-storage-errors-prepared). A
 repository workspace needs a machine or sandbox home too: a
 `workspace.create` that names a repository, folder or path without one, and
 the revive of a retired checkout without one, and a `workspace.import.commit`

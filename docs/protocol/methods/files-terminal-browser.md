@@ -988,16 +988,22 @@ The method shapes do not change; what changes is where the bytes live:
 - **Attachments.** `file.placeAttachment`, `file.attachmentUpload.commit` and
   `workspace.create` attachments store the bytes in object storage under the
   attachment id. With a machine home, the home also places the file as on a
-  self-hosted tenant, and the call fails if the server's copy cannot be stored.
+  self-hosted tenant, and the call fails if the server's copy cannot be stored;
+  a retry with the same `idempotencyKey` replays the home placement and stores
+  the copy again.
   A workspace without a home (the Assistant, a chat-only workspace) accepts
   attachments too; they live in object storage only. `path` stays
   `.intent/attachments/<fileName>`.
-- **Reads.** `file.getAttachmentInfo` and `ws.file.getAttachment` read the
-  stored bytes, so they work while the home is detached and after the tenant
-  moves to another server; `exists` is `true` while the stored object exists.
-  `file.read`, `file.readChunk`, `file.exists` and `file.stat` of an
-  attachment path go to the home while it is attached (an agent may have
-  changed the file) and to the stored bytes when it is detached or gone.
+- **Reads by id.** `ws.file.getAttachment` reads the stored bytes, and
+  `file.getAttachmentInfo` answers from the stored attachment, so both work
+  while the home is detached and after the tenant moves to another server.
+  `exists` reports the stored object, not the home's copy: deleting
+  `.intent/attachments/<name>` on the home does not delete it.
+- **Reads by path.** `file.read`, `file.readChunk`, `file.exists` and
+  `file.stat` of an attachment path go to the home while it is attached (an
+  agent may have changed or deleted the file, and the home's answer stands),
+  and to the stored bytes only when the home is detached or the workspace has
+  none.
 - **Published files.** `ws.file.publish` and the automatic remote artifact
   transfer store the file like a note asset
   ([§5.2](./notes-tasks.md#cloud-tenants-prepared)).
@@ -1010,8 +1016,12 @@ The method shapes do not change; what changes is where the bytes live:
   without object storage configured refuses these writes with `cloud-managed`.
 - **Uploads in progress.** An open `file.attachmentUpload.*` session is staged
   on the server that holds the tenant. If the tenant moves, the session is
-  gone (`no attachment upload in progress`); the client begins again with the
-  same `idempotencyKey`.
+  gone (`no attachment upload in progress`) and the client begins again with
+  the same `idempotencyKey`. If the commit had already succeeded before the
+  move, that `begin` answers `-32602` (already committed) and the client
+  recovers the result with `file.getAttachmentInfo { workspaceId,
+  idempotencyKey }`, as for any lost commit reply. `workspace-create` and
+  `app-package` uploads carry no key and simply begin a new upload.
 
 Self-hosted tenants and the desktop are unchanged.
 

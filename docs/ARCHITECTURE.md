@@ -2763,6 +2763,7 @@ flowchart LR
 | Provider profile metadata, remote choices, user specialists | Postgres rows in the tenant database |
 | Upload and import/export staging, the model list cache, `ws.file.pull` snapshots | Scratch |
 | Agent logs, configs and temp files, agent session files, archive script logs | Never written on the server: providers and archive scripts run on machines |
+| Assistant workspace files other than attachments | Refused (`cloud-managed`) |
 | Secrets, settings, rules overrides, logs, terminal scrollback | Already in Postgres or memory |
 | Repositories | The [repository service](#repository-service-cloud-tenants) |
 
@@ -2802,10 +2803,12 @@ cannot fill the pod.
 
 - **Attachments.** With a machine home, the home places the file as on a
   self-hosted tenant and the server uploads its copy to S3; the call fails if
-  that upload fails, and a retry with the same idempotency key places it again.
+  that upload fails, and a retry with the same idempotency key replays the home
+  placement and uploads again.
   Without a home (the Assistant, chat-only workspaces), the attachment is in S3
   only. Reads by id come from S3. A read by path (`.intent/attachments/<name>`)
-  goes to the home while it is attached, and to S3 when it is detached or gone.
+  goes to the home while it is attached, and to S3 only when the home is
+  detached or the workspace has none.
 - **Note assets.** `note.saveAsset`, status images and published files upload an
   object and insert the row. Asset ids and `workspace-asset://` URLs are
   unchanged.
@@ -2816,8 +2819,12 @@ cannot fill the pod.
   snapshot when a run ends and at most every 60 s or 1 MiB while it runs; a new
   holder serves `script.output` from the latest snapshot, so a failover loses at
   most the last 60 s of a running script's output.
+- **Assistant files.** Other `file.*` writes in the Assistant workspace are
+  refused with `cloud-managed`; its agents run on machines with their own
+  folders.
 - **Fail closed.** A cloud tenant on a server without object storage configured
-  refuses these writes with `cloud-managed` and never falls back to the disk.
+  refuses attachment, asset, publish, app install and import writes with
+  `cloud-managed` and never falls back to the disk.
   `/ready` reports object storage health.
 
 **Security.** The server's IRSA base role may only assume a second role,
