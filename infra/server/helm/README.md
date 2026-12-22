@@ -6,7 +6,7 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
 | Workload | Kind | Reached through | Probes |
 |---|---|---|---|
 | `intentd-router` | Deployment, PDB | NLB TCP:443 passthrough → TargetGroupBinding → pod `:5191` | `/ready`, `/health` (HTTPS) |
-| `intentd-server` | Deployment, PDB, NetworkPolicy | router and peer servers over internal mTLS, pod IP `:5192` | `/ready`, `/health` (HTTPS `:5191`) |
+| `intentd-server` | Deployment, PDB, NetworkPolicy, ServiceAccount | router and peer servers over internal mTLS, pod IP `:5192` | `/ready`, `/health` (HTTPS `:5191`) |
 | `intentd-accounts` | Deployment, PDB, NetworkPolicy | ALB → TargetGroupBinding → pod `:8080`; internal mTLS `:8443` via the `intentd-accounts-internal` ClusterIP Service | `/readyz`, `/healthz` |
 | `intentd-repos` (optional, `repos.enabled`) | Deployment, PDB, NetworkPolicy, ServiceAccount | `intentd-server` pods only over internal mTLS `:8444` via the `intentd-repos` ClusterIP Service | `/ready`, `/health` (`:8081`) |
 | `intentd-nats` | StatefulSet (official NATS chart) | `tls://intentd-nats.<ns>.svc:4222` | chart defaults |

@@ -60,9 +60,13 @@ render repos "${required[@]}" \
   --set repos.serviceAccount.roleArn=arn:aws:iam::111111111111:role/intent-check-repos \
   --set repos.bucket=intent-check-objects \
   --set repos.tenantRoleArn=arn:aws:iam::111111111111:role/intent-check-repos-tenant
+render server-objects "${required[@]}" \
+  --set server.serviceAccount.roleArn=arn:aws:iam::111111111111:role/intent-check-server \
+  --set server.objects.bucket=intent-check-objects \
+  --set server.objects.tenantRoleArn=arn:aws:iam::111111111111:role/intent-check-server-tenant
 
 echo "== kubeconform"
-for name in default staging smoke repos; do
+for name in default staging smoke repos server-objects; do
   "$kubeconform" -strict -summary -kubernetes-version "$kube_version" \
     -schema-location "$k8s_schemas/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
     -schema-location "$crd_schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
@@ -160,5 +164,8 @@ HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_certs_secr
 
 echo "== repository service (tests/test_repos.py)"
 HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_repos.py"
+
+echo "== server object storage (tests/test_server_objects.py)"
+HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_server_objects.py"
 
 echo "helm checks passed"

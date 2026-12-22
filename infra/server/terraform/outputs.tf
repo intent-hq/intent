@@ -89,7 +89,7 @@ output "planetscale_endpoint_dns" {
 }
 
 output "objects_bucket_name" {
-  description = "Shared S3 bucket storing per-tenant objects under tenants/<tenant>/<kind>/... (repos.bucket in the server Helm chart)."
+  description = "Shared S3 bucket storing per-tenant objects under tenants/<tenant>/<kind>/... (repos.bucket and server.objects.bucket in the server Helm chart)."
   value       = aws_s3_bucket.objects.bucket
 }
 
@@ -99,7 +99,7 @@ output "objects_bucket_arn" {
 }
 
 output "objects_kms_key_arn" {
-  description = "KMS key ARN encrypting the shared per-tenant object bucket (repos.kmsKeyArn in the server Helm chart)."
+  description = "KMS key ARN encrypting the shared per-tenant object bucket (repos.kmsKeyArn and server.objects.kmsKeyArn in the server Helm chart)."
   value       = aws_kms_key.objects.arn
 }
 
@@ -111,6 +111,16 @@ output "repos_role_arn" {
 output "repos_tenant_role_arn" {
   description = "Per-tenant STS role ARN assumed by intentd-repos with session tag tenant=<id> (repos.tenantRoleArn in the server Helm chart)."
   value       = aws_iam_role.repos_tenant.arn
+}
+
+output "server_role_arn" {
+  description = "IRSA base role ARN for the intentd-server ServiceAccount (server.serviceAccount.roleArn in the server Helm chart)."
+  value       = module.server_irsa.arn
+}
+
+output "server_tenant_role_arn" {
+  description = "Per-tenant STS role ARN assumed by intentd-server with session tag tenant=<id> (server.objects.tenantRoleArn in the server Helm chart)."
+  value       = aws_iam_role.server_tenant.arn
 }
 
 output "s3_vpc_endpoint_id" {

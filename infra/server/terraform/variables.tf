@@ -304,6 +304,20 @@ variable "repos_service_account" {
   default     = "intentd-repos"
 }
 
+# --- Server object storage ---------------------------------------------------
+
+variable "server_namespace" {
+  description = "Kubernetes namespace where the intentd Helm chart runs intentd-server (for IRSA trust)."
+  type        = string
+  default     = "intentd"
+}
+
+variable "server_service_account" {
+  description = "Kubernetes ServiceAccount name for intentd-server (for IRSA trust)."
+  type        = string
+  default     = "intentd-server"
+}
+
 variable "extra_tags" {
   description = "Extra tags for every resource."
   type        = map(string)

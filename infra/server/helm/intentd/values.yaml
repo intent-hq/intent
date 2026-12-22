@@ -122,6 +122,25 @@ server:
   # Data directory (INTENTD_DATA_DIR): the WSS certificate, the local
   # socket and tenant work files. Pod-local; tenant state is in Postgres.
   dataSizeLimit: 20Gi
+  serviceAccount:
+    create: true
+    # Defaults to <fullname>-server (matching Terraform server_service_account).
+    name: ""
+    # terraform output server_role_arn (IRSA base role).
+    roleArn: ""
+    annotations: {}
+  # Per-tenant S3 object storage for attachments, note assets, app bundles and
+  # script output snapshots (A7). Leave fields empty to omit the object-storage
+  # env vars (e.g. kind smoke test).
+  objects:
+    # terraform output objects_bucket_name (intent-<env>-objects).
+    bucket: ""
+    # Defaults to global.region when bucket is set.
+    region: ""
+    # terraform output server_tenant_role_arn (STS role assumed per tenant).
+    tenantRoleArn: ""
+    # terraform output objects_kms_key_arn (optional when bucket default SSE-KMS is used).
+    kmsKeyArn: ""
   resources:
     requests: {cpu: "1", memory: 2Gi}
     limits: {memory: 8Gi}
