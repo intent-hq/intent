@@ -606,7 +606,7 @@ FE_BUILD_HEAP_MB ?= 16384
 .PHONY: all help doctor bootstrap-dev-host ensure-submodules ensure-intentd-submodule ensure-fe-submodule ensure-ios-submodule \
 	ensure-fe-toolchain fe-verify-changed \
 	update \
-	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress update-method-goldens update-surface-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
+	build build-intentd build-sidecar warm-cache gate test test-intentd test-scripts test-scripts-changed mine-ws-usage test-changed test-select test-stress method-registries update-method-goldens update-surface-goldens flake-triage list-tests coverage-changed coverage-e2e coverage-all \
 	fmt clippy clippy-postgres shear check-windows check-macos lint-sources lint-repo-slug lint-event-types lint-fixed-sleeps lint-raw-child lint-shell-sleeps lint-shell lint-workflows bash3 check check-changed clean clean-dev \
 	sweep sweep-all sweep-gates sweep-shared-cache sweep-build-disk seed-dev-providers seed-dev-workspaces dev-daemon release-daemon \
 	run-intentd dev-ui dev-sandbox-ui dev-sandbox-app dev-sandbox-stack dev-fe fe-launch \
@@ -1334,6 +1334,12 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	@lints=; $(if $(filter 0,$(strip $(LINTS))),,lints=$$($(SOURCE_LINT_SELECTION)) || exit $$?;) \
 	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		$${lints:+--extra-filterset "$$lints"}
+
+# Names every table, golden and test list a daemon method is missing from, in
+# one report and without a build (intentd scripts/method-registries.py; CI's
+# pr-static runs it). METHOD=<name> reports one method, ok or missing per list.
+method-registries: ensure-intentd-submodule ## List every registry a daemon method is missing from, with the fix for each (METHOD=<name> for one method; no build)
+	@python3 -I -B "$(INTENTD_DIR)/scripts/method-registries.py" $(if $(value METHOD),--method='$(subst ','\'',$(value METHOD))')
 
 # Adding a daemon method changes several reviewed snapshots; each surfaced as
 # its own failed run (intentd#3972 took four ~25-minute changed-tests rounds).
