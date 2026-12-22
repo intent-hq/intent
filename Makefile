@@ -1336,8 +1336,9 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 		$${lints:+--extra-filterset "$$lints"}
 
 # Names every table, golden and test list a daemon method is missing from, in
-# one report and without a build (intentd scripts/method-registries.py; CI's
-# pr-static runs it). METHOD=<name> reports one method, ok or missing per list.
+# one report and without a build (intentd scripts/method-registries.py; intentd
+# CI's release-scripts job runs it on PRs and in the merge queue). METHOD=<name>
+# reports one method, ok or missing per list.
 method-registries: ensure-intentd-submodule ## List every registry a daemon method is missing from, with the fix for each (METHOD=<name> for one method; no build)
 	@python3 -I -B "$(INTENTD_DIR)/scripts/method-registries.py" $(if $(value METHOD),--method='$(subst ','\'',$(value METHOD))')
 
