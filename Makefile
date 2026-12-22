@@ -1335,17 +1335,17 @@ test-select: ensure-intentd-submodule | check-transfer-fixture ## Run only the R
 	$(PG_WRAP)$(RUST_TEST_RUNNER) --label test-select --filterset '$(TEST_SELECT_E)'$(TEST_SELECT_FEATURES) \
 		$${lints:+--extra-filterset "$$lints"}
 
+# Names every table, golden and test list a daemon method is missing from, in
+# one report and without a build (intentd scripts/method-registries.py; CI's
+# pr-static runs it). METHOD=<name> reports one method, ok or missing per list.
+method-registries: ensure-intentd-submodule ## List every registry a daemon method is missing from, with the fix for each (METHOD=<name> for one method; no build)
+	@python3 -I -B "$(INTENTD_DIR)/scripts/method-registries.py" $(if $(value METHOD),--method='$(subst ','\'',$(value METHOD))')
+
 # Adding a daemon method changes several reviewed snapshots; each surfaced as
 # its own failed run (intentd#3972 took four ~25-minute changed-tests rounds).
 # This reruns the method snapshot tests with INTENTD_UPDATE_GOLDENS=1 (and the
 # client.hello fixture test with UPDATE_HELLO_CAPABILITIES=1 when it drifts)
 # through test-select, then lists the files that changed.
-# Names every table, golden and test list a daemon method is missing from, in
-# one report and without a build (intentd scripts/method-registries.py; CI's
-# pr-static runs it). METHOD=<name> reports one method, ok or missing per list.
-method-registries: ensure-intentd-submodule ## List every registry a daemon method is missing from, with the fix for each (METHOD=<name> for one method; no build)
-	@python3 -I -B "$(INTENTD_DIR)/scripts/method-registries.py" $(if $(METHOD),--method '$(subst ','\'',$(METHOD))')
-
 update-method-goldens: ensure-intentd-submodule ## Refresh every snapshot a new daemon method touches (method catalog, agent RPC classes, node-mode refusals, method access, cloud tenant, replica decision, resource class and deadline goldens, client.hello capabilities) and list the changed files
 	@python3 scripts/update_method_goldens.py
 
