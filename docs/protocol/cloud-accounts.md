@@ -326,6 +326,10 @@ repository service (prepared; see
 the hub for a workspace with a home is the repository service and the server
 keeps no repository cache or read-only mirror on its disk (until that service
 is deployed, the server still keeps a repository cache and a read-only mirror).
+Attachments, note assets, published files, app bundles and script output are
+stored in object storage, not on the server's disk (prepared; see
+[Cloud tenant storage](./methods/files-terminal-browser.md#cloud-tenant-storage-prepared)
+and [Tenant object storage errors](./09-error-codes.md#tenant-object-storage-errors-prepared)).
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`

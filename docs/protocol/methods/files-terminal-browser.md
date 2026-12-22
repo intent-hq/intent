@@ -978,6 +978,43 @@ services directly and are unchanged.
 > `terminals[]` entry of the v4.0 envelope) with a `"Terminal"` fallback — see the
 > `terminal.list` row above.
 
+### Cloud tenant storage *(prepared)*
+
+A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) keeps no
+file on the server's disk (see
+[Tenant object storage](../../ARCHITECTURE.md#tenant-object-storage-cloud-tenants)).
+The method shapes do not change; what changes is where the bytes live:
+
+- **Attachments.** `file.placeAttachment`, `file.attachmentUpload.commit` and
+  `workspace.create` attachments store the bytes in object storage under the
+  attachment id. With a machine home, the home also places the file as on a
+  self-hosted tenant, and the call fails if the server's copy cannot be stored.
+  A workspace without a home (the Assistant, a chat-only workspace) accepts
+  attachments too; they live in object storage only. `path` stays
+  `.intent/attachments/<fileName>`.
+- **Reads.** `file.getAttachmentInfo` and `ws.file.getAttachment` read the
+  stored bytes, so they work while the home is detached and after the tenant
+  moves to another server; `exists` is `true` while the stored object exists.
+  `file.read`, `file.readChunk`, `file.exists` and `file.stat` of an
+  attachment path go to the home while it is attached (an agent may have
+  changed the file) and to the stored bytes when it is detached or gone.
+- **Published files.** `ws.file.publish` and the automatic remote artifact
+  transfer store the file like a note asset
+  ([§5.2](./notes-tasks.md#cloud-tenants-prepared)).
+- **Assistant files.** In the Assistant workspace, `file.*` writes other than
+  attachments answer `-32003` `cloud-managed`
+  ([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)).
+- **Errors.** `storage-unavailable` (retryable), `storage-quota` and
+  `storage-busy` (retryable), as in
+  [§9](../09-error-codes.md#tenant-object-storage-errors-prepared). A server
+  without object storage configured refuses these writes with `cloud-managed`.
+- **Uploads in progress.** An open `file.attachmentUpload.*` session is staged
+  on the server that holds the tenant. If the tenant moves, the session is
+  gone (`no attachment upload in progress`); the client begins again with the
+  same `idempotencyKey`.
+
+Self-hosted tenants and the desktop are unchanged.
+
 ### Agent file pull
 
 `ws.file.pull({ fromAgentId, path, to? }) → { path, kind, size, sha256, files, skipped }`

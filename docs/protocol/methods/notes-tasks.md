@@ -208,6 +208,26 @@ since v6.14 (intentd#1162, monorepo#2129) — earlier daemons converted and retu
 convert-with-warnings semantics — grammar, resolution order, and warning contract are
 documented on the `task.convertBlocks` row (§5.4).
 
+### Cloud tenants *(prepared)*
+
+A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) stores
+note assets, workspace status images and published files in object storage
+(see [Tenant object storage](../../ARCHITECTURE.md#tenant-object-storage-cloud-tenants)),
+not under a server assets folder:
+
+- `note.saveAsset` returns the same `assetId` and `url`; `path` is the
+  `workspace-asset://<workspaceId>/<assetId>` URL, not a server file path.
+- The `mimeType`, `originalName`, size and creation time are kept in the tenant
+  database instead of an `<assetId>.meta.json` sidecar. `note.readAsset` and
+  `note.readAssetChunk` answer as before, from the stored bytes, on any server
+  that holds the tenant.
+- Errors: `storage-unavailable` (retryable), `storage-quota`, `storage-busy`
+  (retryable) ([§9](../09-error-codes.md#tenant-object-storage-errors-prepared));
+  a server without object storage configured refuses asset writes with
+  `cloud-managed`.
+
+Self-hosted tenants and the desktop are unchanged.
+
 ### Truncated note reads (additive contract)
 
 Motivated by [intent-hq/intent#7515](https://github.com/intent-hq/intent/issues/7515).
