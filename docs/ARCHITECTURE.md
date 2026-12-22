@@ -2565,7 +2565,7 @@ and the cloud-tenant golden and lint above.
 
 ### Repository service (cloud tenants)
 
-**Status:** prepared (not yet built). A separate stateless service,
+**Status:** built (staging drill pending D4 bring-up). A separate stateless service,
 `intentd-repos`, holds every cloud tenant's repositories so `intentd-server`
 keeps no repository data on its disk and git runs on untrusted repository
 content in a pod without the tenant keyring, account secrets, or Postgres write
@@ -2602,7 +2602,8 @@ flowchart LR
 
   ```sql
   repository(tenant_id, repo_id, provider, host, owner, name, hub_key, remote_url,
-             default_branch, bytes_stored, state, created_at)          -- PK (tenant_id, repo_id)
+             default_branch, bytes_stored, state, created_at,
+             last_full_repack_at, unused_since)                         -- PK (tenant_id, repo_id)
   repository_pack(tenant_id, repo_id, pack_sha, bytes, objects, generation,
                   created_at, retired_at)                              -- PK (tenant_id, repo_id, pack_sha)
   repository_ref(tenant_id, repo_id, name, target, updated_at)         -- PK (tenant_id, repo_id, name)
@@ -2647,13 +2648,14 @@ flowchart LR
   short-circuit are off.
 
 **Replica cache and routing.** Each `intentd-repos` replica keeps
-`cache/<tenant>/<repo>/objects/pack/*` on a local ephemeral volume (instance
-NVMe or a gp3 `emptyDir`), reads the live pack list from Postgres, downloads
-missing packs in parallel, and evicts LRU by repository under a per-replica
-disk budget. Refs are never cached; losing the cache costs only a re-download.
-Any replica can serve any repository; for cache hits, the server picks a
-replica by rendezvous hashing of `(tenant_id, repo_id)` over the live replicas in
-the process address registry, skipping any replica that does not answer.
+`cache/<tenant>/<repo>/objects/pack/*` on a local ephemeral volume (`emptyDir`
+in Helm, default 10 GiB budget), reads the live pack list from Postgres,
+downloads missing packs in parallel, and evicts LRU by repository under a
+per-replica disk budget. Refs are never cached; losing the cache costs only a
+re-download. Any replica can serve any repository; `intentd-server` connects to
+`INTENTD_REPOS_URL` (the internal ClusterIP `Service` in Kubernetes, which
+distributes traffic across healthy replicas; per-repository rendezvous routing
+over the process address registry is deferred).
 
 **Compaction, retention, deletion, and orphan sweep.**
 
@@ -2703,7 +2705,7 @@ the process address registry, skipping any replica that does not answer.
 
 **Limits per tenant.** Quotas are counted from `repository_pack.bytes`. Wire
 error codes are defined in
-[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#repository-service-errors-prepared).
+[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#repository-service-errors).
 
 | Limit | Default | Error |
 |---|---|---|
@@ -2722,7 +2724,7 @@ error codes are defined in
 |---|---|
 | Server holder dies or hands off | New holder has nothing to rebuild (refs in Postgres, packs in S3); PR create and merge work immediately with zero clones; in-flight node push fails and is retried by the node |
 | Old holder still running after losing the tenant | Its ref writes fail the tenant-lease fence |
-| `intentd-repos` replica dies | Server picks the next replica, which downloads missing packs; in-flight git sessions fail and are retried; uploads without a committed transaction are swept later |
+| `intentd-repos` replica dies | Subsequent calls route to a healthy replica, which downloads missing packs from S3; in-flight git sessions fail and are retried; uploads without a committed transaction are swept later |
 | Two writers race on one ref | One CAS wins; the other fails like a non-fast-forward |
 | S3 unavailable | Repository operations fail with `repository-unavailable` (retryable); chats, notes, and homes keep working; homes keep their checkouts and retry backups (`backupWarning` after 15 min) |
 | Postgres unavailable | Same as for the rest of the tenant |
@@ -2734,6 +2736,18 @@ refuses repository workspaces with `cloud-managed` (fail closed, no fallback to
 the local disk). Self-hosted tenants and the desktop daemon keep
 `LocalGitStorage`, the hub, and the read-only mirror unchanged. The desktop
 `intentd` binary does not link the S3 client or the repository service crates.
+
+**Implementation and verification.** Implemented across `intent-object-store`
+(filesystem + S3/STS backends), `intent-repo-engine` (scratch repos, alternates,
+typed `intent-repo-pre-receive` hook, compaction/retention/sweep), `intentd-repos`
+(internal HTTP/2 mTLS service, limits, metrics, `/ready`, keyed maintenance jobs),
+`intentd-server/src/repos.rs` (`ReposServiceClient` and `ReposServiceHost`),
+`intent-services` (`RepositoryHost` port and `hub_entry_points_lint` golden), and
+Terraform/Helm (`infra/server/helm/intentd/templates/repos/`). End-to-end
+coverage lives in `intentd-server/tests/repos_service_e2e.rs` (unconfigured-cloud
+fail-closed refusal, self-hosted host selection, cloud workspace lifecycle,
+hub operations, stale-epoch fencing, and cold-cache config lookup over Postgres
+and MinIO).
 
 ### Tenant object storage (cloud tenants)
 
