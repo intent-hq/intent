@@ -26,6 +26,20 @@ active computer before switching. Older daemons (`< 18.2`) return `-32601` for
 `workspace.getPrimaryClient` / `workspace.setPrimaryClient`; clients gate on `protocolVersion >= 18.2`
 and fall back to the legacy names. No store migration; no `harnessVersion` bump.
 
+Also within 18.2 (additive paged read + bounded detail row; no store migration): **bounded
+`workspace.get` and `workspace.listPullRequests`**
+([§5.1](./methods/workspace.md#paged-pull-requests-workspacelistpullrequests),
+[§5.23](./methods/workspace.md#523-usage-metrics--workspacegettokenusage)). To stop
+`workspace.get` from growing linearly with agent count and PR history: `workspace.get` (and
+workspace mutation responses) omit `tokenUsage` (served solely by `workspace.getTokenUsage` +
+`workspace:tokenUsage-changed`); `agentSummary` keeps true `count` while capping `agents` and
+`agentIds` at 50 highest-priority live/ancestor/top-level/recent entries (`WORKSPACE_AGENT_SUMMARY_CAP`);
+and `workspace.get` caps `pullRequests` at 5 (`WORKSPACE_LIST_PR_CAP`, keeping per-PR
+`headSha`/`author`) with `pullRequestsTotal` when truncated. Adds the paged read
+`workspace.listPullRequests { workspaceId, limit?, nextToken? } -> { pullRequests, total, nextToken }`
+for the full merged PR pool; older daemons answer `-32601` and clients fall back to
+`workspace.get`.
+
 Also within 18.2 (additive optional response field, presence-detected; no method-catalog
 change, so no version bump): **runner waits** ([§5.7](./05-method-catalog.md#systemstatus--runner-waits-additive)).
 On a machine that runs agents for backends, `system.status` gains administrator-only

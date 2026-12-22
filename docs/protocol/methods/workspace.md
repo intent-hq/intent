@@ -25,7 +25,8 @@ unchanged. Host-administration virtual workspaces retain their existing boundary
 | --- | --- | --- |
 | workspace.list | includeArchived?: boolean (default false), includeRetired?: boolean (default false) — `includeArchived: true` alone never returns `status: "Retired"` rows; see [Retired workspaces](#retired-workspaces); limit?: integer, nextToken?: string *(see [Paged workspace lists](#paged-workspace-lists))* | { workspaces: Workspace[], nextToken } — triggers background backfill: existing workspaces with a repositoryPath but missing repositoryOwner/Name are enriched from the origin remote URL (same GitHub derivation as workspace.create, non-blocking spawn, deduped per workspace per daemon lifecycle, skips non-GitHub remotes, persists updates, emits workspace:updated with changed fields). **Membership-narrowed** for a non-administrator caller: only workspaces the bound principal is a member of are returned, and every `Workspace` row carries `myRole` (`"owner"` \| `"collaborator"` \| `"manager"` under `workspaceGuestRoles: 1`), `memberCount` and `openInviteCount` (§5.48) |
 | workspace.findByPullRequest *(`prWorkspaceLookup: 1`)* | url (req): string — a GitHub-form pull-request URL, `https://<host>/<owner>/<repo>/pull/<number>` (trailing path, query or fragment ignored). No `workspaceId`: daemon-global | { workspaces: PullRequestWorkspace[] } — every workspace the daemon has linked to that PR, most recently linked first; `[]` when none. Archived workspaces are included; deleted and remote workspaces never are, and retired workspaces only with the additive `includeRetired: true` param ([Retired workspaces](#retired-workspaces)). Membership-narrowed like `workspace.list`. `-32602 { code: "invalid-params" }` when `url` is missing or not a pull-request URL. See [PR workspace lookup](#pull-request-workspace-lookup) |
-| workspace.get | workspaceId (req) | { workspace: Workspace } — -32602 if not found, **or** if the caller is not a member of it (same `{ code: "not-found" }`, indistinguishable by design; §5.48) |
+| workspace.get | workspaceId (req) | { workspace: Workspace } — -32602 if not found, **or** if the caller is not a member of it (same `{ code: "not-found" }`, indistinguishable by design; §5.48). Bounded payload: omits `tokenUsage` (read via `workspace.getTokenUsage`), caps `agentSummary.agents`/`agentIds` at 50 with true `count`, and caps `pullRequests` at 5 (`WORKSPACE_LIST_PR_CAP`, preserving per-PR `headSha`/`author`) with `pullRequestsTotal` when truncated |
+| workspace.listPullRequests | workspaceId (req), limit?: integer (default 50, max 200), nextToken?: string *(see [Paged pull requests](#paged-pull-requests-workspacelistpullrequests))* | { pullRequests: PullRequestInfo[], total: number, nextToken: string \| null } — full merged PR pool (workspace + secondary git roots + non-cancelled PR monitors, unslimmed detail entries) in deterministic lifecycle-priority order; membership-gated like `workspace.get` (`-32602` if not found or non-member) |
 | workspace.create | workspace fields (incl. repositoryPath?, baseRef?, branch?, remote?, skipIsolation? (canonical; deprecated alias skipWorktree?), skipBaseRefresh?, pullSourceBranch? *(`workspaceCreateAtomic: 1`)*, prNumber? *(`workspaceCreateAtomic: 1`)*, githubUrl?, repositoryCheckout? (GitLab selection; see [GitLab project checkout](#gitlab-project-checkout)), clonePath?, isNewRepo?, progressId?, contextLinks? (PR-aware when carrying a pr-kind link), origin? ({ kind: "proposal", agentId, proposalId })); optional initialAgent: { prompt?, name?, model?, reasoningEffort?, specialist?, provider?, behaviorPrompt?, agentType?, attachments? *(`workspaceCreateAtomic: 1`)*, imageBlocks?, fileBlocks?, metadata?, placement? } (no `agentId` — server-assigned, `-32602` if supplied); OR optional importSession *(`workspaceCreateAtomic: 1`; mutually exclusive with `initialAgent`)*: { provider, sessionId, name?, prompt?, contextReferences?, imageBlocks?, fileBlocks?, attachments? }. Every `-32602` rejection is validated pre-side-effect; see details below | { workspace: Workspace, initialAgent?: AgentLite, importedSession?: { sessionId, forked, messageCount }, proposalOrigin? } — details below. |
 | workspace.update | workspaceId (req) + fields to change — the skip toggle uses the same wire names as create: skipIsolation? (canonical; deprecated alias skipWorktree?, either set ⇒ same behavior); the `workspace:updated { changes }` delta serializes it under the canonical skipIsolation name; `statusImageAssetId?: string \| null` is clearable (missing = untouched, `null` = clear, string = set — see the `statusImageAssetId` notes below); `label?: string \| null` is clearable the same way ([notes](#workspace-labels)); `autoArchiveDisabled?: boolean` ([notes](#auto-archive-opt-out)); `workDone?`. A **collaborator** member may change only `title`, `tags`, `statusMessage`, `statusImageAssetId`, `workDone` — any other key is `-32003 { code: "forbidden", detail }` (§5.48). **Archive lifecycle delegation** ([intent-hq/intentd#2066](https://github.com/intent-hq/intentd/pull/2066)): the generic row write never touches `archived` / `archivedAt` and holds `status` while the row is archived — lifecycle state moves only through `workspace.archive` / `workspace.unarchive`. An update carrying `archived` and/or `status: "Archived"` / `"Active"` applies the other fields first, then delegates the flip to those paths: `archived: true` or `status: "Archived"` runs the full `workspace.archive` teardown (guests detached, open invites revoked, hooks / monitors / turns torn down); `archived: false`, or a non-archived `status` on an archived row, runs `workspace.unarchive`. The delegated path publishes the `{ archived, status, archivedAt }` delta itself (`archivedAt` is set by the archive/unarchive path, never by a generic update field), so the update's own `workspace:updated` delta has `archived` and `status` removed from it — both arrive only in the delegated lifecycle delta — and is skipped entirely when nothing else changed. A contradictory pair (e.g. `archived: true` + `status: "Active"`) is `-32602 { code: "invalid-params" }` and nothing is written | { workspace: Workspace } |
 | workspace.delete | workspaceId (req), undoDelayMs? *(v6.7)* | { success: true } — details below the table. |
@@ -1545,8 +1546,8 @@ each with a dedicated change event (§6.5) that carries the new value:
 string enum — `"Active" | "Inactive" | "Archived" | "Retired" | "Deleted"` (src/shared/types.ts; `"Retired"` is additive, see [Retired workspaces](#retired-workspaces)) — both on
 the wire and as the stored DB word (matching the `PullRequestStatus` precedent). Optional
 `Workspace` fields (`statusMessage`, `statusImageAssetId`, `label`, `autoArchiveDisabled`, `plainFolder`, `parentWorkspaceId`, `baseRef`, `prUrl`, `prNumber`,
-`prStatus`, `activePullRequest`, `pullRequests`, `pullRequestsTotal` (list rows only, see
-**List-row slimming** below), `contextLinks`, `archivedAt`, `retiredAt`,
+`prStatus`, `activePullRequest`, `pullRequests`, `pullRequestsTotal` (when `pullRequests`
+was capped on `workspace.list` or `workspace.get`, see **List-row slimming** below), `contextLinks`, `archivedAt`, `retiredAt`,
 `checkoutMode`, repository/worktree fields, …) are
 **omitted when absent**
 (`skip_serializing_if`) rather than emitted as `null`, so clients see only populated keys.
@@ -1874,12 +1875,15 @@ step 4, the git-root fold, which also canonicalizes the row's own `activePullReq
 `pullRequests` copies in place on every surface that derives `displayStatus`, `workspace.get`
 included) and the monitored PRs feed them through the monitor signals
 (intentd#1329), so the emitted `pullRequests` array and `displayStatus` agree on what the
-workspace's PRs are. `workspace.get` serves the **same merged pool** (workspace + git-root +
-monitor entries, same source priority / URL dedup / lifecycle rules) **uncapped** and with no
-`pullRequestsTotal`, while the list emit paths (`workspace.list`, the workspace channel's
-seq-0 rows and deltas) carry that pool capped at **5** entries, prioritizing draft/open PRs before merged/closed PRs
-(`WORKSPACE_LIST_PR_CAP`) with `pullRequestsTotal` when truncated — so `workspace.get` is
-the recovery surface for the full pool (see the detail-only table below). Everything else is
+workspace's PRs are. Both `workspace.get` and the list emit paths (`workspace.list`, the
+workspace channel's seq-0 rows and deltas) carry that **same merged pool** (workspace +
+git-root + monitor entries, same source priority / URL dedup / lifecycle rules) capped at
+**5** entries, prioritizing draft/open PRs before merged/closed PRs (`WORKSPACE_LIST_PR_CAP`),
+with `pullRequestsTotal` present when truncated. `workspace.get` retains the per-PR detail
+fields (`headSha`, `author`) on `activePullRequest` and on the surviving `pullRequests[]`
+entries; `workspace.listPullRequests` is the paged recovery surface for the full merged pool
+(see **List-row slimming** and [Paged pull requests](#paged-pull-requests-workspacelistpullrequests)
+below). Everything else is
 unchanged: the stored `workspace.pull_requests` column keeps its workspace-repo semantics
 (PR discovery/refresh writes it as before, and the explicit-null clear below still targets
 only the stored value), the write-path responses carry the unmerged workspace-level list
@@ -1920,6 +1924,17 @@ omitted** (see its bullet below):
   exclusion matches the default `agent.list` read (its SQL filter is `retired_at IS NULL`
   only), which itself still serves `deleted` rows — so the summary is a strict subset of
   that read, not the same row set; `agent.restore` brings a retired row back.
+  **Bounded summary (`WORKSPACE_AGENT_SUMMARY_CAP = 50`):** `count` always carries the true
+  total of live (non-deleted, non-retired) sessions, while `agents` and `agentIds` carry at
+  most **50** entries. Workspaces with 50 or fewer live sessions are returned in full and
+  untouched. When more than 50 live sessions exist, entries are selected by priority: (1)
+  active/in-flight/error/attention-bearing sessions (`pending`, `active`, `Processing`,
+  `Waiting`, `error`, or with a pending attention request), top-level non-background first,
+  then `updatedAt` descending; (2) the `parentAgentId` ancestor chain up to the root for any
+  tier-1 session so delegation trees remain intact; (3) remaining top-level non-background
+  sessions, coordinator (`specialist: "spec-writer"`) first, then `updatedAt` descending; (4)
+  remaining live sessions by `updatedAt` descending (tie-broken by `id` ascending). Callers
+  that need the full session list read `agent.list` (paged, §5.5).
   This matches the **live iOS `WorkspaceStore.parseWorkspace` consumer** (the richer
   `{ count, agents }` form); `agentIds` is additionally emitted alongside it for forward-compat with
   the slim TS `WorkspaceAgentIdSummary { agentIds }` (a future desktop-on-intentd reads
@@ -1962,28 +1977,33 @@ Every stripped optional field is simply **absent** on list rows (never `null`; t
 `diskUsage` precedent), so this is not a wire-shape change; the one non-optional case is
 `diffSummary.files`, which is always serialized and is emptied to `[]` whenever a list row
 carries a `diffSummary` at all (the aggregate enrichment leaves `diffSummary` absent on the
-normal list paths, so today the whole object is absent). `workspace.get` never slims and
-keeps serving every field. The list-only omissions are:
+normal list paths, so today the whole object is absent). `workspace.get` keeps the detail-only
+fields (`setupScript`, `contextLinks`, per-PR `headSha`/`author`, and `agentSummary` on
+archived rows), but applies the same payload bounds on unbounded per-agent/per-PR collections:
+it omits `tokenUsage` (served solely by `workspace.getTokenUsage` + `workspace:tokenUsage-changed`),
+caps `agentSummary.agents` / `agentIds` at **50** (`WORKSPACE_AGENT_SUMMARY_CAP`, keeping true
+`count`), and caps `pullRequests` at **5** (`WORKSPACE_LIST_PR_CAP`, setting `pullRequestsTotal`
+when truncated; full pool on `workspace.listPullRequests`). The list-only and shared omissions are:
 
-| Omitted on list rows | Detail read | Rationale |
+| Omitted or capped | Full read | Rationale |
 | --- | --- | --- |
-| `tokenUsage` | `workspace.get`, `workspace.getTokenUsage` + `workspace:tokenUsage-changed` (§5.23) | Persisted tally dominated large frames; no list consumer reads it |
-| `agentSummary` on **archived** rows only | `workspace.get` | No HUD/coverflow agent card renders for an archived workspace; active rows keep the full summary |
-| `setupScript` | `workspace.get`, `workspace.getSetupScript` (§5.25) | Unbounded script body read only by the open workspace's chat/setup surfaces |
-| `contextLinks` | `workspace.get` | Consumed once, when a client opens the workspace and seeds its layout from the linked pages |
-| `diskUsage` (absent), `diffSummary.files` (`[]` when a `diffSummary` is present) | `workspace.diskUsage`, path-scoped `git.diffs` / `git.numstat` (§5.6) | Never populated on the list path anyway; cleared so the guarantee holds by construction (`diffSummary` totals stay) |
-| `activePullRequest` / `pullRequests[]` entry fields `headSha`, `author` | `workspace.get` | Hover-tooltip data; list contexts (sidebar PR dropdown, card status, delete warning) need `number` / `url` / `title` / `status` / `isDraft` and the timestamps used for ordering, which stay. `mergeable` / `mergeableState` also stay on list entries: the client derives the PR lifecycle display status from them off list rows |
-| `pullRequests[]` entries beyond the **5** highest-priority candidates (`WORKSPACE_LIST_PR_CAP`) | `workspace.get` (the full **merged** pool — the workspace's own entries plus the git-root and PR-monitor entries the emit-path merge folds in, same source priority / URL dedup / lifecycle rules as the list rows — uncapped, in merge order: stored entries, then git-root, then monitor-derived) | The pool's length is unbounded in production (unlike the active row's `agentSummary`, which is deliberately left uncapped, it is cheap to bound), and the row budget was sized from a five-entry pool. Survivors are ordered by lifecycle: draft, open (including queued/conflicted), merged, then closed. Within each lifecycle state, the entry matching `activePullRequest` (by exact repository-qualified `url` — `id` / `number` collide across the repositories the merged pool spans; an entry without a URL never stands in for an active PR that has one, and `number` decides only between an active PR and an entry that both lack a URL) leads, followed by `updatedAt` descending and `number` descending on ties. A terminal active PR cannot displace unfinished PRs in the capped pool; it remains available separately as `activePullRequest`. A pool of 5 or fewer is left as stored (no reorder). `activePullRequest` itself is never removed (its entry is slimmed like the pool's) |
+| `tokenUsage` (omitted on `workspace.list`, `workspace.get`, and workspace mutation responses) | `workspace.getTokenUsage` + `workspace:tokenUsage-changed` (§5.23) | Per-agent usage maps grow linearly with agent count and dominated large `workspace.get` frames; all usage readers already use `workspace.getTokenUsage` |
+| `agentSummary` on **archived** list rows only (active list rows and `workspace.get` serve it capped at 50 entries with true `count`) | `agent.list` (§5.5) | No HUD/coverflow agent card renders for an archived workspace; capping `agents`/`agentIds` at 50 keeps active rows and `workspace.get` bounded while preserving live agents, their ancestors, and recent top-level agents |
+| `setupScript` (list rows only) | `workspace.get`, `workspace.getSetupScript` (§5.25) | Unbounded script body read only by the open workspace's chat/setup surfaces |
+| `contextLinks` (list rows only) | `workspace.get` | Consumed once, when a client opens the workspace and seeds its layout from the linked pages |
+| `diskUsage` (absent), `diffSummary.files` (`[]` when a `diffSummary` is present) | `workspace.diskUsage`, path-scoped `git.diffs` / `git.numstat` (§5.6) | Never populated on the list or get paths anyway; cleared so the guarantee holds by construction (`diffSummary` totals stay) |
+| `activePullRequest` / `pullRequests[]` entry fields `headSha`, `author` (list rows only; kept on `workspace.get` and `workspace.listPullRequests`) | `workspace.get`, `workspace.listPullRequests` | Hover-tooltip data; list contexts (sidebar PR dropdown, card status, delete warning) need `number` / `url` / `title` / `status` / `isDraft` and the timestamps used for ordering, which stay. `mergeable` / `mergeableState` also stay on list entries: the client derives the PR lifecycle display status from them off list rows |
+| `pullRequests[]` entries beyond the **5** highest-priority candidates (`WORKSPACE_LIST_PR_CAP`, capped on both `workspace.list` and `workspace.get`) | `workspace.listPullRequests` (paged full **merged** pool — the workspace's own entries plus the git-root and PR-monitor entries, same source priority / URL dedup / lifecycle rules, unslimmed detail entries) | The pool's length is unbounded in production, and both list and get payloads must stay bounded. Survivors are ordered by lifecycle: draft, open (including queued/conflicted), merged, then closed. Within each lifecycle state, the entry matching `activePullRequest` (by exact repository-qualified `url` — `id` / `number` collide across the repositories the merged pool spans; an entry without a URL never stands in for an active PR that has one, and `number` decides only between an active PR and an entry that both lack a URL) leads, followed by `updatedAt` descending and `number` descending on ties. A terminal active PR cannot displace unfinished PRs in the capped pool; it remains available separately as `activePullRequest`. A pool of 5 or fewer is left as stored (no reorder). `activePullRequest` itself is never removed (list rows slim it; `workspace.get` keeps `headSha`/`author`) |
 
-**`pullRequestsTotal?: number`** is the one **list-only** key: present on a `workspace.list` /
-lite `workspace.subscribe` seq-0 row only when the cap above truncated `pullRequests`, carrying
-the pre-cap (post-merge) pool length (so a client can render "+N more" and fetch the full pool
-via `workspace.get`, which serves the same merged pool uncapped — every entry the cap dropped is
-recoverable there, whichever source it came from); absent (never `null`) when the pool fit, and
-**never** on `workspace.get`. Derived-field ladder: computed on the list emit path from the row
-already in hand (the length of the pool being truncated — no extra read), never persisted; the
-`workspace.get` merge is two scoped store reads (git roots, non-cancelled monitors — the same
-narrow projection as the list's bulk read), no forge calls.
+**`pullRequestsTotal?: number`** is present on a `workspace.list`, lite `workspace.subscribe`
+seq-0, or `workspace.get` row only when the cap above truncated `pullRequests`, carrying the
+pre-cap (post-merge) pool length (so a client can render "+N more" and fetch the full pool via
+`workspace.listPullRequests`, which serves the same merged pool paged and unslimmed — every
+entry the cap dropped is recoverable there, whichever source it came from); absent (never
+`null`) when the pool fit. Derived-field ladder: computed on the emit path from the row already
+in hand (the length of the pool being truncated — no extra read), never persisted; the
+`workspace.get` / `workspace.listPullRequests` merge is two scoped store reads (git roots,
+non-cancelled monitors — the same narrow projection as the list's bulk read), no forge calls.
 
 Fixed-size scalars stay on list rows even when only detail surfaces read them
 (`baseCommitSha`, `path` / `repositoryPath` / `worktreePath`): a 40-hex SHA buys nothing per
@@ -2592,6 +2612,30 @@ ignore `nextToken` see only the first page.
   `limit` rows (rows it may not see are skipped after the page is read) and still carry a
   `nextToken`; clients keep following the token until it is `null`.
 - Row shape is unchanged: paged rows are the same enriched, list-slimmed `Workspace` rows.
+
+#### Paged pull requests (`workspace.listPullRequests`)
+
+Dedicated paged read for a workspace's full merged pull-request pool (the workspace's stored
+`pullRequests` plus secondary git-root PRs and non-cancelled PR-monitor entries, canonicalized
+and URL-deduped with the same source priority and lifecycle upgrade rules as `workspace.get` /
+`workspace.list`, and **unslimmed** — keeping per-PR `headSha` and `author`). Clients call it
+when a `workspace.list` or `workspace.get` row carries `pullRequestsTotal` above
+`pullRequests.length` (falling back to `workspace.get` on `-32601` against older daemons).
+
+- **Access:** membership-gated like `workspace.get` (`-32602` if the workspace is missing or
+  the caller is not a member); readable on archived and retired workspaces. The virtual Chief
+  workspace returns `{ pullRequests: [], total: 0, nextToken: null }`.
+- **Order:** deterministic lifecycle priority — draft, open (including queued/conflicted),
+  merged, then closed; within each state the entry matching `activePullRequest` leads, then
+  `updatedAt` descending, `number` descending, and `url` ascending on ties.
+- **`limit`:** integer, default **50**, maximum **200** (larger values clamp down, values
+  below 1 clamp to 1); a non-integer is `-32602` `limit must be an integer`.
+- **Byte budget:** a page stops once its entries would exceed **480,000 bytes** of serialized
+  JSON, always admitting at least one entry while entries remain.
+- **Result:** `{ pullRequests: PullRequestInfo[], total: number, nextToken: string | null }`.
+  `total` is the full merged pool length; `nextToken` is an opaque scoped cursor (`null` after
+  the last page). A malformed token or one minted for another workspace is `-32602`
+  `invalid or mismatched nextToken`.
 
 #### Retired workspaces
 
@@ -3647,16 +3691,17 @@ and writes through — clients must not assume `tokenUsage` can never drop back 
 neither the live update nor the scan has an RPC (§6.8). `workspace.getTokenUsage` requires
 `workspaceId`.
 
-**`tokenUsage` is detail-only on the list paths** (since
-[intent-hq/intentd#1359](https://github.com/intent-hq/intentd/pull/1359),
-[monorepo#3041](https://github.com/intent-hq/monorepo/issues/3041)): although the tally is
-persisted on the `Workspace` row, `workspace.list` rows and the lite `workspace.subscribe`
-seq-0 snapshot rows (§6.9) **never serve** `tokenUsage` — the field is optional
-(`skip_serializing_if`), so it is simply absent (never `null`), following the v4.2
-`diskUsage` precedent. `workspace.get` keeps serving it, and clients that need usage read
-`workspace.getTokenUsage` + `workspace:tokenUsage-changed` as before (the FE already did
-exactly this — no list consumer read the field off list rows). The full set of list-only
-omissions is tabulated under **List-row slimming** in the `Workspace` payload notes above.
+**`tokenUsage` is served exclusively via `workspace.getTokenUsage` + `workspace:tokenUsage-changed`**
+(list paths since [intent-hq/intentd#1359](https://github.com/intent-hq/intentd/pull/1359),
+[monorepo#3041](https://github.com/intent-hq/monorepo/issues/3041); extended to `workspace.get`
+and workspace mutation responses to keep `workspace.get` bounded): although the tally is
+persisted on the `Workspace` row, `workspace.list`, lite `workspace.subscribe` seq-0 snapshot
+rows (§6.9), `workspace.get`, and workspace mutation responses **never serve** `tokenUsage` —
+the field is optional (`skip_serializing_if`), so it is simply absent (never `null`), following
+the v4.2 `diskUsage` precedent. Clients that need usage read `workspace.getTokenUsage` +
+`workspace:tokenUsage-changed` (the FE already did exclusively this — no row consumer read
+`Workspace.tokenUsage`). The full set of omissions and caps is tabulated under **List-row
+slimming** in the `Workspace` payload notes above.
 
 | Method | Params | Result |
 | --- | --- | --- |
