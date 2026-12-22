@@ -1945,6 +1945,42 @@ NO_MATCH_HINT = ("check the filter (test names include their module path, "
                  "feature needs it enabled, e.g. FEATURES=intent-store/postgres")
 
 
+def _load_required_features():
+    try:
+        if __package__:
+            from . import required_features
+        else:
+            import required_features
+        return required_features
+    except ImportError:
+        return None
+
+
+def auto_required_features(
+    intentd_dir: Path, filterset: str, features: str | None
+) -> tuple[list[str], list[str]]:
+    helper = _load_required_features()
+    if helper is None:
+        return [], []
+    return helper.auto_features_for_filterset(intentd_dir, filterset, features)
+
+
+def add_features_to_selection(selection: list[str], extra: list[str]) -> list[str]:
+    helper = _load_required_features()
+    if helper is None:
+        return list(selection)
+    return helper.add_features_to_selection(selection, extra)
+
+
+def no_match_hint(intentd_dir: Path, selection: list[str], env: dict[str, str] | None = None) -> str:
+    helper = _load_required_features()
+    if helper is not None:
+        hint = helper.missing_features_hint(intentd_dir, selection, env=env)
+        if hint:
+            return hint
+    return NO_MATCH_HINT
+
+
 def open_paths(candidates: list[Path]) -> set[str] | None:
     """Resolved paths any inspectable process has open or is executing; None if unknown."""
     proc = Path("/proc")
@@ -2167,6 +2203,15 @@ def run_nextest(args: argparse.Namespace) -> int:
     intentd_dir = (repo_root / args.intentd_dir).resolve()
     cache_dir = Path(args.cache_dir).expanduser().resolve()
     plans = split_plans(args.plan)
+    filterset = getattr(args, "filterset", None)
+    if filterset:
+        auto_features, auto_targets = auto_required_features(
+            intentd_dir, filterset, getattr(args, "features", None)
+        )
+        if auto_features:
+            print(f"[{label}] enabling FEATURES={','.join(auto_features)} "
+                  f"(required by {', '.join(auto_targets)})", flush=True)
+            plans = [add_features_to_selection(plan, auto_features) for plan in plans]
     callback_mode = callback_fixture_mode(plans)
     env, fixture_identity, transfer_identity, cargo_config = prepare_test_env(
         repo_root, intentd_dir, plans, label)
@@ -2500,12 +2545,14 @@ def run_nextest(args: argparse.Namespace) -> int:
                         result["exit_code"] = status
                         save_receipt()
                     if status != 0 and not any(meta["active"] for meta in inventories[index - 1].values()):
+                        hint = no_match_hint(intentd_dir, selection, env)
                         print(f"[{label}] ERROR: selection {index} matched no tests: {shlex.join(selection)}; "
-                              f"{NO_MATCH_HINT}", file=sys.stderr, flush=True)
+                              f"{hint}", file=sys.stderr, flush=True)
                     elif status != 0 and not policy and not runnable(inventories[index - 1]):
                         count = sum(1 for meta in inventories[index - 1].values() if meta["active"])
+                        hint = no_match_hint(intentd_dir, selection, env)
                         print(f"[{label}] ERROR: selection {index} matched only skipped/ignored tests ({count}), "
-                              f"so nothing ran: {shlex.join(selection)}; {NO_MATCH_HINT}",
+                              f"so nothing ran: {shlex.join(selection)}; {hint}",
                               file=sys.stderr, flush=True)
                     if status != 0:
                         if not no_fail_fast:

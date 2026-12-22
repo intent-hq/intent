@@ -480,6 +480,7 @@ else
   cp "$repo_root/Makefile" "$mono/Makefile"
   cp "$repo_root/scripts/resumable_nextest.py" "$mono/scripts/resumable_nextest.py"
   cp "$repo_root/scripts/gate_storage.py" "$mono/scripts/gate_storage.py"
+  cp "$repo_root/scripts/required_features.py" "$mono/scripts/required_features.py"
   cp "$repo_root/scripts/check_watch_capacity.py" "$mono/scripts/"
   cp "$repo_root/scripts/intentd_tree_preflight.py" "$mono/scripts/"
   cp "$repo_root/scripts/postgres_store_hint.py" "$mono/scripts/"

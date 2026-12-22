@@ -67,9 +67,11 @@ import uuid
 
 if __package__:
     from .nextest_stress import ANSI_RE, PASS_STATUSES
+    from . import required_features
     from . import scratch_postgres
 else:
     from nextest_stress import ANSI_RE, PASS_STATUSES
+    import required_features
     import scratch_postgres
 
 LABEL = "[flake-triage]"
@@ -247,6 +249,15 @@ def postgres_features(intentd: Path, tests: list[tuple[str, str]]) -> list[str]:
     for binary, test in tests:
         feature = binary.partition("::")[0] + "/postgres"
         if feature not in features and postgres_gated(intentd, binary, test):
+            features.append(feature)
+    return features
+
+
+def required_test_features(intentd: Path, tests: list[tuple[str, str]]) -> list[str]:
+    """Cargo features the failing tests need: Cargo required-features plus postgres #[cfg] gates."""
+    features = required_features.features_for_binaries(intentd, tests)
+    for feature in postgres_features(intentd, tests):
+        if feature not in features:
             features.append(feature)
     return features
 
@@ -1027,7 +1038,7 @@ def triage(args) -> int:
                                   "(a build or setup failure?); pass E='<nextest filterset>'")
             say("failing tests: " + ", ".join(f"{binary} {test}" for binary, test in run_tests))
             args.filterset = filterset_for(run_tests)
-            features = postgres_features(Path(args.repo_root) / args.intentd_dir, run_tests)
+            features = required_test_features(Path(args.repo_root) / args.intentd_dir, run_tests)
             if features and not any(item.startswith("FEATURES=") for item in args.stress_arg):
                 args.stress_arg.append("FEATURES=" + " ".join(features))
                 say(f"the failing tests build only with FEATURES={' '.join(features)}; using it")
@@ -1035,6 +1046,14 @@ def triage(args) -> int:
         # asks for a different main, so the PR is merged onto that instead.
         if not args.base and meta.get("event") == "merge_group" and queue_base(head_branch) and meta.get("headSha"):
             args.base, queue_head = queue_base(head_branch), meta["headSha"]
+
+    if args.filterset and not any(item.startswith("FEATURES=") for item in args.stress_arg):
+        inferred, _ = required_features.auto_features_for_filterset(
+            Path(args.repo_root) / args.intentd_dir, args.filterset, include_postgres=True
+        )
+        if inferred:
+            args.stress_arg.append("FEATURES=" + " ".join(inferred))
+            say(f"the selected tests build only with FEATURES={' '.join(inferred)}; using it")
 
     database(args)
 

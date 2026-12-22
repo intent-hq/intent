@@ -140,6 +140,47 @@ class PostgresStoreHintTests(unittest.TestCase):
         self.repo = self.repo.parent / "missing"
         self.assertEqual(self.hint(), "")
 
+    def test_metadata_postgres_required_features_warns_and_non_postgres_stays_quiet(self):
+        self.write("Cargo.toml", "[workspace]\n")
+        self.write("crates/intent-accounts/src/main.rs", "#[test]\nfn accounts_pg_test() {}\n")
+        self.write("crates/intentd/tests/e2e_wss_gitlab_auth.rs",
+                   "#[tokio::test]\nasync fn gitlab_env_token() {}\n")
+        bin_dir = self.repo.parent / "bin"
+        bin_dir.mkdir()
+        cargo = bin_dir / "cargo"
+        cargo.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "root = os.getcwd()\n"
+            "print(json.dumps({\n"
+            "  'workspace_members': ['intent-accounts 0.0.0', 'intentd 0.0.0'],\n"
+            "  'packages': [\n"
+            "    {'id': 'intent-accounts 0.0.0', 'name': 'intent-accounts', 'features': {'default': [], 'postgres': []},\n"
+            "     'targets': [{'name': 'intentd-accounts', 'kind': ['bin'],\n"
+            "                  'src_path': os.path.join(root, 'crates/intent-accounts/src/main.rs'),\n"
+            "                  'required-features': ['postgres'], 'test': True}]},\n"
+            "    {'id': 'intentd 0.0.0', 'name': 'intentd', 'features': {'default': [], 'repository-test-fixtures': []},\n"
+            "     'targets': [{'name': 'e2e_wss_gitlab_auth', 'kind': ['test'],\n"
+            "                  'src_path': os.path.join(root, 'crates/intentd/tests/e2e_wss_gitlab_auth.rs'),\n"
+            "                  'required-features': ['repository-test-fixtures'], 'test': True}]},\n"
+            "  ]\n"
+            "}))\n"
+        )
+        cargo.chmod(0o755)
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        stderr = self.hint(filterset="package(intent-accounts)", env=env)
+        self.assertIn("FEATURES=intent-accounts/postgres", stderr)
+        self.assertEqual(
+            self.hint("intent-accounts/postgres", filterset="package(intent-accounts)",
+                      env={**env, "INTENT_STORE_TEST_PG_URL": "postgres://x"}),
+            "",
+        )
+        self.assertEqual(
+            self.hint(filterset="test(gitlab_env_token)", env=env),
+            "",
+            "non-postgres required-features are auto-enabled by the runner, not warned here",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
