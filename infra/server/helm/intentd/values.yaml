@@ -130,7 +130,7 @@ server:
     roleArn: ""
     annotations: {}
   # Per-tenant S3 object storage for attachments, note assets, app bundles and
-  # script output snapshots (A7). Leave bucket empty to omit the object-storage
+  # script output snapshots (A7). Leave fields empty to omit the object-storage
   # env vars (e.g. kind smoke test).
   objects:
     # terraform output objects_bucket_name (intent-<env>-objects).

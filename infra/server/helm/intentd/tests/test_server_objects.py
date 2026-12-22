@@ -92,6 +92,24 @@ class ServerObjectsConfigured(unittest.TestCase):
         env = env_map(pod['containers'][0])
         self.assertEqual(env['INTENTD_OBJECTS_S3_REGION'], 'us-west-2')
 
+    def test_annotations_merge_and_optional_kms_key_omitted(self):
+        docs = base.render({
+            'server.serviceAccount.roleArn': self.ROLE_ARN,
+            'server.serviceAccount.annotations.example\\.com/team': 'platform',
+            'server.objects.bucket': 'intent-staging-objects',
+            'server.objects.tenantRoleArn': self.TENANT_ROLE_ARN,
+        })
+        sa = base.by_kind(docs, 'ServiceAccount')['intentd-server']
+        self.assertEqual(sa['metadata']['annotations']['eks.amazonaws.com/role-arn'], self.ROLE_ARN)
+        self.assertEqual(sa['metadata']['annotations']['example.com/team'], 'platform')
+
+        dep = base.by_kind(docs, 'Deployment')['intentd-server']
+        env = env_map(dep['spec']['template']['spec']['containers'][0])
+        self.assertEqual(env['INTENTD_OBJECTS_S3_BUCKET'], 'intent-staging-objects')
+        self.assertEqual(env['INTENTD_OBJECTS_S3_REGION'], 'us-east-2')
+        self.assertEqual(env['INTENTD_OBJECTS_TENANT_ROLE_ARN'], self.TENANT_ROLE_ARN)
+        self.assertNotIn('INTENTD_OBJECTS_KMS_KEY_ARN', env)
+
     def test_invalid_values_are_refused(self):
         for key, bad in [
             ('server.serviceAccount.roleArn', 'not-an-arn'),

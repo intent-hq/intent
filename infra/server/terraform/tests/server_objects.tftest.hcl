@@ -84,7 +84,8 @@ run "server_objects_iam" {
     target          = aws_iam_role.server_tenant
     override_during = plan
     values = {
-      arn = "arn:aws:iam::111111111111:role/intent-staging-server-tenant"
+      arn  = "arn:aws:iam::111111111111:role/intent-staging-server-tenant"
+      name = "intent-staging-server-tenant"
     }
   }
 
@@ -95,6 +96,16 @@ run "server_objects_iam" {
       arn  = "arn:aws:iam::111111111111:role/intent-staging-server"
       name = "intent-staging-server"
     }
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.server_tenant.name == "intent-staging-server-tenant" &&
+      aws_iam_role.server_tenant.max_session_duration == 3600 &&
+      aws_iam_role_policy.server_assume_tenant.role == "intent-staging-server" &&
+      aws_iam_role_policy.server_tenant.role == "intent-staging-server-tenant"
+    )
+    error_message = "server-tenant must keep a 1 h max session and each inline policy must attach to its own server role."
   }
 
   assert {
