@@ -3061,6 +3061,7 @@ here.
 |---|---|---|---|
 | `Workspace` | `attentionReminder` | [Workspace reminder projection (§5.1)](methods/workspace.md) | [cloudlands-fe#3308](https://github.com/intent-hq/cloudlands-fe/pull/3308) |
 | `AgentLite` | `submodules` | [Prepared checkout](./methods/nodes.md#prepared-checkout) | Pending cloudlands-fe prepared-checkout PR ([intent-hq/intent#8594](https://github.com/intent-hq/intent/issues/8594)) |
+| `AgentLite` | `autoApproveProposedWorkspaces` | [Per-agent auto-approve proposed workspaces (§5.5)](./methods/agents.md#55-agent) | Pending cloudlands-fe PR |
 
 ### Staged enum values (app adoption pending)
 
