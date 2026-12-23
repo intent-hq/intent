@@ -54,6 +54,8 @@ FEATURE_CLIPPY_PASSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("intentd-server", "postgres", ("--all-targets",)),
     ("intentd-router", "postgres", ("--all-targets",)),
     ("intent-accounts", "postgres", ("--all-targets",)),
+    ("intent-repo-engine", "postgres", ("--all-targets",)),
+    ("intentd-repos", "postgres", ("--all-targets",)),
 )
 
 

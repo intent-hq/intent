@@ -826,12 +826,14 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # feature out of the workspace lint; the server, router and account API passes use
 # --no-deps as CI does, since the workspace pass lints the other members in
 # their shipped feature set.
-clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server + intentd-router + intent-accounts with --features postgres (CI store-postgres-clippy's Clippy steps)
+clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server + intentd-router + intent-accounts + intent-repo-engine + intentd-repos with --features postgres (CI store-postgres-clippy's Clippy steps)
 	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-server --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-router --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-accounts --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-repo-engine --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-repos --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 # The local twin of intentd CI's check-job step "Unused dependencies
 # (cargo-shear)": unused dependencies and .rs files no crate includes (e.g. a
