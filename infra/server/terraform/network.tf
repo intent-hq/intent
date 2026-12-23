@@ -32,9 +32,10 @@ module "vpc" {
 
 # --- PlanetScale over PrivateLink --------------------------------------------
 # Both databases (Neki for tenant data, unsharded Postgres for accounts) are
-# reached through interface endpoints, never over the public internet. Port
-# 5432 is the direct port (migrations need a session for pg_advisory_lock);
-# 6432 is the transaction pooler for app traffic.
+# reached through interface endpoints, never over the public internet. All Neki
+# connections use port 5432 (Neki routers pool natively); unsharded PlanetScale
+# Postgres uses 5432 for direct connections (migrations need a session for
+# pg_advisory_lock) and 6432 for PgBouncer transaction-mode app traffic.
 
 resource "aws_security_group" "planetscale" {
   count = length(var.planetscale_endpoint_services) > 0 ? 1 : 0
