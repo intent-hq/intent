@@ -328,7 +328,7 @@ keeps no repository cache or read-only mirror on its disk (a cloud server
 without `INTENTD_REPOS_URL` fails closed with `cloud-managed`, with no local
 disk fallback).
 Attachments, note assets, published files, app bundles and script output
-snapshots are stored in object storage, not on the server's disk (prepared; see
+snapshots are stored in object storage, not on the server's disk (see
 [Cloud tenant storage](./methods/files-terminal-browser.md#cloud-tenant-storage)
 and [Tenant object storage errors](./09-error-codes.md#tenant-object-storage-errors)).
 

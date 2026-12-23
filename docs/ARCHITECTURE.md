@@ -2751,9 +2751,20 @@ and MinIO).
 
 ### Tenant object storage (cloud tenants)
 
-**Status:** implemented on intentd `main` (O2–O8, O10) and Helm/IRSA templates
-(O9), active when `INTENTD_OBJECTS_S3_BUCKET` is configured on `intentd-server`;
-staging drill pending D4 bring-up. A cloud tenant keeps nothing durable on
+**Status:** on intentd `main`
+([intentd#4656](https://github.com/intent-hq/intentd/pull/4656),
+[#4676](https://github.com/intent-hq/intentd/pull/4676),
+[#4679](https://github.com/intent-hq/intentd/pull/4679),
+[#4686](https://github.com/intent-hq/intentd/pull/4686),
+[#4688](https://github.com/intent-hq/intentd/pull/4688),
+[#4690](https://github.com/intent-hq/intentd/pull/4690),
+[#4692](https://github.com/intent-hq/intentd/pull/4692),
+[#4697](https://github.com/intent-hq/intentd/pull/4697),
+[#4707](https://github.com/intent-hq/intentd/pull/4707),
+[#4710](https://github.com/intent-hq/intentd/pull/4710)) with Helm/IRSA
+templates ([intent#11936](https://github.com/intent-hq/intent/pull/11936));
+active when `INTENTD_OBJECTS_S3_BUCKET` is set on `intentd-server`. Cloud
+tenants are not live. Staging drill pending staging bring-up. A cloud tenant keeps nothing durable on
 the `intentd-server` pod. The pod's data folder is an `emptyDir`, so a file
 written there is lost when the pod restarts or the tenant moves to another
 server. Every byte a cloud tenant stores goes to S3 as an immutable object, and
@@ -2885,9 +2896,9 @@ parity), and `cloud_tenant_process_kill_failover_e2e` (real OS `SIGKILL` of a
 child `intentd-server` holder plus data-dir wipe, verifying kill-after-upload
 byte parity, kill-mid-upload retry and quota consistency, and a clean disk
 census on the replacement holder). Script output tests seed a settled script run
-and S3 snapshot directly; exercising a live machine-home script through S3
-snapshot upload and real pod-kill failover is covered in the staging drill
-(pending D4 bring-up).
+and S3 snapshot directly; a live machine-home script through S3 snapshot upload
+and real pod-kill failover will be exercised in the staging drill (pending
+staging bring-up).
 
 ### Dynamic tenant placement
 
