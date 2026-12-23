@@ -122,7 +122,8 @@ param above, a stale or unknown id degrades to no injection — never an error.
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) in-process: no API key, and
 the audio never leaves the daemon host. Hello advertises
 `server.capabilities.localWhisper: 1` on a regular daemon built with the engine
-(macOS, Linux and x86_64 Windows MSVC builds; earlier Windows builds lack it), and
+(macOS, Linux and x86_64 Windows MSVC desktop builds; earlier Windows builds and
+intentd-server lack it), and
 on an orchestrator built with it while `voice.whisper.allowOnOrchestrator` is on
 (default `true`; below). A node daemon, and an orchestrator with that setting off
 (including hosted multi-tenant orchestrators, which pin it off), never advertise it
