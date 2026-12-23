@@ -168,4 +168,7 @@ HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_repos.py"
 echo "== server object storage (tests/test_server_objects.py)"
 HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_server_objects.py"
 
+echo "== network policy & EKS parity (tests/test_network_policy.py)"
+HELM_BIN=$helm REQUIRE_HELM=1 python3 -S -B "$here/intentd/tests/test_network_policy.py"
+
 echo "helm checks passed"

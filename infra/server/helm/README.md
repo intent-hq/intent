@@ -187,7 +187,7 @@ internal ports (policies add up; the workload policies are unchanged).
 ## Choosing imageSha
 
 The chart takes one intentd commit, `imageSha` (40 hex characters), for
-all three images: `ghcr.io/intent-hq/{intentd-server,intentd-router,intentd-accounts}:<sha>`.
+all four images: `ghcr.io/intent-hq/{intentd-server,intentd-router,intentd-accounts,intentd-repos}:<sha>`.
 A commit's set is complete only when the marker tag exists; check it before
 every install or upgrade:
 
@@ -233,6 +233,14 @@ docker manifest inspect ghcr.io/intent-hq/intentd-server:complete-$sha >/dev/nul
      --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn) \
      --set certs.public.route53.hostedZoneID=$(terraform output -raw cloud_zone_id) \
      --set certs.public.acme.email=<ops contact> \
+     --set server.serviceAccount.roleArn=$(terraform output -raw server_role_arn) \
+     --set server.objects.bucket=$(terraform output -raw objects_bucket_name) \
+     --set server.objects.tenantRoleArn=$(terraform output -raw server_tenant_role_arn) \
+     --set server.objects.kmsKeyArn=$(terraform output -raw objects_kms_key_arn) \
+     --set repos.serviceAccount.roleArn=$(terraform output -raw repos_role_arn) \
+     --set repos.bucket=$(terraform output -raw objects_bucket_name) \
+     --set repos.tenantRoleArn=$(terraform output -raw repos_tenant_role_arn) \
+     --set repos.kmsKeyArn=$(terraform output -raw objects_kms_key_arn) \
      --wait --timeout 15m
    ```
 

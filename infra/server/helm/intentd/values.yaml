@@ -21,7 +21,7 @@ global:
 fullnameOverride: intentd
 
 # The intentd commit to deploy (40 hex characters). One commit's images are
-# a set: ghcr.io/intent-hq/{intentd-server,intentd-router,intentd-accounts}:<sha>.
+# a set: ghcr.io/intent-hq/{intentd-server,intentd-router,intentd-accounts,intentd-repos}:<sha>.
 # The set is complete only once ghcr.io/intent-hq/intentd-server:complete-<sha>
 # exists; check it before you deploy (README.md, "Choosing imageSha").
 imageSha: ""
@@ -160,7 +160,7 @@ accounts:
   # NetworkPolicy admits router and server pods alone.
   internalPort: 8443
   # INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS. Must stay above the ALB idle
-  # timeout (Terraform accounts_alb_idle_timeout_seconds, 60 s; the
+  # timeout (Terraform accounts_alb_idle_timeout, 60 s; the
   # Terraform variable accounts_server_keepalive_idle_seconds mirrors this).
   keepAliveIdleSeconds: 75
   # INTENTD_ACCOUNTS_EXTRA_REDIRECT_URIS, comma-separated.
@@ -188,8 +188,9 @@ accounts:
   tolerations: []
 
 # Central repository service for cloud tenants (A3d). Disabled by default
-# until the intentd-repos binary ships; while disabled, intentd-server does
-# not receive INTENTD_REPOS_URL and no repos resources are rendered.
+# (requires the S3 bucket and IRSA roles from Terraform; staging.values.yaml
+# turns it on). While disabled, intentd-server does not receive
+# INTENTD_REPOS_URL and no repos resources are rendered.
 repos:
   enabled: false
   replicas: 2
@@ -246,9 +247,9 @@ migrations:
     limits: {memory: 512Mi}
 
 networkPolicy:
-  # NetworkPolicies for the accounts internal listener and the server
-  # internal port. EKS enforces them once the VPC CNI network policy agent
-  # is on (Terraform addons.tf).
+  # NetworkPolicies for the accounts internal listener, the server internal
+  # port and (when repos.enabled) the repos internal port. EKS enforces them
+  # through the VPC CNI network policy agent (Terraform eks.tf).
   enabled: true
 
 # How the intentd pods reach NATS (revocations and the event fabric).

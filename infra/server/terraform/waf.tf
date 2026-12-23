@@ -1,5 +1,5 @@
 # intentd-accounts leaves per-client rate and connection limits to the edge
-# (intent-accounts http.rs). An ALB alone does not rate-limit, so WAF does it per client IP:
+# (crate intent-accounts, http.rs). An ALB alone does not rate-limit, so WAF does it per client IP:
 # a broad limit on everything, and a tighter one on the OAuth start and
 # callback routes, which each cost a provider round trip.
 #

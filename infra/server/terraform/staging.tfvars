@@ -28,7 +28,7 @@ planetscale_endpoint_services = {
 # same names can be recreated.
 secret_recovery_window_days = 0
 
-# Keep-alive idle of the intent-accounts version deployed (README.md,
+# Keep-alive idle of the intentd-accounts version deployed (README.md,
 # Timeouts). 75 s is the server default (INTENTD_ACCOUNTS_KEEP_ALIVE_IDLE_SECS)
 # from intentd ff3e454f (#4602) on; deploy that commit's images or later.
 # Older images close idle connections after 10 s: set 10 here for them, and
