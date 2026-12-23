@@ -101,6 +101,11 @@ run "staging" {
     condition     = toset([for r in aws_vpc_security_group_ingress_rule.planetscale : r.from_port]) == toset([5432, 6432])
     error_message = "PrivateLink admits the direct (5432) and pooler (6432) ports."
   }
+
+  assert {
+    condition     = jsondecode(module.eks.cluster_addons["vpc-cni"].configuration_values).enableNetworkPolicy == "true"
+    error_message = "vpc-cni must enable network policy enforcement so the Helm chart's NetworkPolicies are enforced."
+  }
 }
 
 run "production_shape_with_two_zones" {

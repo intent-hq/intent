@@ -37,6 +37,11 @@ module "eks" {
   addons = {
     vpc-cni = {
       before_compute = true
+      # Enforce Kubernetes NetworkPolicies on the internal server, accounts and
+      # repos ports (infra/server/helm/intentd/values.yaml, networkPolicy.enabled).
+      configuration_values = jsonencode({
+        enableNetworkPolicy = "true"
+      })
     }
     kube-proxy = {}
     coredns    = {}

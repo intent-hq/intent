@@ -5,7 +5,16 @@ Servers: {{ include "intentd.name" (list . "server") }}, dynamic placement, up t
 {{- if .Values.accounts.enabled }}
 Accounts: {{ include "intentd.name" (list . "accounts") }} at {{ .Values.cloud.accountsPublicUrl }}
 {{- end }}
+{{- if .Values.repos.enabled }}
+Repos: {{ include "intentd.name" (list . "repos") }}
+{{- end }}
 
 Watch the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "server") }}
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "router") }}
+{{- if .Values.accounts.enabled }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "accounts") }}
+{{- end }}
+{{- if .Values.repos.enabled }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "intentd.name" (list . "repos") }}
+{{- end }}

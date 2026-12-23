@@ -1,9 +1,19 @@
 # Staging overrides for the intentd chart (one EKS stack from
-# infra/server/terraform, staging.tfvars). Install:
-#   helm upgrade --install intentd infra/server/helm/intentd -n intentd \
-#     -f infra/server/helm/staging.values.yaml --set imageSha=<sha> \
+# infra/server/terraform, staging.tfvars). Install from infra/server/terraform:
+#   helm upgrade --install intentd ../helm/intentd -n intentd \
+#     -f ../helm/staging.values.yaml --set imageSha=<sha> \
 #     --set router.targetGroupBinding.targetGroupARN=$(terraform output -raw router_target_group_arn) \
-#     --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn)
+#     --set accounts.targetGroupBinding.targetGroupARN=$(terraform output -raw accounts_target_group_arn) \
+#     --set certs.public.route53.hostedZoneID=$(terraform output -raw cloud_zone_id) \
+#     --set certs.public.acme.email=<ops contact> \
+#     --set server.serviceAccount.roleArn=$(terraform output -raw server_role_arn) \
+#     --set server.objects.bucket=$(terraform output -raw objects_bucket_name) \
+#     --set server.objects.tenantRoleArn=$(terraform output -raw server_tenant_role_arn) \
+#     --set server.objects.kmsKeyArn=$(terraform output -raw objects_kms_key_arn) \
+#     --set repos.serviceAccount.roleArn=$(terraform output -raw repos_role_arn) \
+#     --set repos.bucket=$(terraform output -raw objects_bucket_name) \
+#     --set repos.tenantRoleArn=$(terraform output -raw repos_tenant_role_arn) \
+#     --set repos.kmsKeyArn=$(terraform output -raw objects_kms_key_arn)
 # README.md has the full runbook.
 
 global:
@@ -23,6 +33,15 @@ server:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
     limits: {memory: 4Gi}
+  # Per-tenant S3 object storage (A7): pass server.serviceAccount.roleArn,
+  # server.objects.bucket, server.objects.tenantRoleArn and
+  # server.objects.kmsKeyArn from `terraform output` (see install command above).
+
+# Central repository service (A3d): enabled in staging. Pass
+# repos.serviceAccount.roleArn, repos.bucket, repos.tenantRoleArn and
+# repos.kmsKeyArn from `terraform output` (see install command above).
+repos:
+  enabled: true
 
 # Certificates and secrets (README.md, "Certificates and secrets"). The
 # install command also sets certs.public.acme.email and

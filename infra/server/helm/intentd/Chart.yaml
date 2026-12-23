@@ -3,7 +3,8 @@ name: intentd
 description: >-
   Intent cloud stack on Kubernetes: intentd-router behind the NLB,
   intentd-server with dynamic tenant placement, intentd-accounts behind the
-  ALB, a 3-node core NATS cluster, and the tenant and account migrate Jobs.
+  ALB, intentd-repos (optional) for cloud repositories, a 3-node core NATS
+  cluster, and the tenant and account migrate Jobs.
 type: application
 # The chart version; image versions come from the imageSha value.
 version: 0.1.0

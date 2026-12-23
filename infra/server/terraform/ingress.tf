@@ -156,7 +156,7 @@ resource "aws_lb" "accounts" {
   lifecycle {
     precondition {
       condition     = var.accounts_alb_idle_timeout < var.accounts_server_keepalive_idle_seconds
-      error_message = "accounts_alb_idle_timeout must be lower than accounts_server_keepalive_idle_seconds, or the ALB can reuse a connection intent-accounts just closed (502). Deploy an intent-accounts version with a longer keep-alive idle and raise that variable (README.md, Timeouts)."
+      error_message = "accounts_alb_idle_timeout must be lower than accounts_server_keepalive_idle_seconds, or the ALB can reuse a connection intentd-accounts just closed (502). Deploy an intentd-accounts version with a longer keep-alive idle and raise that variable (README.md, Timeouts)."
     }
   }
 }
