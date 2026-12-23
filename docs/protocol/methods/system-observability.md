@@ -184,7 +184,7 @@ Point-in-time sample of the daemon's **own** thread stacks ([monorepo#1755](http
 - **CPU-time sampling** (Unix `setitimer(ITIMER_PROF)` + `SIGPROF`, via the in-process `pprof` sampler): samples land on threads in proportion to CPU consumed, so a busy/spinning thread dominates the report and blocked/idle threads accumulate none — a fully idle daemon can legitimately return `sampleCount: 0`. This is exactly the right bias for the motivating diagnoses (CPU pegs, busy stalls); it does **not** enumerate parked threads the way macOS `sample` does.
 - **One session at a time**: the profiler's signal handler is process-global, so a concurrent call fails immediately with `-32603` ("a stack sampling session is already in progress") rather than queueing.
 - **The daemon never hangs while sampling**: the capture runs on the blocking pool; the async runtime and every other RPC proceed normally during the window.
-- **Platform support**: Unix only (macOS, Linux). On other platforms (Windows) the method returns `-32603` with a message naming the limitation ("not supported on this platform") — clients should treat this as "hide/disable the menu item", keyed off the platform they already know.
+- **Platform support**: the Unix desktop daemon only (macOS, Linux). On other platforms (Windows), and on intentd-server (built without the sampler; it would sample every tenant's shared process), the method returns `-32603` with a message naming the limitation ("not supported on this platform") — clients should treat this as "hide/disable the menu item", keyed off the platform they already know.
 
 ```json
 // → request
