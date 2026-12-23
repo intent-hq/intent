@@ -208,7 +208,7 @@ since v6.14 (intentd#1162, monorepo#2129) — earlier daemons converted and retu
 convert-with-warnings semantics — grammar, resolution order, and warning contract are
 documented on the `task.convertBlocks` row (§5.4).
 
-### Cloud tenants *(prepared)*
+### Cloud tenants
 
 A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) stores
 note assets, workspace status images and published files in object storage
@@ -222,7 +222,7 @@ not under a server assets folder:
   `note.readAssetChunk` answer as before, from the stored bytes, on any server
   that holds the tenant.
 - Errors: `storage-unavailable` (retryable) and `storage-quota`
-  ([§9](../09-error-codes.md#tenant-object-storage-errors-prepared));
+  ([§9](../09-error-codes.md#tenant-object-storage-errors));
   a server without object storage configured refuses asset writes with
   `cloud-managed`.
 
