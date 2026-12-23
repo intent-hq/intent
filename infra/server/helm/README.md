@@ -37,7 +37,9 @@ Kubernetes workloads for the Intent cloud stack on the EKS cluster from
 - **Migrations.** Helm runs both Jobs before it applies new workloads and
   waits for them, so new pods never start on an old schema. Old pods keep
   serving meanwhile: a migration must stay compatible with the release
-  before it. App traffic uses the pooler port (6432).
+  before it. All Neki connections use port `5432` (Neki routers pool
+  natively, with separate app/owner/provisioner roles); account-database app
+  traffic uses PgBouncer on port `6432` and migrations use direct port `5432`.
 
 The account issuer and the cloud domain live in one ConfigMap
 (`intentd-cloud`) that all three workloads load, so they cannot drift. Each
@@ -70,11 +72,11 @@ this table, or when a Secret here is unused. Names are
 | `intentd-nats-creds-accounts` | Opaque | `nats.creds` | accounts | `/etc/intentd/nats/nats.creds` (`INTENTD_ACCOUNTS_NATS_CREDS`) |
 | `intentd-server-keyring` | Opaque | `keys`, `active` | servers, router | `keys` staged to `/run/intentd/keyring/keys` at 0400 (`INTENTD_SECRETS_KEYS_FILE`); `active` → `INTENTD_SECRETS_ACTIVE_KEY` |
 | `intentd-accounts-keyring` | Opaque | `keys`, `active` | accounts | `keys` staged to `/run/intentd/accounts-keyring/keys` at 0400 (`INTENTD_ACCOUNTS_KEYS_FILE`); `active` → `INTENTD_ACCOUNTS_ACTIVE_KEY` |
-| `intentd-neki-pooler` | Opaque | `url` | servers, router, repos | `INTENTD_POSTGRES_URL` (port 6432) |
-| `intentd-neki-direct` | Opaque | `url` | tenant migrate Job | `INTENTD_POSTGRES_URL` (port 5432) |
-| `intentd-neki-provisioner` | Opaque | `url` | accounts (`accounts.provisioner`) | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` |
-| `intentd-accounts-db-pooler` | Opaque | `url` | accounts | `INTENTD_ACCOUNTS_DATABASE_URL` (port 6432) |
-| `intentd-accounts-db-direct` | Opaque | `url` | accounts migrate Job | `INTENTD_ACCOUNTS_DATABASE_URL` (port 5432) |
+| `intentd-neki-pooler` | Opaque | `url` | servers, router, repos | `INTENTD_POSTGRES_URL` (Neki router port 5432, app role) |
+| `intentd-neki-direct` | Opaque | `url` | tenant migrate Job | `INTENTD_POSTGRES_URL` (Neki router port 5432, owner/migrate role) |
+| `intentd-neki-provisioner` | Opaque | `url` | accounts (`accounts.provisioner`) | `INTENTD_ACCOUNTS_TENANT_DATABASE_URL` (Neki router port 5432, provisioner role) |
+| `intentd-accounts-db-pooler` | Opaque | `url` | accounts | `INTENTD_ACCOUNTS_DATABASE_URL` (PgBouncer port 6432) |
+| `intentd-accounts-db-direct` | Opaque | `url` | accounts migrate Job | `INTENTD_ACCOUNTS_DATABASE_URL` (direct port 5432) |
 | `intentd-accounts-oauth` | Opaque | `INTENTD_ACCOUNTS_GITHUB_CLIENT_ID`, `INTENTD_ACCOUNTS_GITHUB_CLIENT_SECRET`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_ID`, `INTENTD_ACCOUNTS_GOOGLE_CLIENT_SECRET` | accounts | `envFrom` |
 | `intentd-internal-ca` | kubernetes.io/tls, the private CA key pair (Secrets Manager `internal-ca`) | `tls.crt`, `tls.key` | cert-manager Issuer `intentd-internal-ca` | not mounted by workloads; signs every internal leaf |
 | `intentd-role-test-norole` | kubernetes.io/tls, internal CA, no SAN URI (`certs.roleTest`) | `tls.crt`, `tls.key`, `ca.crt` | `helm test` pod `intentd-role-test` | `/certs/norole`; must be refused at the handshake |

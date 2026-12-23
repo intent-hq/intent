@@ -15,11 +15,11 @@ flowchart LR
   NLB -->|target type ip, port 5191| R[intentd-router pods]
   R -->|mTLS| S[intentd-server pods]
   S --> N[(NATS x3)]
-  S -->|5432 direct, 6432 pooler| PL[PrivateLink endpoint]
+  S -->|5432 Neki router| PL[PrivateLink endpoint]
   PL --> PS[(PlanetScale)]
   B[Browsers and desktops] -->|HTTPS| ALB[ALB + WAF, ACM cert]
   ALB -->|HTTP 8080| A[intentd-accounts pods]
-  A --> PL
+  A -->|5432 Neki / 6432 accounts PgBouncer| PL
 ```
 
 ## What it creates
@@ -194,9 +194,9 @@ have no dots.
 | `server-keyring` | Keyring for tenant secrets (server and router) | JSON `{"keys": "<id>=<base64 32 bytes>\n...", "active": "<id>"}` |
 | `accounts-signing-keys` | Keyring sealing the account token signing keys | Same as `server-keyring` |
 | `nats-creds` | NATS user credentials per role, and the server's auth config | JSON `{"server": "<.creds>", "router": "<.creds>", "accounts": "<.creds>", "auth": "<nats-server config>"}` |
-| `neki-pooler-url`, `neki-direct-url` | Neki connection URLs: port 6432 (app traffic) and 5432 (migrations) | Plain URL |
-| `neki-provisioner-url` | Neki URL as the provisioner role (`PROVISIONER_GRANTS`) for `intentd-accounts` | Plain URL |
-| `accounts-db-pooler-url`, `accounts-db-direct-url` | Same for the account database | Plain URL |
+| `neki-pooler-url`, `neki-direct-url` | Neki connection URLs: both use port 5432 (Neki routers pool connections natively; there is no port 6432 on Neki). Use the least-privilege app role in `neki-pooler-url` and the owner/migrate role in `neki-direct-url` | Plain URL |
+| `neki-provisioner-url` | Neki URL (port 5432) as the provisioner role (`PROVISIONER_GRANTS`) for `intentd-accounts` | Plain URL |
+| `accounts-db-pooler-url`, `accounts-db-direct-url` | Unsharded PlanetScale Postgres URLs for the account database: port 6432 (PgBouncer transaction pooler, app traffic) and 5432 (direct, migrations) | Plain URL |
 | `accounts-oauth` | OAuth apps of the sign-in providers listed in the chart's `secrets.oauthProviders` | JSON `{"github_client_id": ..., "github_client_secret": ..., "google_client_id": ..., "google_client_secret": ...}` |
 | `ghcr-pull` | Optional, for private GHCR images (`secrets.ghcrPull.enabled`) | `dockerconfigjson` |
 
