@@ -587,6 +587,10 @@ shear:
         with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
             assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, pending)
         assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, {})
+        # Finalized in only one list: the allowance still fails, so a half
+        # follow-up cannot pass silently until the backstop.
+        with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
+            assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, passes_with_accounts, pending)
         # Past its backstop date the allowance fails even with CI alone.
         with self.assertRaisesRegex(AssertionError, r"PENDING_CI_ONLY entry intent-accounts expired on 2027-01-31"):
             assert_postgres_clippy_parity(

@@ -235,9 +235,10 @@ def extract_planner_postgres_clippy_crates(
 
 # Crates whose Postgres Clippy pass intentd CI may run before the pinned
 # monorepo Makefile and planner list it: a new crate's step lands in intentd
-# first, and the Makefile cannot name a crate the pin lacks
-# (check-makefile-targets). Self-expiring: once the Makefile lists the crate
-# too, the parity check fails until it is removed here, and each entry
+# first, and until the pin includes that step the Makefile cannot name the
+# crate (the parity check rejects it as extra; a crate the pin lacks also fails
+# check-makefile-targets). Self-expiring: once the Makefile or planner lists the
+# crate too, the parity check fails until it is removed here, and each entry
 # carries a backstop date after which it fails anyway, so a finalize step
 # that never happens cannot hide the drift for good.
 PENDING_CI_ONLY: dict[str, str] = {
@@ -275,9 +276,10 @@ def assert_postgres_clippy_parity(
 
     ci_set = set(ci_crates)
     problems: list[str] = []
-    for crate in sorted(set(pending_ci_only) & ci_set & set(makefile_crates)):
+    for crate in sorted(set(pending_ci_only) & ci_set & (set(makefile_crates) | set(planner_crates))):
         problems.append(
-            f"remove {crate} from PENDING_CI_ONLY: intentd CI and the Makefile both lint it now"
+            f"remove {crate} from PENDING_CI_ONLY: intentd CI lints it and the Makefile or "
+            "planner lists it now (list it in both)"
         )
     for crate, until in sorted(pending_ci_only.items()):
         if today > until:
