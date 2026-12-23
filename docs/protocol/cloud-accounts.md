@@ -334,8 +334,9 @@ and [Tenant object storage errors](./09-error-codes.md#tenant-object-storage-err
 
 The desktop mints a tenant token with `POST /v1/tenants/{id}/token` before each
 connect when the held one has less than an hour left, and once more on a `401`
-at upgrade. Cloud tenant records, the machine rail and these connections are
-not in the desktop yet.
+at upgrade. In the desktop, cloud tenant records on the machine rail and these
+connections are a Labs feature, off by default; older versions may not have
+them.
 
 A client that gets a `1008` close asks `GET /v1/tenants` again. A tenant no
 longer listed is removed. A tenant still listed is reconnected once with a
