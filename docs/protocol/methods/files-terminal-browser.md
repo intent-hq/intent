@@ -978,7 +978,7 @@ services directly and are unchanged.
 > `terminals[]` entry of the v4.0 envelope) with a `"Terminal"` fallback — see the
 > `terminal.list` row above.
 
-### Cloud tenant storage *(prepared)*
+### Cloud tenant storage
 
 A [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) keeps no
 file on the server's disk (see
@@ -1006,13 +1006,13 @@ The method shapes do not change; what changes is where the bytes live:
   none.
 - **Published files.** `ws.file.publish` and the automatic remote artifact
   transfer store the file like a note asset
-  ([§5.2](./notes-tasks.md#cloud-tenants-prepared)).
+  ([§5.2](./notes-tasks.md#cloud-tenants)).
 - **Assistant files.** In the Assistant workspace, `file.*` writes other than
   attachments answer `-32003` `cloud-managed`
   ([§9](../09-error-codes.md#cloud-tenant-refusals-prepared)).
 - **Errors.** `storage-unavailable` (retryable), `storage-quota` and
   `storage-busy` (retryable), as in
-  [§9](../09-error-codes.md#tenant-object-storage-errors-prepared). A server
+  [§9](../09-error-codes.md#tenant-object-storage-errors). A server
   without object storage configured refuses these writes with `cloud-managed`.
 - **Uploads in progress.** An open `file.attachmentUpload.*` session is staged
   on the server that holds the tenant. If the tenant moves, the session is

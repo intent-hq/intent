@@ -47,7 +47,7 @@ A macOS, Linux or Windows daemon advertises it. On Windows, `app.exec.run` conta
 each call in a Job Object and `app.fs.*` opens every path one component at a time
 from a handle ([Windows paths](#windows-paths)).
 
-### Cloud tenants *(prepared)*
+### Cloud tenants
 
 On a [cloud tenant](../cloud-accounts.md#7-tenant-connections-prepared) the
 installed bundle files are stored in object storage (see
@@ -59,7 +59,7 @@ here. `app.install` with `workspaceId` + `path` answers `-32003`
 the server has no checkout to read it from. A server without object storage
 configured refuses `app.install` with `cloud-managed` too. Storage failures use
 `storage-unavailable`, `storage-quota` and `storage-busy`
-([§9](../09-error-codes.md#tenant-object-storage-errors-prepared)).
+([§9](../09-error-codes.md#tenant-object-storage-errors)).
 Self-hosted tenants and the desktop are unchanged.
 
 ### Roles

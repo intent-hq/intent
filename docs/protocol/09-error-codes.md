@@ -186,7 +186,7 @@ home and refused with `cloud-managed` only where they would run on the server
 host. On a cloud tenant, `file.*` writes in the Assistant workspace other
 than attachments are refused (they would write the server's disk), and so is
 `app.install` from a workspace path (the server has no checkout to read it
-from); see [Tenant object storage errors](#tenant-object-storage-errors-prepared). A
+from); see [Tenant object storage errors](#tenant-object-storage-errors). A
 repository workspace needs a machine or sandbox home too: a
 `workspace.create` that names a repository, folder or path without one, and
 the revive of a retired checkout without one, and a `workspace.import.commit`
@@ -222,7 +222,7 @@ repository service configured use `-32003` with `data.code: "cloud-managed"`
 (above). A node push whose pack exceeds 1 GiB remains a git receive-pack
 refusal. Self-hosted tenants and desktop connections never see these codes.
 
-### Tenant object storage errors *(prepared)*
+### Tenant object storage errors
 
 A cloud tenant stores attachments, note assets, published files, app bundles
 and script output snapshots in object storage (see

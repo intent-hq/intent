@@ -2751,7 +2751,20 @@ and MinIO).
 
 ### Tenant object storage (cloud tenants)
 
-**Status:** prepared (not yet built). A cloud tenant keeps nothing durable on
+**Status:** on intentd `main`
+([intentd#4656](https://github.com/intent-hq/intentd/pull/4656),
+[#4676](https://github.com/intent-hq/intentd/pull/4676),
+[#4679](https://github.com/intent-hq/intentd/pull/4679),
+[#4686](https://github.com/intent-hq/intentd/pull/4686),
+[#4688](https://github.com/intent-hq/intentd/pull/4688),
+[#4690](https://github.com/intent-hq/intentd/pull/4690),
+[#4692](https://github.com/intent-hq/intentd/pull/4692),
+[#4697](https://github.com/intent-hq/intentd/pull/4697),
+[#4707](https://github.com/intent-hq/intentd/pull/4707),
+[#4710](https://github.com/intent-hq/intentd/pull/4710)) with Helm/IRSA
+templates ([intent#11936](https://github.com/intent-hq/intent/pull/11936));
+active when `INTENTD_OBJECTS_S3_BUCKET` is set on `intentd-server`. Cloud
+tenants are not live. Staging drill pending staging bring-up. A cloud tenant keeps nothing durable on
 the `intentd-server` pod. The pod's data folder is an `emptyDir`, so a file
 written there is lost when the pod restarts or the tenant moves to another
 server. Every byte a cloud tenant stores goes to S3 as an immutable object, and
@@ -2792,13 +2805,18 @@ tenants/<tenant>/apps/<app id>/<bundle hash>/<file sha256>
 tenants/<tenant>/script-output/<workspace id>/<script id>/<run id>/<seq>.log
 ```
 
-Objects never change. A write uploads the object first, then commits the row
-on the tenant write path, so a stale holder's row write fails the tenant-lease
-fence ([What a request write checks instead](#what-a-request-write-checks-instead)).
+Objects never change. A write uploads the object first (using S3 create-only
+conditional puts, `If-None-Match: *`, on collision-checked and idempotent-retry
+paths such as note assets and retried home attachment copies so an existing
+object is never overwritten), then commits the row on the tenant write path, so
+a stale holder's row write fails the tenant-lease fence
+([What a request write checks instead](#what-a-request-write-checks-instead)).
 A failed row write leaves an orphan object that the daily sweep deletes. Data
 that changes (a running script's log, an app replaced at a new hash) writes a
 new object, moves the pointer in one fenced transaction, then deletes the old
-object.
+object. Tenant stored bytes are tracked in `tenant_object_usage` with
+reservation-safe reconciliation across concurrent writes, deletions, and the
+daily orphan sweep.
 
 **Ports by tenant kind.** Attachments, assets, app bundles and script output
 archives each go through a port chosen when the tenant's services are built: a
@@ -2849,7 +2867,7 @@ and list only those prefixes. It has no access to `repos/`, and the repository
 service's role has none to these kinds.
 
 **Deletion and limits.** Wire error codes are defined in
-[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#tenant-object-storage-errors-prepared).
+[docs/protocol/09-error-codes.md](./protocol/09-error-codes.md#tenant-object-storage-errors).
 
 | Item | Rule |
 |---|---|
@@ -2868,6 +2886,19 @@ not link the object store crate. Every `intentd-server` tenant, self-hosted
 ones included, keeps its provider profiles and user specialists in the tenant
 database rather than in files on the pod, which is shared by its tenants and
 lost on restart.
+
+**End-to-end coverage.** Integration tests live in
+`intentd-server/tests/cloud_tenant_census_and_failover.rs` over Postgres and
+MinIO: `cloud_tenant_disk_census` (every served write plus deletion/orphan sweep
+asserting zero files outside `tenants/<escaped>/scratch/`),
+`cloud_tenant_failover_e2e` (in-process fence and fresh-disk reopen byte
+parity), and `cloud_tenant_process_kill_failover_e2e` (real OS `SIGKILL` of a
+child `intentd-server` holder plus data-dir wipe, verifying kill-after-upload
+byte parity, kill-mid-upload retry and quota consistency, and a clean disk
+census on the replacement holder). Script output tests seed a settled script run
+and S3 snapshot directly; a live machine-home script through S3 snapshot upload
+and real pod-kill failover will be exercised in the staging drill (pending
+staging bring-up).
 
 ### Dynamic tenant placement
 
