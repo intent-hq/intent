@@ -373,8 +373,7 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
                                                env={"RUSTFLAGS": "--cfg caller -C debuginfo=2"})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 # clippy (workspace, then intentd with repository-test-fixtures),
-                # then clippy-postgres (each of its crates under --features
-                # postgres, in Makefile order).
+                # then clippy-postgres (every pass, in Makefile order).
                 self.assertEqual([call["args"][0] for call in calls],
                                  ["clippy"] * (WORKSPACE_CLIPPY_CALLS + len(crates)) + ["test"])
                 self.assertEqual([call["args"][call["args"].index("-p") + 1]

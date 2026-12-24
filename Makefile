@@ -823,15 +823,16 @@ clippy: ensure-intentd-submodule ## cargo clippy --all-targets -- -D warnings, p
 # orchestrator test stopped compiling and failed the merge queue after make
 # check passed (intentd#3855), and intentd-router was missed locally during
 # intentd#4501 after intentd#4492 added it to CI. Separate passes keep the
-# feature out of the workspace lint; the server, router, account API and
-# repository service (intent-repo-engine, intentd-repos; intentd#4662) passes
-# use --no-deps as CI does, since the workspace pass lints the other members in
-# their shipped feature set. CI's intent-services pass (server features, with
-# `nats`) has no twin here yet.
-clippy-postgres: ensure-intentd-submodule ## clippy intent-store + intentd-server + intentd-router + intent-accounts + intent-repo-engine + intentd-repos with --features postgres (CI store-postgres-clippy's Postgres Clippy steps)
+# feature out of the workspace lint; the server, intent-services server/nats
+# (intentd#4701), router, account API and repository service
+# (intent-repo-engine, intentd-repos; intentd#4662) passes use --no-deps as CI
+# does, since the workspace pass lints the other members in their shipped
+# feature set.
+clippy-postgres: ensure-intentd-submodule ## clippy every CI store-postgres-clippy step (postgres crates + intent-services server/nats feature set)
 	@$(SCCACHE_PREFLIGHT)
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-server --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-services --no-default-features --features nats --lib --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-router --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-accounts --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 	cd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-repo-engine --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings

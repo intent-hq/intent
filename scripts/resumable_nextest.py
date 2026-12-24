@@ -1602,9 +1602,16 @@ def summary_line(label: str, counts: dict[str, int], resumed: int,
 
 
 POSTGRES_URL_ENV = "INTENT_STORE_TEST_PG_URL"
-# Crates whose tests run only against Postgres, and the store's Postgres
-# binaries and module (its *_lint binaries build and run without it).
-POSTGRES_CRATES = frozenset({"intentd-server", "intentd-router", "intent-accounts"})
+# Crates whose Postgres suites run in intentd CI's store-postgres-* jobs, plus
+# the store's Postgres binaries and module (its *_lint binaries build and run
+# without Postgres).
+POSTGRES_CRATES = frozenset({
+    "intentd-server",
+    "intentd-router",
+    "intent-accounts",
+    "intent-repo-engine",
+    "intentd-repos",
+})
 POSTGRES_STORE_BINARY_RE = re.compile(r"intent-store::(postgres_backend(?!\w*_lint)\w*|postgres_neki)")
 
 
