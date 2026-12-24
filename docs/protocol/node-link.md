@@ -3860,15 +3860,20 @@ interface ForgeLaunch {          // closed: unknown or mistyped members are node
       checkout to it. The checkout cache's repository is shared by all its
       checkouts, so a branch named `branch` could already be checked out in
       another one; the machine never resets or forces a branch that another
-      checkout uses. It deletes `intent/<agentId>` when it removes the agent's
-      checkout (final stop or bind-time sweep);
+      checkout uses. It deletes `intent/<agentId>` and its local tracking
+      config when it removes the agent's checkout (final stop or bind-time
+      sweep);
    2. sets, with `git config --worktree` so that they override any `origin` in
-      the cache's shared configuration: `remote.origin.url` = `remoteUrl`,
-      `remote.origin.fetch` = `+refs/heads/*:refs/remotes/origin/*`,
-      `branch.intent/<agentId>.remote` = `origin`,
-      `branch.intent/<agentId>.merge` = `refs/heads/<branch>` and
-      `push.default` = `upstream`, so a plain `git push`, `git pull` and
-      `git rebase` target `branch` on GitHub;
+      the cache's shared configuration and stay isolated from sibling checkouts:
+      `remote.origin.url` = `remoteUrl`,
+      `remote.origin.fetch` = `+refs/heads/*:refs/remotes/origin/*` and
+      `push.default` = `upstream`; and sets, with `git config --local` so Git
+      and `gh` update the same entries instead of duplicating them across
+      config layers (unsetting any pre-existing worktree-scoped copy so older
+      checkouts self-heal on relaunch):
+      `branch.intent/<agentId>.remote` = `origin` and
+      `branch.intent/<agentId>.merge` = `refs/heads/<branch>`, so a plain
+      `git push`, `git pull` and `git rebase` target `branch` on GitHub;
    3. adds a git credential helper for `https://github.com` that asks the
       machine's intentd for the live token over its local socket. The
       machine's answer wins, also when it holds no token (revoked, gate off or
@@ -3969,15 +3974,15 @@ changes it as little as it can:
    `intent/home/<homeId>` at the commit `HEAD` names and switches to it. The
    files and the index do not change. A checkout on any branch stays on that
    branch, and an existing `intent/home/<homeId>` is never reset.
-2. It sets the worktree-scoped configuration of rule 8.2 with
+2. It sets the configuration of rule 8.2 with
    `intent/home/<homeId>` in place of `intent/<agentId>`, so a plain
    `git push` from that branch updates `branch` on GitHub. On another branch,
    the agent pushes with `git push -u origin <name>`.
 3. The agent gets the credential helper of rule 8.3, in its own process
    environment. Other agents in the home do not; a sub-agent there still
    [fetches through the backend](#sub-agent-fetch-through-the-backend-nodeprotocol-17).
-4. The machine deletes `intent/home/<homeId>` when it removes the home
-   checkout (`homeStop` or the bind-time sweep).
+4. The machine deletes `intent/home/<homeId>` and its local tracking config
+   when it removes the home checkout (`homeStop` or the bind-time sweep).
 5. Another agent's git can hold the shared checkout busy. A failure of steps 1
    or 2 is logged and never fails the launch: the agent starts with its
    credential helper, and its first turn tells it to push with
