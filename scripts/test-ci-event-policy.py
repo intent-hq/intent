@@ -66,10 +66,28 @@ def python_tests_pathspec(step='Select Python test changes'):
     return pathspec
 
 
-def tracked_entries():
-    """Tracked path -> git mode (160000 is a submodule gitlink)."""
+def working_tree_entries():
+    """Tracked and untracked non-ignored path -> git mode (160000 is a submodule gitlink)."""
     out = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '-z'], text=True)
-    return {path: meta.split()[0] for meta, path in (e.split('\t', 1) for e in out.split('\0') if e)}
+    entries = {path: meta.split()[0] for meta, path in (e.split('\t', 1) for e in out.split('\0') if e)}
+    untracked = subprocess.check_output(
+        ['git', '-C', str(ROOT), 'ls-files', '--others', '--exclude-standard', '-z'], text=True
+    )
+    for path in untracked.split('\0'):
+        if path and not path.endswith('/'):
+            entries.setdefault(path, '100644')
+    return entries
+
+
+def pathspec_files(pathspec):
+    """Tracked and untracked non-ignored working-tree files matching `pathspec`."""
+    if not pathspec:
+        return set()
+    out = subprocess.check_output(
+        ['git', '-C', str(ROOT), 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', *pathspec],
+        text=True,
+    )
+    return {path for path in out.split('\0') if path and not path.endswith('/')}
 
 
 def test_scripts_modules():
@@ -115,17 +133,16 @@ def named_paths(source, module_dir, tracked):
 
 
 def uncovered_test_reads(pathspec):
-    """Tracked files a make test-scripts module names that the pathspec misses:
+    """Working-tree files a make test-scripts module names that the pathspec misses:
     path -> sorted 'module (literal)' notes. Gitlinks are exempt: python-tests
     checks out without submodules, so a test that reads one skips there."""
-    tracked = tracked_entries()
-    covered = set(subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--', *pathspec],
-                                          text=True).split('\0'))
+    entries = working_tree_entries()
+    covered = pathspec_files(pathspec)
     missing = {}
     for module in test_scripts_modules():
         source = (ROOT / 'scripts' / f'{module}.py').read_text()
-        for path, literal in named_paths(source, 'scripts', tracked):
-            if path not in covered and tracked[path] != '160000':
+        for path, literal in named_paths(source, 'scripts', entries):
+            if path not in covered and entries.get(path) != '160000':
                 missing.setdefault(path, set()).add(f'scripts/{module}.py ({literal!r})')
     return {path: sorted(notes) for path, notes in sorted(missing.items())}
 
@@ -531,18 +548,17 @@ def hand_written_intentd_skips(source):
 def uncovered_intentd_test_reads(pathspec):
     """Files the intentd-marked modules read (named paths, the module itself, the
     marker and ci.yml) that the "Select intentd test changes" pathspec misses."""
-    tracked = tracked_entries()
-    covered = set(subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--', *pathspec],
-                                          text=True).split('\0'))
+    entries = working_tree_entries()
+    covered = pathspec_files(pathspec)
     missing = {}
     for path in ('.github/workflows/ci.yml', 'scripts/intentd_checkout.py'):
         if path not in covered:
             missing.setdefault(path, set()).add('the intentd test selection')
     for module in intentd_test_modules():
         source = (ROOT / 'scripts' / f'{module}.py').read_text()
-        reads = named_paths(source, 'scripts', tracked) | {(f'scripts/{module}.py', 'itself')}
+        reads = named_paths(source, 'scripts', entries) | {(f'scripts/{module}.py', 'itself')}
         for path, literal in reads:
-            if path not in covered and tracked[path] != '160000':
+            if path not in covered and entries.get(path) != '160000':
                 missing.setdefault(path, set()).add(f'scripts/{module}.py ({literal!r})')
     return {path: sorted(notes) for path, notes in sorted(missing.items())}
 
@@ -1029,7 +1045,7 @@ class EventPolicy(unittest.TestCase):
                       'gitlinks are exempt only because python-tests checks out without submodules')
         missing = uncovered_test_reads(python_tests_pathspec())
         if missing:
-            self.fail('add these tracked files a make test-scripts module names to the python-tests '
+            self.fail('add these files a make test-scripts module names to the python-tests '
                       '"Select Python test changes" pathspec in ci.yml:\n'
                       + '\n'.join(f'  {path}: named by {", ".join(notes)}' for path, notes in missing.items()))
 
@@ -1059,12 +1075,9 @@ class EventPolicy(unittest.TestCase):
         self.assertLess(names.index('Select intentd test changes'), names.index('make test-scripts'))
         self.assertLess(names.index('git submodule update --init --depth=1 packages/intentd'),
                         names.index('make test-scripts'))
-        def files(pathspec):
-            return set(subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', *pathspec],
-                                               text=True).split())
-        intentd = files(python_tests_pathspec('Select intentd test changes'))
+        intentd = pathspec_files(python_tests_pathspec('Select intentd test changes'))
         self.assertTrue(intentd)
-        self.assertEqual(intentd - files(python_tests_pathspec()), set(),
+        self.assertEqual(intentd - pathspec_files(python_tests_pathspec()), set(),
                          'the intentd step runs only when the Python selection already ran')
 
     def test_queue_intentd_module_scan_rejects_omissions_and_missing_flag(self):
@@ -1177,6 +1190,107 @@ class EventPolicy(unittest.TestCase):
                                                 ('Makefile', 'scripts/test_rust_test_policy.py')])
         self.assertIn("scripts/test_rust_test_policy.py ('Makefile')", missing['Makefile'])
         self.assertIn("scripts/test_rust_test_policy.py ('itself')", missing['scripts/test_rust_test_policy.py'])
+
+    def test_uncommitted_files_are_checked_and_gitlinks_stay_exempt(self):
+        # Adding a new @skip_unless_intentd test before committing used to crash
+        # uncovered_intentd_test_reads with KeyError (intent#11962) and miss
+        # untracked helper files.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def git(*args, cwd=root):
+                return subprocess.check_output(
+                    ['git', '-C', str(cwd), *args], text=True, stderr=subprocess.DEVNULL
+                ).strip()
+
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('config', 'commit.gpgsign', 'false')
+
+            submodule = root / 'packages/intentd'
+            submodule.mkdir(parents=True)
+            git('init', '-q', '-b', 'main', cwd=submodule)
+            git('config', 'user.name', 'Fixture', cwd=submodule)
+            git('config', 'user.email', 'fixture@example.invalid', cwd=submodule)
+            git('config', 'commit.gpgsign', 'false', cwd=submodule)
+            (submodule / 'Cargo.toml').write_text('[workspace]\n')
+            git('add', 'Cargo.toml', cwd=submodule)
+            git('commit', '-qm', 'test: submodule base', cwd=submodule)
+            (submodule / 'untracked.txt').write_text('inside submodule\n')
+
+            (root / '.gitignore').write_text('*.ignored\n')
+            (root / 'Makefile').write_text(
+                'test-scripts:\n\tpython3 -I -B -m unittest -v scripts.test_new_intentd\n'
+            )
+            (root / '.github/workflows').mkdir(parents=True)
+            (root / '.github/workflows/ci.yml').write_text('name: CI\n')
+            (root / 'scripts').mkdir(parents=True)
+            (root / 'scripts/intentd_checkout.py').write_text(
+                'def skip_unless_intentd(*_a, **_kw):\n    return lambda c: c\n'
+            )
+            git('add', '.gitignore', 'Makefile', '.github/workflows/ci.yml',
+                'scripts/intentd_checkout.py', 'packages/intentd')
+            git('commit', '-qm', 'test: base')
+
+            (root / 'scripts/test_new_intentd.py').write_text(
+                'from pathlib import Path\n'
+                'import unittest\n'
+                'from intentd_checkout import skip_unless_intentd\n'
+                'ROOT = Path(__file__).resolve().parents[1]\n'
+                '@skip_unless_intentd("Cargo.toml", "needs intentd")\n'
+                'class NewIntentdTests(unittest.TestCase):\n'
+                '    def test_reads(self):\n'
+                '        _ = ROOT / "packages/intentd"\n'
+                '        _ = ROOT / "docs/new_helper.json"\n'
+                '        _ = "new_helper.py"\n'
+                '        _ = "scratch.ignored"\n'
+            )
+            (root / 'scripts/new_helper.py').write_text('VALUE = 1\n')
+            (root / 'docs').mkdir(parents=True)
+            (root / 'docs/new_helper.json').write_text('{}\n')
+            (root / 'scripts/scratch.ignored').write_text('ignored\n')
+
+            with mock.patch.dict(globals(), ROOT=root):
+                entries = working_tree_entries()
+                self.assertEqual(entries['packages/intentd'], '160000')
+                self.assertIn('scripts/test_new_intentd.py', entries)
+                self.assertIn('scripts/new_helper.py', entries)
+                self.assertIn('docs/new_helper.json', entries)
+                self.assertNotIn('scripts/scratch.ignored', entries)
+                self.assertNotIn('packages/intentd/Cargo.toml', entries)
+                self.assertNotIn('packages/intentd/untracked.txt', entries)
+                self.assertEqual(pathspec_files([]), set())
+
+                base_intentd = ['Makefile', '.github/workflows/ci.yml', 'scripts/intentd_checkout.py']
+                self.assertEqual(
+                    uncovered_intentd_test_reads(base_intentd),
+                    {
+                        'docs/new_helper.json': ["scripts/test_new_intentd.py ('docs/new_helper.json')"],
+                        'scripts/new_helper.py': ["scripts/test_new_intentd.py ('new_helper.py')"],
+                        'scripts/test_new_intentd.py': ["scripts/test_new_intentd.py ('itself')"],
+                    },
+                )
+                full_intentd = [*base_intentd, 'scripts/test_new_intentd.py',
+                                'scripts/new_helper.py', 'docs/new_helper.json']
+                self.assertEqual(uncovered_intentd_test_reads(full_intentd), {})
+
+                python_pathspec = ['Makefile', '.github/workflows/ci.yml', 'scripts/*.py']
+                self.assertEqual(
+                    uncovered_test_reads(python_pathspec),
+                    {'docs/new_helper.json': ["scripts/test_new_intentd.py ('docs/new_helper.json')"]},
+                )
+                self.assertEqual(uncovered_test_reads([*python_pathspec, 'docs/new_helper.json']), {})
+                self.assertEqual(uncovered_test_reads([*python_pathspec, 'docs']), {})
+
+                self.assertEqual(
+                    pathspec_files(full_intentd) - pathspec_files(python_pathspec),
+                    {'docs/new_helper.json'},
+                )
+                self.assertEqual(
+                    pathspec_files(full_intentd) - pathspec_files([*python_pathspec, 'docs/new_helper.json']),
+                    set(),
+                )
 
     def test_intentd_skips_use_the_shared_marker(self):
         # intent#10319 review: CallbackValidatorPortabilityTests kept an inline
