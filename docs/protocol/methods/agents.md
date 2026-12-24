@@ -1512,8 +1512,9 @@ stays in the closed row, in order and with its id. Still-running tool calls (wit
 result and proposal blocks) and any open streaming `text` or `thinking` block move
 intact to the new row, so a steer lands before the current open block instead of slicing
 it across two rows; the moved blocks get new ids in that row, the moved open
-`text`/`thinking` prefix is re-emitted on the new row at `textOffset: 0`, and the closed
-row's ids keep their old index suffix even where a block moved up (§7.1 "Stable block
+`text`/`thinking` block is added on the new row with its already-streamed prefix
+(clients drop an unpersisted pre-steer row if `removedIds` strips all of its blocks),
+and the closed row's ids keep their old index suffix even where a block moved up (§7.1 "Stable block
 ids"); a tool call the provider abandoned (it never finishes) moves at each steer the
 same way. The turn stays whole (one assistant row, the steered row before it) when a
 running call's block already had its large payload stored, when an interrupt is flushing
