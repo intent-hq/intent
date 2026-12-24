@@ -17,6 +17,7 @@ from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
 from postgres_clippy_crates import (  # noqa: E402
     ClippyPass,
+    NextestCrate,
     add_makefile_postgres_clippy_crate,
     assert_postgres_clippy_parity,
     assert_store_postgres_parity,
@@ -609,6 +610,12 @@ shear:
             self.SAMPLE_PASSES,
             self.SAMPLE_POSTGRES_CRATES,
         )
+        # Bare --timings takes no space-separated argument and must not swallow -p.
+        ci_with_timings = self.SAMPLE_CI.replace(
+            "cargo clippy -p intent-store",
+            "cargo clippy --timings -p intent-store",
+        )
+        self.assertEqual(extract_ci_store_postgres_clippy_passes(ci_with_timings), expected_passes)
 
     def test_detects_missing_or_extra_passes_flag_drift_and_nextest_crates(self):
         makefile_without_router = "\n".join(
@@ -800,6 +807,42 @@ shear:
                 (*self.SAMPLE_PASSES, ("intent-services", "extra", ("--no-default-features", "--lib"))),
                 self.SAMPLE_POSTGRES_CRATES,
                 {extra_pass: "2999-12-31"},
+            )
+        # A crate already present in Makefile `clippy` (repository-test-fixtures)
+        # can still be staged as a string key when CI adds a store-postgres pass for it.
+        ci_with_intentd_pg = self.SAMPLE_CI.replace(
+            "  passkey:\n",
+            "      - name: Clippy (intentd, postgres)\n"
+            "        run: ./scripts/ci-lld-retry.sh cargo clippy -p intentd --features postgres --all-targets --no-deps -- -D warnings\n"
+            "  passkey:\n",
+        )
+        assert_store_postgres_parity(
+            ci_with_intentd_pg, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+            {"intentd": "2999-12-31"},
+        )
+        # A crate already linted in clippy-postgres (intent-services) can be staged
+        # for a new store-postgres nextest job with NextestCrate without colliding
+        # with its existing clippy pass, and still self-expires once POSTGRES_CRATES adds it.
+        ci_with_services_nextest = self.SAMPLE_CI.replace(
+            "      - name: Server tests\n",
+            "      - name: Services tests\n"
+            "        run: cargo nextest run -p intent-services --features postgres\n"
+            "      - name: Server tests\n",
+        )
+        assert_store_postgres_parity(
+            ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+            {NextestCrate("intent-services"): "2999-12-31"},
+        )
+        with self.assertRaisesRegex(AssertionError, r"remove nextest:intent-services from PENDING_CI_ONLY"):
+            assert_store_postgres_parity(
+                ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES | {"intent-services"},
+                {NextestCrate("intent-services"): "2999-12-31"},
+            )
+        with self.assertRaisesRegex(AssertionError, r"PENDING_CI_ONLY entry nextest:intent-services expired on 2027-01-31"):
+            assert_store_postgres_parity(
+                ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+                {NextestCrate("intent-services"): "2027-01-31"}, today="2027-02-01",
             )
         # An allowance never hides a local entry the CI lacks.
         with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres has extra pass\(es\) not in CI: .*intent-accounts"):

@@ -38,7 +38,6 @@ CLIPPY_VALUE_FLAGS = frozenset({
     "--color",
     "--message-format",
     "--config",
-    "--timings",
 })
 NEXTEST_VALUE_FLAGS = frozenset({
     "-E",
@@ -90,6 +89,16 @@ class ClippyPass:
             parts.extend(["--features", ",".join(self.features)])
         parts.extend(self.targets)
         return " ".join(parts)
+
+
+@dataclass(frozen=True, order=True)
+class NextestCrate:
+    """PENDING_CI_ONLY key scoping a CI-first allowance to POSTGRES_CRATES only."""
+
+    crate: str
+
+    def describe(self) -> str:
+        return f"nextest:{self.crate}"
 
 
 def _normalize_features(specs: Iterable[str]) -> tuple[str, ...]:
@@ -472,15 +481,21 @@ def extract_planner_clippy_passes(
 # surface lists the pending item too, the parity check fails until it is removed
 # here, and each entry carries a backstop date after which it fails anyway, so a
 # finalize step that never happens cannot hide the drift for good.
-PENDING_CI_ONLY: dict[str | ClippyPass, str] = {}
+PendingKey = str | ClippyPass | NextestCrate
+
+PENDING_CI_ONLY: dict[PendingKey, str] = {}
 
 
-def _pending_label(key: str | ClippyPass) -> str:
-    return key.describe() if isinstance(key, ClippyPass) else key
+def _pending_label(key: PendingKey) -> str:
+    return key.describe() if isinstance(key, (ClippyPass, NextestCrate)) else key
 
 
-def _is_pending_pass(clippy_pass: ClippyPass, pending: dict[str | ClippyPass, str]) -> bool:
+def _is_pending_pass(clippy_pass: ClippyPass, pending: dict[PendingKey, str]) -> bool:
     return clippy_pass in pending or clippy_pass.crate in pending
+
+
+def _is_pending_nextest_crate(crate: str, pending: dict[PendingKey, str]) -> bool:
+    return crate in pending or NextestCrate(crate) in pending
 
 
 def assert_store_postgres_parity(
@@ -488,7 +503,7 @@ def assert_store_postgres_parity(
     makefile_text: str,
     passes: tuple[tuple[str, str, tuple[str, ...]], ...],
     postgres_crates: Iterable[str] | None = None,
-    pending_ci_only: dict[str | ClippyPass, str] | None = None,
+    pending_ci_only: dict[PendingKey, str] | None = None,
     today: str | None = None,
 ) -> None:
     if pending_ci_only is None:
@@ -537,7 +552,7 @@ def assert_store_postgres_parity(
             )
 
     ci_clippy_crates = {p.crate for p in ci_pass_set}
-    local_clippy_crates = {p.crate for p in makefile_pass_set | planner_pass_set}
+    local_clippy_crates = {p.crate for p in makefile_pass_set | (planner_pass_set - clippy_feature_set)}
 
     for key, until in sorted(pending_ci_only.items(), key=lambda kv: _pending_label(kv[0])):
         if isinstance(key, ClippyPass):
@@ -545,6 +560,12 @@ def assert_store_postgres_parity(
                 problems.append(
                     f"remove {key.describe()} from PENDING_CI_ONLY: intentd CI lints it and the "
                     "Makefile or planner lists it now (list it in both)"
+                )
+        elif isinstance(key, NextestCrate):
+            if postgres_crates is not None and key.crate in ci_whole_nextest and key.crate in local_pg_crates:
+                problems.append(
+                    f"remove {key.describe()} from PENDING_CI_ONLY: intentd CI tests it and "
+                    "POSTGRES_CRATES lists it now"
                 )
         else:
             in_ci = key in ci_clippy_crates or (postgres_crates is not None and key in ci_whole_nextest)
@@ -596,7 +617,7 @@ def assert_store_postgres_parity(
 
     if postgres_crates is not None:
         missing_pg = sorted(
-            c for c in ci_whole_nextest - local_pg_crates if c not in pending_ci_only
+            c for c in ci_whole_nextest - local_pg_crates if not _is_pending_nextest_crate(c, pending_ci_only)
         )
         extra_pg = sorted(local_pg_crates - ci_whole_nextest - POSTGRES_PARTIAL_CRATES)
         if missing_pg:
@@ -624,7 +645,7 @@ def assert_postgres_clippy_parity(
     workflow_text: str,
     makefile_text: str,
     passes: tuple[tuple[str, str, tuple[str, ...]], ...],
-    pending_ci_only: dict[str | ClippyPass, str] | None = None,
+    pending_ci_only: dict[PendingKey, str] | None = None,
     today: str | None = None,
 ) -> None:
     assert_store_postgres_parity(
