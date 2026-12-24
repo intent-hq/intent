@@ -113,7 +113,11 @@ def _write_rust_workspace(
 
     (wt / "crates" / "intent-services" / "Cargo.toml").write_text(
         '[package]\nname = "intent-services"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        "[features]\nnats = []\n\n"
         '[dependencies]\nintent-core = { path = "../intent-core", version = "0.1.0" }\n'
+    )
+    (wt / "crates" / "intent-services" / "src" / "lib.rs").write_text(
+        "pub fn service_marker() -> i32 {\n    0\n}\n"
     )
     (wt / "crates" / "intent-services" / "src" / "main.rs").write_text(services_main_rs)
 

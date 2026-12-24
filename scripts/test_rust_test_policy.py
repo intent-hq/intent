@@ -24,7 +24,7 @@ from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
 from postgres_clippy_crates import (  # noqa: E402
     add_makefile_postgres_clippy_crate,
-    extract_makefile_postgres_clippy_crates,
+    extract_makefile_clippy_passes,
 )
 
 COMPONENT = ROOT / "packages/intentd"
@@ -207,8 +207,8 @@ if is_test:
         path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S -B "$@"\n')
         path.chmod(0o755)
 
-    def postgres_clippy_crates(self):
-        return extract_makefile_postgres_clippy_crates((self.root / "Makefile").read_text())
+    def clippy_postgres_passes(self):
+        return extract_makefile_clippy_passes((self.root / "Makefile").read_text())
 
     def git(self, cwd, *args):
         subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
@@ -583,36 +583,40 @@ if is_test:
         intentd#4501. intent-accounts joined them with its account API. make
         check runs every one of store-postgres-clippy's Clippy steps in the
         component."""
-        crates = self.postgres_clippy_crates()
-        self.assertEqual(crates[0], 'intent-store', crates)
+        passes = self.clippy_postgres_passes()
+        self.assertEqual(passes[0].crate, 'intent-store', passes)
         for forwarded in (False, True):
             with self.subTest(forwarded=forwarded):
                 result, calls = self.make('check', forwarded=forwarded)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 clippy = [c for c in calls if c['args'][:1] == ['clippy']]
-                self.assertEqual(len(clippy), WORKSPACE_CLIPPY_CALLS + len(crates), calls)
+                self.assertEqual(len(clippy), WORKSPACE_CLIPPY_CALLS + len(passes), calls)
                 fixtures = clippy[1]['args']
                 self.assertEqual(fixtures[:5], ['clippy', '-p', 'intentd', '--tests', '--features'], fixtures)
                 self.assertEqual(fixtures[5], 'repository-test-fixtures', fixtures)
                 self.assertEqual(fixtures[fixtures.index('--') + 1:], ['-D', 'warnings'])
-                postgres = clippy[2]['args']
-                self.assertEqual(postgres[:5], ['clippy', '-p', 'intent-store', '--features', 'postgres'], postgres)
-                self.assertIn('--all-targets', postgres)
-                self.assertNotIn('--workspace', postgres)
-                self.assertEqual(postgres[postgres.index('--') + 1:], ['-D', 'warnings'])
-                self.assertEqual(Path(clippy[2]['cwd']).resolve(), self.component.resolve())
-                for call, crate in zip(clippy[3:], crates[1:]):
+                for idx, (call, expected) in enumerate(zip(clippy[2:], passes)):
                     args = call['args']
-                    self.assertEqual(args[:5], ['clippy', '-p', crate, '--features', 'postgres'], args)
-                    self.assertIn('--all-targets', args)
-                    self.assertIn('--no-deps', args)
+                    self.assertEqual(args[:3], ['clippy', '-p', expected.crate], args)
+                    self.assertEqual('--no-default-features' in args, expected.no_default_features, args)
+                    if expected.features:
+                        self.assertIn('--features', args)
+                        self.assertEqual(
+                            tuple(sorted(args[args.index('--features') + 1].replace(',', ' ').split())),
+                            expected.features,
+                            args,
+                        )
+                    for target_flag in expected.targets:
+                        self.assertIn(target_flag, args)
+                    if idx > 0:
+                        self.assertIn('--no-deps', args)
                     self.assertNotIn('--workspace', args)
                     self.assertEqual(args[args.index('--') + 1:], ['-D', 'warnings'])
                     self.assertEqual(Path(call['cwd']).resolve(), self.component.resolve())
         result, calls = self.make('clippy-postgres')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([c['args'][:3] for c in calls if c['args'][:1] == ['clippy']],
-                         [['clippy', '-p', crate] for crate in crates])
+                         [['clippy', '-p', p.crate] for p in passes])
 
     def test_check_follows_a_crate_added_to_clippy_postgres(self):
         """Adding a crate to the Makefile's clippy-postgres target needs no
@@ -620,8 +624,8 @@ if is_test:
         (intent#11783 had to edit literal counts and lists)."""
         makefile = self.root / 'Makefile'
         makefile.write_text(add_makefile_postgres_clippy_crate(makefile.read_text(), 'intent-fixture-extra'))
-        crates = self.postgres_clippy_crates()
-        self.assertEqual(crates[-1], 'intent-fixture-extra', crates)
+        passes = self.clippy_postgres_passes()
+        self.assertEqual(passes[-1].crate, 'intent-fixture-extra', passes)
         self.test_check_lints_the_postgres_store_tests_like_store_postgres_ci()
         self.test_valid_mixed_gate_goals_preserve_policy_without_duplicate_checks()
 
@@ -633,7 +637,7 @@ if is_test:
                                               override='0', extra=(goals[1], '-j4'))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assert_policy(calls, inherited='0')
-                    clippy = WORKSPACE_CLIPPY_CALLS + len(self.postgres_clippy_crates())
+                    clippy = WORKSPACE_CLIPPY_CALLS + len(self.clippy_postgres_passes())
                     for command, count in (('fmt', 1), ('clippy', clippy), ('test', 1)):
                         self.assertEqual(sum(c['args'][0] == command for c in calls), count, calls)
 

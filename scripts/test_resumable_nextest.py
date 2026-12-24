@@ -5725,20 +5725,22 @@ class PostgresReportTests(unittest.TestCase):
         "executed-passed": [["intentd-server::replica_two_process_e2e", "router_takeover::takes_over"],
                             ["intent-store", "postgres::lease::claims"],
                             ["intent-store::postgres_backend_lint", "lint"],
-                            ["intent-core", "postgres::not_the_store"]],
+                            ["intent-core", "postgres::not_the_store"],
+                            ["intent-repo-engine::postgres_engine", "repo_engine_round_trip_against_real_postgres"]],
         "resumed-passed": [["intent-store::postgres_backend", "parity::notes"]],
-        "failed": [["intentd-router::routing", "routes"]],
+        "failed": [["intentd-router::routing", "routes"],
+                   ["intentd-repos::postgres_e2e", "repos_round_trip"]],
         "ignored": [["intent-accounts::sign_in", "slow"]],
         "unfinished": [["intent-store::postgres_neki", "branches"]],
     }
 
     def test_counts_the_gated_tests_and_those_that_ran_against_postgres(self):
-        cases = (({gate.POSTGRES_URL_ENV: "postgres://scratch"}, {"on": True, "need": 6, "ran": 3},
-                  "[test-select] postgres: on (6 tests need it, 3 ran)"),
-                 ({gate.POSTGRES_URL_ENV: ""}, {"on": False, "need": 6, "ran": 0},
-                  "[test-select] postgres: off (6 tests need it, 0 ran)"),
-                 ({}, {"on": False, "need": 6, "ran": 0},
-                  "[test-select] postgres: off (6 tests need it, 0 ran)"))
+        cases = (({gate.POSTGRES_URL_ENV: "postgres://scratch"}, {"on": True, "need": 8, "ran": 5},
+                  "[test-select] postgres: on (8 tests need it, 5 ran)"),
+                 ({gate.POSTGRES_URL_ENV: ""}, {"on": False, "need": 8, "ran": 0},
+                  "[test-select] postgres: off (8 tests need it, 0 ran)"),
+                 ({}, {"on": False, "need": 8, "ran": 0},
+                  "[test-select] postgres: off (8 tests need it, 0 ran)"))
         for env, expected, line in cases:
             with self.subTest(env=env):
                 report = gate.postgres_report(self.IDENTITIES, env)

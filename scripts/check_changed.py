@@ -47,11 +47,12 @@ NON_LIB_TOP_DIRS = frozenset({"tests", "benches", "examples"})
 
 # Mirrors Makefile's `clippy` (repository-test-fixtures) and `clippy-postgres`
 # passes so feature-gated code in selected crates is never silently skipped
-# (intentd#3672, intentd#3846, intentd#3855, intentd#4501).
+# (intentd#3672, intentd#3846, intentd#3855, intentd#4501, intentd#4701).
 FEATURE_CLIPPY_PASSES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("intentd", "repository-test-fixtures", ("--tests",)),
     ("intent-store", "postgres", ("--all-targets",)),
     ("intentd-server", "postgres", ("--all-targets",)),
+    ("intent-services", "nats", ("--no-default-features", "--lib")),
     ("intentd-router", "postgres", ("--all-targets",)),
     ("intent-accounts", "postgres", ("--all-targets",)),
     ("intent-repo-engine", "postgres", ("--all-targets",)),

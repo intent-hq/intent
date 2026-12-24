@@ -16,11 +16,18 @@ import check_changed  # noqa: E402
 from intentd_checkout import skip_unless_intentd  # noqa: E402
 from make_fixture_env import fixture_env  # noqa: E402
 from postgres_clippy_crates import (  # noqa: E402
+    ClippyPass,
+    NextestCrate,
     add_makefile_postgres_clippy_crate,
     assert_postgres_clippy_parity,
+    assert_store_postgres_parity,
     extract_ci_postgres_clippy_crates,
+    extract_ci_store_postgres_clippy_passes,
+    extract_ci_store_postgres_nextest_crates,
+    extract_makefile_clippy_passes,
     extract_makefile_postgres_clippy_crates,
 )
+import resumable_nextest  # noqa: E402
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "test",
@@ -136,6 +143,8 @@ class CheckChangedFixture(unittest.TestCase):
             "crates/intentd-server/src/main.rs": "fn main() {}\n",
             "crates/intentd-router/Cargo.toml": '[package]\nname = "intentd-router"\n[features]\npostgres = []\n',
             "crates/intentd-router/src/main.rs": "fn main() {}\n",
+            "crates/intent-services/Cargo.toml": '[package]\nname = "intent-services"\n[features]\nnats = []\n',
+            "crates/intent-services/src/lib.rs": "pub fn services() {}\n",
             "crates/intentd/Cargo.toml": '[package]\nname = "intentd"\n[features]\nrepository-test-fixtures = []\n',
             "crates/intentd/src/main.rs": "fn main() {}\n",
             "crates/intentd/tests/e2e_wss_gitlab_auth.rs": "#[test] fn auth() {}\n",
@@ -468,6 +477,21 @@ class CheckChangedTargetTests(CheckChangedFixture):
             ],
         )
 
+        # intent-services edit: runs server-feature NATS lib pass (--no-default-features --lib --features nats).
+        self.git(self.intentd, "checkout", "--", ".")
+        (self.intentd / "crates/intent-services/src/lib.rs").write_text("pub fn services() -> i32 { 1 }\n")
+        services_run, cargo_calls, _, _ = self.run_make("COMPACT=0")
+        self.assertEqual(services_run.returncode, 0, services_run.stderr)
+        self.assertEqual(
+            [c["args"] for c in cargo_calls],
+            [
+                ["fmt", "--check"],
+                ["clippy", "--no-deps", "-p", "intent-services", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
+                ["clippy", "--no-deps", "-p", "intent-services", "--no-default-features", "--lib",
+                 "--features", "nats", "--jobs", "-2", "--", "-D", "warnings"],
+            ],
+        )
+
 
 class PostgresClippyParityParserTests(unittest.TestCase):
     SAMPLE_CI = """jobs:
@@ -475,16 +499,42 @@ class PostgresClippyParityParserTests(unittest.TestCase):
     steps:
       - name: Unrelated
         run: cargo clippy -p unrelated-crate --features postgres -- -D warnings
+      - name: Unrelated nextest
+        run: cargo nextest run -p unrelated-nextest --features postgres
+  store-postgres-backend:
+    steps:
+      - name: Postgres backend tests
+        run: cargo nextest run -p intent-store --features postgres --partition "hash:${{ matrix.shard }}/3" --test postgres_backend
+      - name: Postgres unit tests
+        run: cargo nextest run -p intent-store --features postgres --lib -E 'test(/^postgres::/)'
+  store-postgres-repos:
+    steps:
+      - name: Repo engine Postgres tests
+        run: cargo nextest run -p intent-repo-engine --features postgres
+      - name: Repos service Postgres tests
+        run: cargo nextest run -p intentd-repos --features postgres
+  store-postgres-server:
+    steps:
+      - name: Router tests
+        run: cargo nextest run -p intentd-router --features postgres
+      - name: Build helper
+        run: cargo build -p intent-repo-engine --bin intent-repo-pre-receive
+      - name: Server tests
+        run: cargo nextest run -p intentd-server --features postgres
+      - name: Server tests (request writes on)
+        run: >-
+          cargo nextest run -p intentd-server --features postgres
+          -E 'binary(client_listener) | binary(status_extras)'
   store-postgres-clippy:
     steps:
-      - name: Non-postgres step
-        run: cargo clippy -p ignored-crate --all-targets -- -D warnings
       - name: Clippy (store)
         run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-store --features postgres --all-targets -- -D warnings
       - name: Clippy (server)
         run: >-
           ./scripts/ci-lld-retry.sh cargo clippy
           --package=intentd-server --features postgres --all-targets --no-deps -- -D warnings
+      - name: Clippy (intent-services, server feature set)
+        run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-services --no-default-features --features nats --lib --no-deps -- -D warnings
       - name: Clippy (router)
         run: |
           # comment mentioning cargo clippy -p fake --features postgres
@@ -496,8 +546,12 @@ class PostgresClippyParityParserTests(unittest.TestCase):
         run: cargo clippy -p passkey-crate --features postgres -- -D warnings
 """
 
-    SAMPLE_MAKEFILE = """clippy:
+    SAMPLE_MAKEFILE = """other-target:
 \tcd "$(INTENTD_DIR)" && cargo clippy -p ignored --features postgres -- -D warnings
+
+clippy:
+\tcd "$(INTENTD_DIR)" && cargo clippy --workspace --all-targets --jobs $(BUILD_JOBS) -- -D warnings
+\tcd "$(INTENTD_DIR)" && cargo clippy -p intentd --tests --features repository-test-fixtures --jobs $(BUILD_JOBS) -- -D warnings
 
 clippy-postgres: export CARGO_TERM_PROGRESS_WHEN ?= never
 
@@ -506,6 +560,7 @@ clippy-postgres: ensure-intentd-submodule ## help
 \tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-store --features postgres --all-targets --jobs $(BUILD_JOBS) -- -D warnings
 \tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-server \\
 \t\t--features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
+\tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intent-services --no-default-features --features nats --lib --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 \tcd "$(INTENTD_DIR)" && $(SHARED_BUILD_CARGO) $(COMPACT_CARGO) cargo clippy -p intentd-router --features postgres --all-targets --no-deps --jobs $(BUILD_JOBS) -- -D warnings
 
 shear:
@@ -516,111 +571,307 @@ shear:
         ("intentd", "repository-test-fixtures", ("--tests",)),
         ("intent-store", "postgres", ("--all-targets",)),
         ("intentd-server", "postgres", ("--all-targets",)),
+        ("intent-services", "nats", ("--no-default-features", "--lib")),
         ("intentd-router", "postgres", ("--all-targets",)),
     )
 
+    SAMPLE_POSTGRES_CRATES = frozenset({
+        "intent-repo-engine",
+        "intentd-repos",
+        "intentd-router",
+        "intentd-server",
+    })
+
     def test_extracts_single_and_multiline_ci_runs_and_makefile_recipes(self):
+        expected_passes = [
+            ClippyPass("intent-store", ("postgres",), False, ("--all-targets",)),
+            ClippyPass("intentd-server", ("postgres",), False, ("--all-targets",)),
+            ClippyPass("intent-services", ("nats",), True, ("--lib",)),
+            ClippyPass("intentd-router", ("postgres",), False, ("--all-targets",)),
+        ]
+        self.assertEqual(extract_ci_store_postgres_clippy_passes(self.SAMPLE_CI), expected_passes)
+        self.assertEqual(extract_makefile_clippy_passes(self.SAMPLE_MAKEFILE), expected_passes)
         self.assertEqual(
             extract_ci_postgres_clippy_crates(self.SAMPLE_CI),
-            ["intent-store", "intentd-server", "intentd-router"],
+            ["intent-store", "intentd-server", "intent-services", "intentd-router"],
         )
         self.assertEqual(
             extract_makefile_postgres_clippy_crates(self.SAMPLE_MAKEFILE),
-            ["intent-store", "intentd-server", "intentd-router"],
+            ["intent-store", "intentd-server", "intent-services", "intentd-router"],
+        )
+        self.assertEqual(
+            extract_ci_store_postgres_nextest_crates(self.SAMPLE_CI),
+            ["intent-store", "intent-repo-engine", "intentd-repos", "intentd-router", "intentd-server"],
         )
         assert_postgres_clippy_parity(self.SAMPLE_CI, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES)
+        assert_store_postgres_parity(
+            self.SAMPLE_CI,
+            self.SAMPLE_MAKEFILE,
+            self.SAMPLE_PASSES,
+            self.SAMPLE_POSTGRES_CRATES,
+        )
+        # Bare --timings takes no space-separated argument and must not swallow -p.
+        ci_with_timings = self.SAMPLE_CI.replace(
+            "cargo clippy -p intent-store",
+            "cargo clippy --timings -p intent-store",
+        )
+        self.assertEqual(extract_ci_store_postgres_clippy_passes(ci_with_timings), expected_passes)
 
-    def test_detects_missing_or_extra_crates_in_makefile_or_planner(self):
+    def test_detects_missing_or_extra_passes_flag_drift_and_nextest_crates(self):
         makefile_without_router = "\n".join(
             line for line in self.SAMPLE_MAKEFILE.splitlines() if "intentd-router" not in line
         ) + "\n"
-        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI crate\(s\): intentd-router"):
-            assert_postgres_clippy_parity(
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI pass\(es\): .*intentd-router"):
+            assert_store_postgres_parity(
                 self.SAMPLE_CI,
                 makefile_without_router,
                 self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES,
             )
 
-        with self.assertRaisesRegex(AssertionError, r"duplicate postgres clippy crate in Makefile clippy-postgres"):
-            assert_postgres_clippy_parity(
+        makefile_without_nats = "\n".join(
+            line for line in self.SAMPLE_MAKEFILE.splitlines() if "intent-services" not in line
+        ) + "\n"
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI pass\(es\): .*intent-services.*--no-default-features.*nats.*--lib"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                makefile_without_nats,
+                self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES,
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"duplicate store-postgres clippy pass in Makefile clippy-postgres"):
+            assert_store_postgres_parity(
                 self.SAMPLE_CI,
                 self.SAMPLE_MAKEFILE.replace("-p intentd-router", "-p intentd-server"),
                 self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES,
             )
 
-        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI crate\(s\): intentd-router"):
-            assert_postgres_clippy_parity(
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI pass\(es\): .*intentd-router"):
+            assert_store_postgres_parity(
                 self.SAMPLE_CI,
                 self.SAMPLE_MAKEFILE,
                 self.SAMPLE_PASSES[:-1],
+                self.SAMPLE_POSTGRES_CRATES,
             )
 
-        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES has extra crate\(s\) not in CI: stale-crate"):
-            assert_postgres_clippy_parity(
+        passes_without_nats = tuple(p for p in self.SAMPLE_PASSES if p[0] != "intent-services")
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI pass\(es\): .*intent-services.*nats"):
+            assert_store_postgres_parity(
                 self.SAMPLE_CI,
                 self.SAMPLE_MAKEFILE,
-                (*self.SAMPLE_PASSES, ("stale-crate", "postgres", ("--all-targets",))),
+                passes_without_nats,
+                self.SAMPLE_POSTGRES_CRATES,
+            )
+
+        # Flag drift on an existing crate (missing --no-default-features or wrong target flag) fails parity.
+        passes_wrong_flags = tuple(
+            ("intent-services", "nats", ("--all-targets",)) if p[0] == "intent-services" else p
+            for p in self.SAMPLE_PASSES
+        )
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI pass\(es\): .*intent-services"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                passes_wrong_flags,
+                self.SAMPLE_POSTGRES_CRATES,
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES has extra pass\(es\) not in CI: .*stale-crate"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                (*self.SAMPLE_PASSES, ("stale-crate", "nats", ("--lib",))),
+                self.SAMPLE_POSTGRES_CRATES,
+            )
+
+        # Dropping Makefile `clippy`'s own feature pass from FEATURE_CLIPPY_PASSES fails parity.
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing Makefile clippy pass\(es\): .*repository-test-fixtures"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                self.SAMPLE_PASSES[1:],
+                self.SAMPLE_POSTGRES_CRATES,
+            )
+
+        # Missing or extra crate in resumable_nextest.POSTGRES_CRATES fails parity.
+        with self.assertRaisesRegex(AssertionError, r"POSTGRES_CRATES is missing CI crate\(s\): intent-repo-engine, intentd-repos"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES - {"intent-repo-engine", "intentd-repos"},
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"POSTGRES_CRATES has extra crate\(s\) not in CI: stale-crate"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES | {"stale-crate"},
+            )
+
+        with self.assertRaisesRegex(AssertionError, r"POSTGRES_CRATES must not list split crate\(s\): intent-store"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI,
+                self.SAMPLE_MAKEFILE,
+                self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES | {"intent-store"},
             )
 
     def test_pending_ci_only_crate_may_lead_in_ci_then_must_be_removed(self):
         pending = {"intent-accounts": "2999-12-31"}
         ci_with_accounts = self.SAMPLE_CI.replace(
+            "      - name: Server tests\n",
+            "      - name: Account API tests\n"
+            "        run: cargo nextest run -p intent-accounts --features postgres\n"
+            "      - name: Server tests\n",
+        ).replace(
             "  passkey:\n",
             "      - name: Clippy (account API)\n"
             "        run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-accounts --features postgres --all-targets --no-deps -- -D warnings\n"
             "  passkey:\n",
         )
         self.assertIn("intent-accounts", extract_ci_postgres_clippy_crates(ci_with_accounts))
-        # Before the pin has the crate: CI only, Makefile and planner without it.
-        assert_postgres_clippy_parity(self.SAMPLE_CI, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, pending)
-        # After intentd adds the step: CI leads, still green.
-        assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, pending)
-        # Without the allowance the same state is drift.
-        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI crate\(s\): intent-accounts"):
-            assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, {})
-        # Finalized in the Makefile: the stale allowance fails until removed.
+        self.assertIn("intent-accounts", extract_ci_store_postgres_nextest_crates(ci_with_accounts))
+        # Before the pin has the crate: CI only, local lists without it.
+        assert_store_postgres_parity(
+            self.SAMPLE_CI, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES, pending
+        )
+        # After intentd adds the steps: CI leads, still green.
+        assert_store_postgres_parity(
+            ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES, pending
+        )
+        # Without the allowance the same state is drift in all three surfaces.
+        with self.assertRaisesRegex(
+            AssertionError,
+            r"(?s)Makefile clippy-postgres is missing CI pass\(es\): .*intent-accounts.*"
+            r"FEATURE_CLIPPY_PASSES is missing CI pass\(es\): .*intent-accounts.*"
+            r"POSTGRES_CRATES is missing CI crate\(s\): intent-accounts",
+        ) as ctx:
+            assert_store_postgres_parity(
+                ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES, {}
+            )
+        self.assertIn("intent-accounts", str(ctx.exception))
+        # Finalized in all three local lists: the stale allowance fails until removed.
         makefile_with_accounts = self.SAMPLE_MAKEFILE.replace(
             "\nshear:",
             '\tcd "$(INTENTD_DIR)" && cargo clippy -p intent-accounts --features postgres --all-targets --no-deps -- -D warnings\n\nshear:',
         )
         passes_with_accounts = (*self.SAMPLE_PASSES, ("intent-accounts", "postgres", ("--all-targets",)))
+        crates_with_accounts = self.SAMPLE_POSTGRES_CRATES | {"intent-accounts"}
         with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
-            assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, pending)
-        assert_postgres_clippy_parity(ci_with_accounts, makefile_with_accounts, passes_with_accounts, {})
-        # Finalized in only one list: the allowance still fails, so a half
-        # follow-up cannot pass silently until the backstop.
+            assert_store_postgres_parity(
+                ci_with_accounts, makefile_with_accounts, passes_with_accounts, crates_with_accounts, pending
+            )
+        assert_store_postgres_parity(
+            ci_with_accounts, makefile_with_accounts, passes_with_accounts, crates_with_accounts, {}
+        )
+        # Finalized in only some lists (e.g. clippy done, POSTGRES_CRATES missed; or planner only):
+        # the allowance still fails so a half follow-up cannot pass silently.
         with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
-            assert_postgres_clippy_parity(ci_with_accounts, self.SAMPLE_MAKEFILE, passes_with_accounts, pending)
+            assert_store_postgres_parity(
+                ci_with_accounts, makefile_with_accounts, passes_with_accounts, self.SAMPLE_POSTGRES_CRATES, pending
+            )
+        with self.assertRaisesRegex(AssertionError, r"remove intent-accounts from PENDING_CI_ONLY"):
+            assert_store_postgres_parity(
+                ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, crates_with_accounts, pending
+            )
         # Past its backstop date the allowance fails even with CI alone.
         with self.assertRaisesRegex(AssertionError, r"PENDING_CI_ONLY entry intent-accounts expired on 2027-01-31"):
-            assert_postgres_clippy_parity(
-                ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+            assert_store_postgres_parity(
+                ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
                 {"intent-accounts": "2027-01-31"}, today="2027-02-01",
             )
-        assert_postgres_clippy_parity(
-            ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+        assert_store_postgres_parity(
+            ci_with_accounts, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
             {"intent-accounts": "2027-01-31"}, today="2027-01-31",
         )
-        # An allowance never hides a Makefile entry the CI lacks.
-        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres has extra crate\(s\) not in CI: intent-accounts"):
-            assert_postgres_clippy_parity(self.SAMPLE_CI, makefile_with_accounts, self.SAMPLE_PASSES, pending)
+        # Exact ClippyPass pending entry allows a second pass on an already-linted crate.
+        extra_pass = ClippyPass("intent-services", ("extra",), True, ("--lib",))
+        ci_with_second_services_pass = self.SAMPLE_CI.replace(
+            "  passkey:\n",
+            "      - name: Clippy (intent-services, extra)\n"
+            "        run: ./scripts/ci-lld-retry.sh cargo clippy -p intent-services --no-default-features --features extra --lib --no-deps -- -D warnings\n"
+            "  passkey:\n",
+        )
+        assert_store_postgres_parity(
+            ci_with_second_services_pass, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+            {extra_pass: "2999-12-31"},
+        )
+        with self.assertRaisesRegex(AssertionError, r"remove .*intent-services.*extra.* from PENDING_CI_ONLY"):
+            assert_store_postgres_parity(
+                ci_with_second_services_pass,
+                self.SAMPLE_MAKEFILE,
+                (*self.SAMPLE_PASSES, ("intent-services", "extra", ("--no-default-features", "--lib"))),
+                self.SAMPLE_POSTGRES_CRATES,
+                {extra_pass: "2999-12-31"},
+            )
+        # A crate already present in Makefile `clippy` (repository-test-fixtures)
+        # can still be staged as a string key when CI adds a store-postgres pass for it.
+        ci_with_intentd_pg = self.SAMPLE_CI.replace(
+            "  passkey:\n",
+            "      - name: Clippy (intentd, postgres)\n"
+            "        run: ./scripts/ci-lld-retry.sh cargo clippy -p intentd --features postgres --all-targets --no-deps -- -D warnings\n"
+            "  passkey:\n",
+        )
+        assert_store_postgres_parity(
+            ci_with_intentd_pg, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+            {"intentd": "2999-12-31"},
+        )
+        # A crate already linted in clippy-postgres (intent-services) can be staged
+        # for a new store-postgres nextest job with NextestCrate without colliding
+        # with its existing clippy pass, and still self-expires once POSTGRES_CRATES adds it.
+        ci_with_services_nextest = self.SAMPLE_CI.replace(
+            "      - name: Server tests\n",
+            "      - name: Services tests\n"
+            "        run: cargo nextest run -p intent-services --features postgres\n"
+            "      - name: Server tests\n",
+        )
+        assert_store_postgres_parity(
+            ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+            {NextestCrate("intent-services"): "2999-12-31"},
+        )
+        with self.assertRaisesRegex(AssertionError, r"remove nextest:intent-services from PENDING_CI_ONLY"):
+            assert_store_postgres_parity(
+                ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES,
+                self.SAMPLE_POSTGRES_CRATES | {"intent-services"},
+                {NextestCrate("intent-services"): "2999-12-31"},
+            )
+        with self.assertRaisesRegex(AssertionError, r"PENDING_CI_ONLY entry nextest:intent-services expired on 2027-01-31"):
+            assert_store_postgres_parity(
+                ci_with_services_nextest, self.SAMPLE_MAKEFILE, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES,
+                {NextestCrate("intent-services"): "2027-01-31"}, today="2027-02-01",
+            )
+        # An allowance never hides a local entry the CI lacks.
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres has extra pass\(es\) not in CI: .*intent-accounts"):
+            assert_store_postgres_parity(
+                self.SAMPLE_CI, makefile_with_accounts, self.SAMPLE_PASSES, self.SAMPLE_POSTGRES_CRATES, pending
+            )
 
     def test_missing_job_target_or_crates_fails_loudly(self):
-        with self.assertRaisesRegex(AssertionError, "store-postgres-clippy job not found"):
-            extract_ci_postgres_clippy_crates("jobs:\n  other:\n    steps: []\n")
-        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy crates found"):
-            extract_ci_postgres_clippy_crates("jobs:\n  store-postgres-clippy:\n    steps:\n      - run: echo ok\n")
+        with self.assertRaisesRegex(AssertionError, r"no store-postgres-\* jobs found"):
+            extract_ci_store_postgres_clippy_passes("jobs:\n  other:\n    steps: []\n")
+        with self.assertRaisesRegex(AssertionError, r"no cargo clippy passes found in store-postgres-\* jobs"):
+            extract_ci_store_postgres_clippy_passes("jobs:\n  store-postgres-clippy:\n    steps:\n      - run: echo ok\n")
+        with self.assertRaisesRegex(AssertionError, r"no store-postgres-\* jobs found"):
+            extract_ci_store_postgres_nextest_crates("jobs:\n  other:\n    steps: []\n")
+        with self.assertRaisesRegex(AssertionError, r"no cargo nextest run crates found in store-postgres-\* jobs"):
+            extract_ci_store_postgres_nextest_crates("jobs:\n  store-postgres-repos:\n    steps:\n      - run: echo ok\n")
         with self.assertRaisesRegex(AssertionError, "clippy-postgres target not found"):
-            extract_makefile_postgres_clippy_crates("clippy:\n\tcargo clippy\n")
-        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy crates found"):
-            extract_makefile_postgres_clippy_crates("clippy-postgres:\n\t@echo ok\n")
+            extract_makefile_clippy_passes("clippy:\n\tcargo clippy\n")
+        with self.assertRaisesRegex(AssertionError, "no cargo clippy passes found in Makefile clippy-postgres target"):
+            extract_makefile_clippy_passes("clippy-postgres:\n\t@echo ok\n")
 
     def test_added_makefile_crate_is_last_whatever_the_recipe_shape(self):
         """The fixture tests that follow the Makefile add a crate with this
-        helper; a comment, blank line or continuation must not misplace it."""
+        helper; a comment, blank line, non-postgres pass or continuation must not misplace it."""
         recipes = {
             "plain": "\tcargo clippy -p a --features postgres -- -D warnings\n"
                      "\tcargo clippy -p b --features postgres -- -D warnings\n",
+            "with non-postgres pass": "\tcargo clippy -p a --no-default-features --features nats --lib -- -D warnings\n"
+                                      "\tcargo clippy -p b --features postgres -- -D warnings\n",
             "comment and blank": "\tcargo clippy -p a --features postgres -- -D warnings\n"
                                  "# b builds only with postgres\n\n"
                                  "\tcargo clippy -p b --features postgres -- -D warnings\n",
@@ -637,18 +888,50 @@ shear:
                 self.assertIn("\nnext:\n\t@true\n", added)
         with self.assertRaisesRegex(AssertionError, "clippy-postgres target not found"):
             add_makefile_postgres_clippy_crate("clippy:\n\tcargo clippy\n", "extra")
-        with self.assertRaisesRegex(AssertionError, "no postgres cargo clippy command"):
+        with self.assertRaisesRegex(AssertionError, "no cargo clippy command"):
             add_makefile_postgres_clippy_crate("clippy-postgres:\n\t@echo ok\n", "extra")
 
 
-@skip_unless_intentd(".github/workflows/ci.yml", "initialize intentd to verify store-postgres-clippy parity")
+@skip_unless_intentd(".github/workflows/ci.yml", "initialize intentd to verify store-postgres-* parity")
 class RealPostgresClippyParityTests(unittest.TestCase):
     def test_local_postgres_clippy_matches_intentd_ci(self):
-        assert_postgres_clippy_parity(
+        assert_store_postgres_parity(
             (ROOT / "packages" / "intentd" / ".github" / "workflows" / "ci.yml").read_text(),
             (ROOT / "Makefile").read_text(),
             check_changed.FEATURE_CLIPPY_PASSES,
+            resumable_nextest.POSTGRES_CRATES,
         )
+
+    def test_regression_removing_real_entries_fails_parity(self):
+        ci_text = (ROOT / "packages" / "intentd" / ".github" / "workflows" / "ci.yml").read_text()
+        makefile_text = (ROOT / "Makefile").read_text()
+
+        passes_without_nats = tuple(
+            p for p in check_changed.FEATURE_CLIPPY_PASSES if p[0] != "intent-services"
+        )
+        with self.assertRaisesRegex(AssertionError, r"FEATURE_CLIPPY_PASSES is missing CI pass\(es\): .*intent-services"):
+            assert_store_postgres_parity(
+                ci_text, makefile_text, passes_without_nats, resumable_nextest.POSTGRES_CRATES
+            )
+
+        makefile_without_nats = "\n".join(
+            line for line in makefile_text.splitlines()
+            if "-p intent-services --no-default-features --features nats" not in line
+        ) + "\n"
+        with self.assertRaisesRegex(AssertionError, r"Makefile clippy-postgres is missing CI pass\(es\): .*intent-services"):
+            assert_store_postgres_parity(
+                ci_text, makefile_without_nats, check_changed.FEATURE_CLIPPY_PASSES, resumable_nextest.POSTGRES_CRATES
+            )
+
+        for crate in ("intent-repo-engine", "intentd-repos"):
+            with self.subTest(removed_crate=crate):
+                with self.assertRaisesRegex(AssertionError, rf"POSTGRES_CRATES is missing CI crate\(s\): {crate}"):
+                    assert_store_postgres_parity(
+                        ci_text,
+                        makefile_text,
+                        check_changed.FEATURE_CLIPPY_PASSES,
+                        resumable_nextest.POSTGRES_CRATES - {crate},
+                    )
 
 
 @skip_unless_intentd("scripts/changed-tests.sh", "initialize intentd to exercise real edge scanner")
