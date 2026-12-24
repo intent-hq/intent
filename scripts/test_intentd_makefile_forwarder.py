@@ -22,16 +22,7 @@ from make_fixture_env import fixture_env  # noqa: E402
 # Makefile before the intentd submodule pin catches up, add a short-dated entry
 # here so both this PR and auto-bump-submodules stay green, then delete it once
 # the pin has landed (the check fails after the backstop date).
-#
-# Merged in intent-hq/intentd#4699 (2b167ae6ede6); waiting on
-# auto/submodule-bump (#11928) to advance the packages/intentd pin past 7d7d9af.
-PENDING_TRANSITION: dict[str, str] = {
-    "check-changed": "2027-01-06",
-    "clippy-postgres": "2027-01-06",
-    "coverage-all": "2027-01-06",
-    "coverage-e2e": "2027-01-06",
-    "shear": "2027-01-06",
-}
+PENDING_TRANSITION: dict[str, str] = {}
 
 _VAR_ASSIGN_RE = re.compile(
     r"^(?:(?:export|override)\s+)*([A-Za-z_][A-Za-z0-9_]*)\s*(:=|::=|:::=|\?=|=|\+=)\s*(.*)$"
@@ -350,17 +341,6 @@ class RealIntentdMakefileForwarderTests(unittest.TestCase):
         )
 
     def test_check_changed_forwards_from_intentd_directory(self):
-        intentd_makefile = (ROOT / "packages" / "intentd" / "Makefile").read_text()
-        until = PENDING_TRANSITION.get("check-changed")
-        if (
-            "check-changed" not in extract_forwarded_targets(intentd_makefile)
-            and until is not None
-            and datetime.date.today().isoformat() <= until
-        ):
-            self.skipTest(
-                "pinned packages/intentd predates intentd#4699 (tracked by PENDING_TRANSITION until "
-                f"{until})"
-            )
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(os.path.realpath(tmp))
             root = base / "mono"
