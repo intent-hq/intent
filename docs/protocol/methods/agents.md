@@ -1498,25 +1498,30 @@ does:
   does not settle until no background task is live and no `session/update` arrived
   for the settle window.
 
-**Steered row order.** The steered user row stays where it was sent. Before the
-daemon sends the steer to the adapter, the running turn persists its assistant output
-so far as its own row (with `agent:message`) and continues in a new assistant row
-under the same turn. The steered user row is persisted after that, so
-`agent.getConversation` and the `chat.subscribe` snapshot serve: the output before the
-steer, the steered row, then the output after it. On `chat.subscribe`, the delta that
-adds the steered row also completes the closed row (`streamingComplete`, `messageSeq`);
-the turn is still running, so clients keep showing it as busy. The next block delta
-belongs to the new row. Every finished block stays in the closed row, in order and
-with its id. Only a tool call that is still running at the steer moves to the new row,
-with its result and proposal blocks, so its later updates patch that row; the moved
-blocks get new ids in that row, and the closed row's ids keep their old index suffix
-even where a block moved up (§7.1 "Stable block ids"); a tool call the provider
-abandoned (it never finishes) moves at each steer the same way. The turn stays whole
-(one assistant row, the steered row before it) when a running call's block already had
-its large payload stored, when an interrupt is flushing the turn, or for output that
-arrives in a Claude implicit turn. Older daemons keep one assistant row per turn, with
-the steered row before it; some also move every block after the first running tool
-call to the new row, so a call that never finishes moved the later work below the
+**Steered row order.** The steered user row stays where it was sent, without splitting
+an in-flight block mid-stream. Before the daemon sends the steer to the adapter, the
+running turn persists its finished assistant blocks so far as its own row (with
+`agent:message`, skipped when no finished block exists yet) and continues in a new
+assistant row under the same turn. The steered user row is persisted after that, so
+`agent.getConversation` and the `chat.subscribe` snapshot serve: the finished output
+before the steer, the steered row, then the continued output after it. On
+`chat.subscribe`, the delta that closes the previous row completes its persisted blocks
+(`streamingComplete`, `messageSeq`) and removes any blocks that moved (`removedIds`);
+the turn is still running, so clients keep showing it as busy. Every finished block
+stays in the closed row, in order and with its id. Still-running tool calls (with their
+result and proposal blocks) and any open streaming `text` or `thinking` block move
+intact to the new row, so a steer lands before the current open block instead of slicing
+it across two rows; the moved blocks get new ids in that row, the moved open
+`text`/`thinking` block is added on the new row with its already-streamed prefix
+(clients drop an unpersisted pre-steer row if `removedIds` strips all of its blocks),
+and the closed row's ids keep their old index suffix even where a block moved up (§7.1 "Stable block
+ids"); a tool call the provider abandoned (it never finishes) moves at each steer the
+same way. The turn stays whole (one assistant row, the steered row before it) when a
+running call's block already had its large payload stored, when an interrupt is flushing
+the turn, or for output that arrives in a Claude implicit turn. Older daemons keep one
+assistant row per turn, with the steered row before it; some also flush open
+`text`/`thinking` blocks into the closed row or move every block after the first running
+tool call to the new row, so a call that never finishes moved the later work below the
 steered row.
 
 **Agent bindings.** `ws.agent.send` and `ws.agent.sendToTask` resolve an omitted (or
