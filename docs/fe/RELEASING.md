@@ -73,7 +73,7 @@ The following secrets must be configured in the `intent-hq/cloudlands-fe` reposi
 - **`CLOUDLANDS_KEYCHAIN_PASSWORD`** - Temporary keychain password for the build runner
 - **`CLOUDLANDS_APPLE_ID`** - Apple ID email for notarization
 - **`CLOUDLANDS_APPLE_APP_SPECIFIC_PASSWORD`** - App-specific password for notarization
-- **`CLOUDLANDS_APPLE_TEAM_ID`** - Apple Developer Team ID (e.g., `6947A73B2N`)
+- **`CLOUDLANDS_APPLE_TEAM_ID`** - Apple Developer Team ID (e.g., `C26QN7DD6G`)
 - **`RELEASE_PAT`** - Personal Access Token (classic or fine-grained) with:
   - Classic: `repo` scope on `intent-hq/cloudlands-fe` and `intent-hq/cloudlands-releases`
   - Fine-grained: `Contents: Read and write`, with repository access to `cloudlands-fe` (tag checkout) and `cloudlands-releases` (publishing)
