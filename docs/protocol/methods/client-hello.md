@@ -55,6 +55,15 @@ does not send `workspaceId` on `/tunnel`.
 It is support discovery, not caller authority. Without exact `1`, a guest client
 hides its browser UI.
 
+**Binary media streaming.** Exact integer
+`server.capabilities.mediaStream: 1`, also returned by
+`system.capabilities`, gates [`media.mintTicket`](./files-terminal-browser.md#binary-media-streaming-additive-mediastream-1)
+and the raw binary HTTP `Range` endpoint [`GET`/`HEAD /media/<ticket>`](../01-transport.md#15-mediaticket--binary-http-range-media-streaming-additive-mediastream-1)
+(served on both the WSS/HTTPS listener and the local UDS / named pipe via first-byte dispatch).
+It is support discovery, not caller authority: workspace membership, ticket revocation, and
+MIME allowlist checks still apply. Without exact `1`, clients fall back to `file.readChunk`
+and `note.readAssetChunk`.
+
 **Submission correlation.**
 `server.capabilities.submissionCorrelation: 1` gates the complete
 [optimistic submission contract](./agents.md#submission-correlation-and-optimistic-display-additive-extension):

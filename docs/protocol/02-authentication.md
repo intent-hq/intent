@@ -72,20 +72,21 @@ principal with a host role, so no collaborator or member allowlist ever sees it.
   owner token; members and guests get `-32003`. One credential is minted for one
   backend id. The token is 32 random bytes, hex-encoded, returned once and never
   logged; the machine stores only its SHA-256 hash.
-- **Path-scoped admission.** On `/node/link` and `/node/git` the upgrade gate
+- **Path-scoped admission.** On `/node/link`, `/node/git`, and `/node/media` (§1.5) the gate
   looks the bearer token up only among unrevoked executor credentials, after the
   enable flags and a refusal of any `Origin` header. The owner token and
   per-principal tokens are `401` there. Executor tokens are never looked up on
-  `/ws` or `/tunnel`, so they are `401` there. `/invite` keeps its anonymous
+  `/ws`, `/tunnel`, or `/media/<ticket>`, so they are `401` there. `/invite` keeps its anonymous
   admission (§2.4): it resolves no credential, so an executor token presented
   there is ignored and confers no authority beyond the four invite methods.
   Executor connections take no guest seat and never reach the method router.
 - **Scope.** The credential admits only the executor link requests (launch,
   prompt, cancel, stop, ack, capabilities, heartbeats, `workspace.call`
-  responses) and git sessions for agents on its own binding. Its binding must
+  responses), git sessions for agents on its own binding, and ranged media reads
+  (`/node/media`) for workspace homes owned by its backend id. Its binding must
   name the backend id it was minted for.
 - **Revocation.** `executor.revoke` closes that credential's live `/node/*`
-  connections with WebSocket close code **1008** (`credential revoked`) through
+  connections (including active `/node/media` streams) with WebSocket close code **1008** (`credential revoked`) through
   the existing revocation subscription, stops its agents, and refuses the token
   with `401` on replay. Revoking one backend leaves other backends' credentials
   valid.
@@ -115,3 +116,12 @@ admission at readiness. This is not an unauthenticated status endpoint.
 ### 2.7 Cloud tenants *(prepared)*
 
 Cloud tenants (`<tenant id>.cloud.intentapp.dev`) do not use the tokens above. A client signs in to the account API and presents a short-lived tenant access token (a JWT) at the upgrade, as `Authorization: Bearer` or the `intent.bearer.<jwt>` subprotocol; `?token=` is refused. Revocation closes open sockets with `1008`, as in §2.4. The sign-in flow, the tokens, the account API and the upgrade answers are in [cloud-accounts.md](./cloud-accounts.md).
+
+### 2.8 Media streaming tickets *(additive, `mediaStream: 1`)*
+
+Native media players (`<video src>`, `AVPlayer`, `ExoPlayer`) cannot attach `Authorization: Bearer` headers reliably and must never receive long-lived bearer credentials in URLs. Under `server.capabilities.mediaStream: 1` (§1.5), clients instead call `media.mintTicket` over an authenticated JSON-RPC connection to obtain a short-lived, single-resource HMAC-SHA256 signed ticket valid only on `GET` and `HEAD /media/<ticket>`.
+
+- **Binding:** Each ticket binds tenant id, principal/caller identity, credential binding (legacy token rotation epoch, per-principal credential id, or cloud session/generation), workspace id, resource kind (`file` or `asset`), canonical resource path/id, and an expiry timestamp (default 15 minutes, multi-range reusable for scrubbing).
+- **Signing key:** Standalone `intentd` uses an ephemeral 256-bit random key held in memory (invalidating tickets on daemon restart). Multi-tenant / cloud deployments derive the HMAC key from the shared tenant/cluster `SecretKeyring` so `intentd-router` can verify signature, expiry, tenant match, and live cloud revocation at the edge before forwarding over internal mTLS.
+- **Immediate revocation:** Every `GET` / `HEAD /media/<ticket>` re-checks live credential validity and workspace membership (`require_member`), and active streaming tasks subscribe to principal/legacy/cloud revocations so credential rotation (`server.rotateToken`), principal revocation (`principal.revokeSelf`), host-member removal, guest removal, or cloud session revocation terminates in-flight streams immediately and rejects replay with `401` / `403`.
+- **Log and referrer hygiene:** Tickets are never logged by daemons, routers, or proxies (`/media/<redacted>`) and responses always set `Referrer-Policy: no-referrer`.

@@ -54,6 +54,8 @@ carries optional `mcp: { server, tool }` and the `tool_use` block carries the sa
 `metadata.mcp`, taken only from adapter metadata, never from the display title. Older daemons
 omit both; clients fall back to title parsing.
 
+Also within 18.2 (additive capability-gated streaming transport + router method; no store migration, no version bump): **binary HTTP `Range` media streaming** ([§1.5](./01-transport.md#15-mediaticket--binary-http-range-media-streaming-additive-mediastream-1), [§2.8](./02-authentication.md#28-media-streaming-tickets-additive-mediastream-1), [§5.9](./methods/files-terminal-browser.md#binary-media-streaming-additive-mediastream-1)). Adds `media.mintTicket` and `GET`/`HEAD /media/<ticket>` (on HTTPS/WSS, over local UDS/named pipe via first-byte dispatch, and proxied across `intentd-router` mTLS for cloud/multi-tenant hosts), plus the executor-credential-gated `GET`/`HEAD /node/media` endpoint for binary Head-to-Executor streaming of remote `workspace.home` files (falling back to `homeCall("file.readChunk")` on older executors). Gated by exact integer `server.capabilities.mediaStream: 1`; older daemons omit it and clients fall back to `file.readChunk` / `note.readAssetChunk`.
+
 Also within 18.2 (additive create params, runtime fields and capability; capability-gated,
 so no version bump): **service readiness** ([§5.8](./methods/scripts.md#service-readiness-prepared-additive-extension)).
 `script.create` accepts mutually exclusive optional `healthUrl` and `readyPattern` on
