@@ -66,10 +66,9 @@ Each publish answers with the relay's link counts; at zero and zero the daemon p
 until the next `push.createLink`. Turning `push.relayEnabled` off publishes an empty
 full set once, so linked phones end their Live Activity.
 
-A notice is attached when:
+A notice is attached only for unmuted top-level agents (no `parentAgentId`/`createdByAgentId`, not background, not retired or deleted, and `notificationsMuted` false):
 
 | Kind | When |
 | --- | --- |
-| `done` | An agent goes idle and the app's alert suppression passes: the agent is not background, not muted, not waiting on sub-agents, and no other unmuted agent in the workspace is active. |
-| `needs_attention` | `displayStatus` becomes `needs_attention` or `blocked`. |
-| `review_required` | `attention` becomes `review_required`. |
+| `done` | An unmuted top-level agent goes idle without waiting on sub-agents, hooks, PR monitors, or script monitors, did not just raise a question/blocker/discussion notice, and no other unmuted top-level agent in the workspace is active. |
+| `needs_attention` | An unmuted top-level agent raises a pending blocker or discussion (`agent:attention-requested`) or asks a pending question (`agent:updated` with a non-empty `pendingQuestionsMessageId`). |
