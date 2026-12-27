@@ -85,8 +85,9 @@ principal with a host role, so no collaborator or member allowlist ever sees it.
   responses), git sessions for agents on its own binding, and ranged media reads
   (`/node/media`) for workspace homes owned by its backend id. Its binding must
   name the backend id it was minted for.
-- **Revocation.** `executor.revoke` closes that credential's live `/node/*`
-  connections (including active `/node/media` streams) with WebSocket close code **1008** (`credential revoked`) through
+- **Revocation.** `executor.revoke` closes that credential's live WebSocket `/node/link` and `/node/git`
+  connections with close code **1008** (`credential revoked`) and terminates active HTTP `/node/media`
+  streams immediately by closing the underlying stream through
   the existing revocation subscription, stops its agents, and refuses the token
   with `401` on replay. Revoking one backend leaves other backends' credentials
   valid.
