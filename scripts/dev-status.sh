@@ -17,9 +17,10 @@
 #  "pr?":{"number":int,"url":string,"state":string,
 #  "checks":{"total":int,"passing":int,"failing":int,"pending":int}}}},
 #  "docs":{"remoteHost":"AGENTS.md#developing-on-a-remote-host"}}
-# OVERLAP = {"number":int,"title":string,"url":string,"files":[string]}: an
-# open PR into main, other than this branch's, editing a file this branch
-# changes versus origin/main (commits, worktree edits and untracked files).
+# OVERLAP = {"number":int,"title":string,"url":string,"files":[string],
+# "isInMergeQueue":bool|null,"mergeQueuePosition":int|null}: an open PR into
+# main, other than this branch's, editing a file this branch changes versus
+# origin/main (commits, worktree edits and untracked files).
 # overlappingPrs is null when not checked (gh not ready, no origin/main, or the
 # gh call failed) and [] when checked with no overlap.
 # Knobs: STATUS_JSON=1 (or --json) emits JSON; DEV_STATUS_PORT_TIMEOUT=<seconds>
@@ -350,12 +351,62 @@ def branch_pr(path, branch):
 
 
 # Two sibling PRs edited the same eslint-rules files and the merge queue
-# rejected the second (cloudlands-fe#5331 behind #5332, ~77 min to recover), so
-# the report lists open PRs sharing a changed file while a rebase is still
-# cheap. Only the 100 most recent open PRs are read, and gh returns at most
-# the first 100 files of each.
-OVERLAP_PR_LIMIT = "100"
+# rejected the second (cloudlands-fe#5331 behind #5332, ~77 min to recover), and
+# intentd#4757 entered UNMERGEABLE behind queued #4759 because standard gh CLI
+# --json fields omit merge-queue membership. One GraphQL query reads the 100
+# most recently updated open PRs into main, their first 100 files, and each PR's
+# merge-queue membership and 1-based position.
 OVERLAP_FILE_EXAMPLES = 3
+OVERLAP_PR_MERGE_QUEUE_SELECTION = " isInMergeQueue mergeQueueEntry { position }"
+OVERLAP_PR_QUERY = (
+    "query ListOpenPrFiles($owner: String!, $name: String!) {"
+    " repository(owner: $owner, name: $name) {"
+    ' pullRequests(states: OPEN, baseRefName: "main", first: 100,'
+    " orderBy: {field: UPDATED_AT, direction: DESC}) {"
+    " nodes { number title url headRefName isCrossRepository"
+    + OVERLAP_PR_MERGE_QUEUE_SELECTION
+    + " files(first: 100) { nodes { path } } }"
+    " } } }"
+)
+
+
+def merge_queue_schema_unsupported(result):
+    combined = ((result.stderr or "") + "\n" + (result.stdout or "")).lower()
+    return "mergequeue" in combined or "merge_queue" in combined
+
+
+def query_open_prs(path):
+    args = [
+        "gh", "api", "graphql",
+        "-F", "owner={owner}", "-F", "name={repo}",
+        "-f", f"query={OVERLAP_PR_QUERY}",
+    ]
+    result = run(args, cwd=path)
+    if result is None:
+        return None
+    if result.returncode != 0 and merge_queue_schema_unsupported(result):
+        fallback_query = OVERLAP_PR_QUERY.replace(OVERLAP_PR_MERGE_QUEUE_SELECTION, "")
+        result = run(
+            [
+                "gh", "api", "graphql",
+                "-F", "owner={owner}", "-F", "name={repo}",
+                "-f", f"query={fallback_query}",
+            ],
+            cwd=path,
+        )
+    if result is None or result.returncode != 0:
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("errors"):
+        return None
+    data = payload.get("data")
+    repo = data.get("repository") if isinstance(data, dict) else None
+    pulls = repo.get("pullRequests") if isinstance(repo, dict) else None
+    nodes = pulls.get("nodes") if isinstance(pulls, dict) else None
+    return nodes if isinstance(nodes, list) else None
 
 
 def changed_files(path):
@@ -378,36 +429,42 @@ def overlapping_prs(path, branch):
         return None
     if not changed:
         return []
-    result = run(
-        ["gh", "pr", "list", "--base", "main", "--state", "open", "--limit", OVERLAP_PR_LIMIT,
-         "--json", "number,title,url,headRefName,isCrossRepository,files"],
-        cwd=path,
-    )
-    if result is None or result.returncode != 0:
-        return None
-    try:
-        rows = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(rows, list):
+    rows = query_open_prs(path)
+    if rows is None:
         return None
     own_heads = set(head_branches(path, branch))
     overlaps = []
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("number"), int):
+        if not isinstance(row, dict) or not isinstance(row.get("number"), int) or isinstance(row.get("number"), bool):
             continue
         if row.get("headRefName") in own_heads and not row.get("isCrossRepository"):
             continue
         files = row.get("files")
-        paths = {item.get("path") for item in files if isinstance(item, dict)} \
-            if isinstance(files, list) else set()
+        file_nodes = files.get("nodes") if isinstance(files, dict) else None
+        paths = {item.get("path") for item in file_nodes
+                 if isinstance(item, dict) and isinstance(item.get("path"), str)} \
+            if isinstance(file_nodes, list) else set()
         shared = sorted(changed & paths)
         if shared:
+            queued_raw = row.get("isInMergeQueue")
+            in_queue = queued_raw if isinstance(queued_raw, bool) else None
+            entry = row.get("mergeQueueEntry")
+            pos_raw = entry.get("position") if isinstance(entry, dict) else None
+            position = (
+                pos_raw
+                if in_queue is True
+                and isinstance(pos_raw, int)
+                and not isinstance(pos_raw, bool)
+                and pos_raw > 0
+                else None
+            )
             overlaps.append({
                 "number": row["number"],
                 "title": printable(str(row.get("title") or "")),
                 "url": str(row.get("url") or ""),
                 "files": [printable(name) for name in shared],
+                "isInMergeQueue": in_queue,
+                "mergeQueuePosition": position,
             })
     return sorted(overlaps, key=lambda overlap: overlap["number"])
 
@@ -416,7 +473,7 @@ def print_overlaps(repo, gh_ready):
     overlaps = repo.get("overlappingPrs")
     if overlaps is None:
         if gh_ready and repo.get("behindOriginMain") is not None:
-            print("           overlapping open PRs: check failed (no merge-base with origin/main, or gh pr list failed)")
+            print("           overlapping open PRs: check failed (no merge-base with origin/main, or gh query failed)")
         return
     if not overlaps:
         return
@@ -432,7 +489,11 @@ def print_overlaps(repo, gh_ready):
         title = overlap["title"]
         if len(title) > 80:
             title = title[:77] + "..."
-        print(f"             #{overlap['number']} {title} ({len(files)} shared: {examples})")
+        queue = ""
+        if overlap.get("isInMergeQueue") is True:
+            pos = overlap.get("mergeQueuePosition")
+            queue = f" [in merge queue at position {pos}]" if pos is not None else " [in merge queue]"
+        print(f"             #{overlap['number']}{queue} {title} ({len(files)} shared: {examples})")
 
 
 def recorded_pin(relative_path, errors):
