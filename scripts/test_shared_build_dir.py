@@ -552,9 +552,16 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
             ["bash", str(ROOT / "scripts" / "bootstrap-dev-host.sh"), "--check-cargo-shear"],
             env=base_env, capture_output=True, text=True, check=False,
         ).returncode != 0:
-            # CI python-tests runners have cargo/clippy but may lack cargo-shear.
-            shear_bin = self.root / "shear-stub-bin"
-            shear_bin.mkdir(exist_ok=True)
+            # CI python-tests runners (or hosts with an older cargo-shear) may fail
+            # the cargo-shear preflight; override CARGO_HOME so Makefile's CARGO_BIN_DIR
+            # and bootstrap-dev-host.sh's PATH prepend resolve the stub ahead of any
+            # host binary while keeping the original cargo bin dir on PATH.
+            orig_cargo_home = base_env.get("CARGO_HOME") or (
+                str(Path(base_env["HOME"]) / ".cargo") if "HOME" in base_env else ""
+            )
+            shear_cargo_home = self.root / "shear-stub-cargo-home"
+            shear_bin = shear_cargo_home / "bin"
+            shear_bin.mkdir(parents=True, exist_ok=True)
             shear_stub = shear_bin / "cargo-shear"
             shear_stub.write_text(
                 '#!/bin/sh\nfor arg in "$@"; do\n'
@@ -562,7 +569,13 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
                 'done\nexit 0\n'
             )
             shear_stub.chmod(0o755)
-            base_env["PATH"] = f"{shear_bin}{os.pathsep}{base_env.get('PATH', '')}"
+            path_parts = [str(shear_bin)]
+            if orig_cargo_home:
+                path_parts.append(str(Path(orig_cargo_home) / "bin"))
+            if base_env.get("PATH"):
+                path_parts.append(base_env["PATH"])
+            base_env["CARGO_HOME"] = str(shear_cargo_home)
+            base_env["PATH"] = os.pathsep.join(path_parts)
         mono_a = self.root / "mono_a"
         mono_b = self.root / "mono_b"
 
