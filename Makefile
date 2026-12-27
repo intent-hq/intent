@@ -1020,12 +1020,14 @@ check: $(RUST_CHECK_TARGETS) ## Makefile target check + protocol field parity + 
 		exit 1; \
 	fi; rm -f "$(CHECK_DEFERRED)"
 
-# Fast local lint gate: cargo fmt --check plus cargo clippy --no-deps (-D
-# warnings) for only the crates changed vs BASE (default origin/main) and their
-# transitive dependents, reusing intentd's scripts/changed-tests.sh --print-edges.
-# Falls back to the full `make check` on manifest, lockfile, toolchain, config,
-# or build.rs changes (exit 3); CI still runs the full check.
-check-changed: ensure-intentd-submodule ## Run fmt + clippy (-D warnings) for only the crates changed vs BASE and their dependents, falling back to make check on manifest/lockfile changes (BASE=<ref>, DRY_RUN=1 prints the plan)
+# Fast local lint gate: cargo fmt --check, cargo shear --deny-warnings
+# (unused dependencies and unlinked files, after the cargo-shear preflight),
+# plus cargo clippy --no-deps (-D warnings) for only the crates changed vs
+# BASE (default origin/main) and their transitive dependents, reusing
+# intentd's scripts/changed-tests.sh --print-edges. Falls back to the full
+# `make check` on manifest, lockfile, toolchain, config, or build.rs changes
+# (exit 3); CI still runs the full check.
+check-changed: ensure-intentd-submodule ## Run fmt + cargo-shear + clippy (-D warnings) for only the crates changed vs BASE and their dependents, falling back to make check on manifest/lockfile changes (BASE=<ref>, DRY_RUN=1 prints the plan)
 	@python3 -S -B scripts/check_changed.py \
 		--repo-root '$(subst ','\'',$(CURDIR))' \
 		--intentd-dir '$(subst ','\'',$(INTENTD_DIR))' \

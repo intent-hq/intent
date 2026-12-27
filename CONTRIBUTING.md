@@ -114,7 +114,8 @@ Keep the relevant checks green before opening a PR:
 ### Local Rust gates
 
 `make gate` runs `make check` followed by the full nextest suite. `make check-changed`
-runs `cargo fmt --check` and `cargo clippy --no-deps --all-targets -- -D warnings`
+runs `cargo fmt --check`, `cargo shear --deny-warnings`, and
+`cargo clippy --no-deps --all-targets -- -D warnings`
 for only the crates changed against `BASE` (default `origin/main`) and their
 dependents (plus the matching feature-gated clippy passes when `intentd`,
 `intent-store`, or `intentd-server` is selected), falling back to `make check`

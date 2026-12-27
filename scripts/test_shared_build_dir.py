@@ -548,6 +548,21 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
     @unittest.skipUnless(_has_real_clippy(), "cargo-clippy is required for clippy isolation test")
     def test_two_worktrees_make_check_changed_clippy_isolation(self) -> None:
         base_env = _cargo_base_env(xdg_cache=self.cache)
+        if subprocess.run(
+            ["bash", str(ROOT / "scripts" / "bootstrap-dev-host.sh"), "--check-cargo-shear"],
+            env=base_env, capture_output=True, text=True, check=False,
+        ).returncode != 0:
+            # CI python-tests runners have cargo/clippy but may lack cargo-shear.
+            shear_bin = self.root / "shear-stub-bin"
+            shear_bin.mkdir(exist_ok=True)
+            shear_stub = shear_bin / "cargo-shear"
+            shear_stub.write_text(
+                '#!/bin/sh\nfor arg in "$@"; do\n'
+                '  if [ "$arg" = "--version" ]; then echo "Version: 1.14.0"; exit 0; fi\n'
+                'done\nexit 0\n'
+            )
+            shear_stub.chmod(0o755)
+            base_env["PATH"] = f"{shear_bin}{os.pathsep}{base_env.get('PATH', '')}"
         mono_a = self.root / "mono_a"
         mono_b = self.root / "mono_b"
 
@@ -556,8 +571,8 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
             (mono / "scripts").mkdir(parents=True)
             (intentd / "scripts").mkdir(parents=True)
             shutil.copy(ROOT / "Makefile", mono / "Makefile")
-            for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py",
-                         "resumable_nextest.py", "shared_build_dir.py"):
+            for name in ("bootstrap-dev-host.sh", "check_changed.py", "gate_storage.py",
+                         "intentd_tree_preflight.py", "resumable_nextest.py", "shared_build_dir.py"):
                 shutil.copy(ROOT / "scripts" / name, mono / "scripts" / name)
             shutil.copytree(
                 ROOT / "scripts" / "_vendor",

@@ -315,7 +315,7 @@ with no rollback.
   test-only (resume records apply only to nextest — `gate` always reruns the lints).
 - When the full suite is impractical, run the changed-scope targets before enqueueing, never
   a hand-picked list (one missed a two-window test that failed CI on cloudlands-fe#3876):
-  Rust `make check-changed` (`fmt` + `clippy -D warnings` on changed crates and their dependents,
+  Rust `make check-changed` (`fmt` + `cargo-shear` + `clippy -D warnings` on changed crates and their dependents,
   falling back to `make check` on manifest/lockfile changes) and `make test-changed` (intentd's
   `scripts/changed-tests.sh` vs `origin/main`, full suite on manifest/lockfile/nextest-config
   changes; `make coverage-changed` = the PR job), frontend `make fe-verify-changed` (cloudlands-fe
