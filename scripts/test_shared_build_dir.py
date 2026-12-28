@@ -548,6 +548,34 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
     @unittest.skipUnless(_has_real_clippy(), "cargo-clippy is required for clippy isolation test")
     def test_two_worktrees_make_check_changed_clippy_isolation(self) -> None:
         base_env = _cargo_base_env(xdg_cache=self.cache)
+        if subprocess.run(
+            ["bash", str(ROOT / "scripts" / "bootstrap-dev-host.sh"), "--check-cargo-shear"],
+            env=base_env, capture_output=True, text=True, check=False,
+        ).returncode != 0:
+            # CI python-tests runners (or hosts with an older cargo-shear) may fail
+            # the cargo-shear preflight; override CARGO_HOME so Makefile's CARGO_BIN_DIR
+            # and bootstrap-dev-host.sh's PATH prepend resolve the stub ahead of any
+            # host binary while keeping the original cargo bin dir on PATH.
+            orig_cargo_home = base_env.get("CARGO_HOME") or (
+                str(Path(base_env["HOME"]) / ".cargo") if "HOME" in base_env else ""
+            )
+            shear_cargo_home = self.root / "shear-stub-cargo-home"
+            shear_bin = shear_cargo_home / "bin"
+            shear_bin.mkdir(parents=True, exist_ok=True)
+            shear_stub = shear_bin / "cargo-shear"
+            shear_stub.write_text(
+                '#!/bin/sh\nfor arg in "$@"; do\n'
+                '  if [ "$arg" = "--version" ]; then echo "Version: 1.14.0"; exit 0; fi\n'
+                'done\nexit 0\n'
+            )
+            shear_stub.chmod(0o755)
+            path_parts = [str(shear_bin)]
+            if orig_cargo_home:
+                path_parts.append(str(Path(orig_cargo_home) / "bin"))
+            if base_env.get("PATH"):
+                path_parts.append(base_env["PATH"])
+            base_env["CARGO_HOME"] = str(shear_cargo_home)
+            base_env["PATH"] = os.pathsep.join(path_parts)
         mono_a = self.root / "mono_a"
         mono_b = self.root / "mono_b"
 
@@ -556,8 +584,8 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
             (mono / "scripts").mkdir(parents=True)
             (intentd / "scripts").mkdir(parents=True)
             shutil.copy(ROOT / "Makefile", mono / "Makefile")
-            for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py",
-                         "resumable_nextest.py", "shared_build_dir.py"):
+            for name in ("bootstrap-dev-host.sh", "check_changed.py", "gate_storage.py",
+                         "intentd_tree_preflight.py", "resumable_nextest.py", "shared_build_dir.py"):
                 shutil.copy(ROOT / "scripts" / name, mono / "scripts" / name)
             shutil.copytree(
                 ROOT / "scripts" / "_vendor",

@@ -59,6 +59,14 @@ with open(os.environ["CARGO_LOG"], "a") as handle:
     }) + "\n")
 if args[:1] == ["fmt"] and os.environ.get("CARGO_FMT_EXIT"):
     sys.exit(int(os.environ["CARGO_FMT_EXIT"]))
+if args[:2] == ["shear", "--version"]:
+    version = os.environ.get("SHEAR_STUB_VERSION", "1.14.0")
+    if not version:
+        sys.exit(101)
+    print("Version: " + version)
+    sys.exit(0)
+if args[:1] == ["shear"] and os.environ.get("CARGO_SHEAR_EXIT"):
+    sys.exit(int(os.environ["CARGO_SHEAR_EXIT"]))
 if args[:1] == ["clippy"] and os.environ.get("CARGO_CLIPPY_EXIT"):
     sys.exit(int(os.environ["CARGO_CLIPPY_EXIT"]))
 if (
@@ -99,7 +107,14 @@ class CheckChangedFixture(unittest.TestCase):
         (self.intentd / "scripts").mkdir(parents=True)
 
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
-        for name in ("check_changed.py", "gate_storage.py", "intentd_tree_preflight.py", "resumable_nextest.py", "shared_build_dir.py"):
+        for name in (
+            "bootstrap-dev-host.sh",
+            "check_changed.py",
+            "gate_storage.py",
+            "intentd_tree_preflight.py",
+            "resumable_nextest.py",
+            "shared_build_dir.py",
+        ):
             shutil.copy(ROOT / "scripts" / name, self.root / "scripts" / name)
         shutil.copytree(
             ROOT / "scripts" / "_vendor",
@@ -168,8 +183,11 @@ class CheckChangedFixture(unittest.TestCase):
         self.edges_log = self.base_tmp / "edges.log"
         self.make_stub_log = self.base_tmp / "make-stub.log"
 
+        self.home = self.base_tmp / "home"
+        self.home.mkdir()
         self.env = fixture_env(
             **GIT_ENV,
+            HOME=str(self.home),
             CARGO_LOG=str(self.cargo_log),
             EDGES_LOG=str(self.edges_log),
             MAKE_STUB_LOG=str(self.make_stub_log),
@@ -220,17 +238,20 @@ class CheckChangedTargetTests(CheckChangedFixture):
         self.assertEqual(cargo_calls, [])
         self.assertEqual(edges_calls, [])
 
-    def test_standalone_crate_runs_fmt_and_compact_clippy_only_for_that_crate(self):
+    def test_standalone_crate_runs_fmt_shear_and_compact_clippy_only_for_that_crate(self):
         (self.intentd / "crates/sitter-like/src/lib.rs").write_text("pub fn sitter() -> i32 { 1 }\n")
         run, cargo_calls, edges_calls, _ = self.run_make()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("[check-changed] changed crates: sitter-like", run.stdout)
         self.assertNotIn("dependents:", run.stdout)
         self.assertEqual(edges_calls, ["--print-edges"])
-        self.assertEqual(len(cargo_calls), 2, cargo_calls)
+        self.assertEqual(len(cargo_calls), 4, cargo_calls)
         self.assertEqual(cargo_calls[0]["args"], ["fmt", "--check"])
         self.assertEqual(cargo_calls[0]["cwd"], str(self.intentd))
-        clippy = cargo_calls[1]
+        self.assertEqual(cargo_calls[1]["args"], ["shear", "--version"])
+        self.assertEqual(cargo_calls[2]["args"], ["shear", "--deny-warnings"])
+        self.assertEqual(cargo_calls[2]["cwd"], str(self.intentd))
+        clippy = cargo_calls[3]
         self.assertEqual(clippy["cwd"], str(self.intentd))
         self.assertEqual(clippy["incremental"], "0")
         self.assertEqual(
@@ -244,14 +265,15 @@ class CheckChangedTargetTests(CheckChangedFixture):
         (self.intentd / "crates/sitter-like/src/lib.rs").write_text("pub fn sitter() -> i32 { 2 }\n")
         run, cargo_calls, _, _ = self.run_make("COMPACT=0", "BUILD_JOBS=4")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(len(cargo_calls), 2, cargo_calls)
+        self.assertEqual(len(cargo_calls), 4, cargo_calls)
+        self.assertEqual(cargo_calls[2]["args"], ["shear", "--deny-warnings"])
         self.assertEqual(
-            cargo_calls[1]["args"],
+            cargo_calls[3]["args"],
             ["clippy", "--no-deps", "-p", "sitter-like", "--all-targets",
              "--jobs", "4", "--", "-D", "warnings"],
         )
-        self.assertNotIn("--config", cargo_calls[1]["args"])
-        self.assertIsNone(cargo_calls[1]["incremental"])
+        self.assertNotIn("--config", cargo_calls[3]["args"])
+        self.assertIsNone(cargo_calls[3]["incremental"])
 
     def test_test_only_and_bin_only_changes_do_not_propagate_to_dependents(self):
         for rel, crate in (
@@ -268,6 +290,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
                 self.assertEqual(edges_calls, [])
                 self.assertIn(f"[check-changed] changed crates: {crate}", run.stdout)
                 self.assertNotIn("dependents:", run.stdout)
+                self.assertIn("cargo fmt --check", run.stdout)
+                self.assertIn("cargo shear --deny-warnings", run.stdout)
                 self.assertIn(
                     f"cargo clippy --no-deps -p {crate} --all-targets --jobs -2 -- -D warnings",
                     run.stdout,
@@ -283,11 +307,14 @@ class CheckChangedTargetTests(CheckChangedFixture):
         self.assertIn(
             "[check-changed] dependents: cycle-a, cycle-b, leaf-bin, mid-lib", run.stdout
         )
-        self.assertIn(
+        fmt_idx = run.stdout.index("cargo fmt --check")
+        shear_idx = run.stdout.index("cargo shear --deny-warnings")
+        clippy_idx = run.stdout.index(
             "cargo clippy --no-deps -p core-lib -p cycle-a -p cycle-b -p leaf-bin -p mid-lib "
-            "--all-targets --jobs -2 -- -D warnings",
-            run.stdout,
+            "--all-targets --jobs -2 -- -D warnings"
         )
+        self.assertLess(fmt_idx, shear_idx)
+        self.assertLess(shear_idx, clippy_idx)
         self.assertNotIn("sitter-like", run.stdout)
 
     def test_untracked_file_under_crate_selects_that_crate(self):
@@ -337,7 +364,7 @@ class CheckChangedTargetTests(CheckChangedFixture):
                     ["INTENTD_TREE_CHECKED=packages/intentd", "--no-print-directory", "check"],
                 )
 
-    def test_fmt_failure_stops_before_clippy_and_clippy_failure_propagates(self):
+    def test_fmt_failure_stops_before_shear_and_clippy_and_clippy_failure_propagates(self):
         (self.intentd / "crates/sitter-like/src/lib.rs").write_text("pub fn sitter() -> i32 { 3 }\n")
 
         fmt_fail, cargo_calls, _, _ = self.run_make(env={"CARGO_FMT_EXIT": "1"})
@@ -346,7 +373,39 @@ class CheckChangedTargetTests(CheckChangedFixture):
 
         clippy_fail, cargo_calls, _, _ = self.run_make(env={"CARGO_CLIPPY_EXIT": "101"})
         self.assertNotEqual(clippy_fail.returncode, 0)
-        self.assertEqual([c["args"][0] for c in cargo_calls], ["fmt", "clippy"])
+        self.assertEqual([c["args"][0] for c in cargo_calls], ["fmt", "shear", "shear", "clippy"])
+
+    def test_shear_preflight_missing_or_old_fails_fast_before_shear_and_clippy(self):
+        (self.intentd / "crates/sitter-like/src/lib.rs").write_text("pub fn sitter() -> i32 { 4 }\n")
+
+        for version in ("", "1.7.2"):
+            with self.subTest(version=version):
+                run, cargo_calls, _, _ = self.run_make(env={"SHEAR_STUB_VERSION": version})
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("[missing]  cargo-shear >= 1.8.0", run.stderr)
+                self.assertIn("run make bootstrap-dev-host", run.stderr)
+                args_list = [c["args"] for c in cargo_calls]
+                self.assertEqual(args_list[0], ["fmt", "--check"])
+                self.assertIn(["shear", "--version"], args_list)
+                self.assertNotIn(["shear", "--deny-warnings"], args_list)
+                self.assertNotIn("clippy", [args[0] for args in args_list])
+
+        (self.root / "scripts" / "bootstrap-dev-host.sh").unlink()
+        missing_script, cargo_calls, _, _ = self.run_make()
+        self.assertNotEqual(missing_script.returncode, 0)
+        self.assertIn("missing cargo-shear preflight", missing_script.stderr)
+        self.assertEqual([c["args"] for c in cargo_calls], [["fmt", "--check"]])
+
+    def test_shear_failure_stops_before_clippy_and_propagates(self):
+        (self.intentd / "crates/sitter-like/src/lib.rs").write_text("pub fn sitter() -> i32 { 5 }\n")
+
+        shear_fail, cargo_calls, _, _ = self.run_make(env={"CARGO_SHEAR_EXIT": "1"})
+        self.assertNotEqual(shear_fail.returncode, 0)
+        self.assertEqual(
+            [c["args"] for c in cargo_calls],
+            [["fmt", "--check"], ["shear", "--version"], ["shear", "--deny-warnings"]],
+        )
+        self.assertEqual(cargo_calls[2]["cwd"], str(self.intentd))
 
     def test_unknown_base_exits_nonzero_without_running_cargo(self):
         run, cargo_calls, _, _ = self.run_make("BASE=refs/does-not-exist")
@@ -395,11 +454,11 @@ class CheckChangedTargetTests(CheckChangedFixture):
         # Real COMPACT=1 run wraps every clippy pass (including feature passes).
         real, cargo_calls, _, _ = self.run_make()
         self.assertEqual(real.returncode, 0, real.stderr)
-        self.assertEqual([c["args"][0] for c in cargo_calls], ["fmt", "clippy", "clippy"])
-        for clippy_call in cargo_calls[1:]:
+        self.assertEqual([c["args"][0] for c in cargo_calls], ["fmt", "shear", "shear", "clippy", "clippy"])
+        for clippy_call in cargo_calls[3:]:
             self.assertEqual(clippy_call["incremental"], "0")
             self.assertIn("--config", clippy_call["args"])
-        self.assertIn("postgres", cargo_calls[2]["args"])
+        self.assertIn("postgres", cargo_calls[4]["args"])
 
         # Router binary edit: default pass + router postgres pass only.
         self.git(self.intentd, "checkout", "--", ".")
@@ -407,6 +466,7 @@ class CheckChangedTargetTests(CheckChangedFixture):
         router_dry, cargo_calls, _, _ = self.run_make("DRY_RUN=1")
         self.assertEqual(router_dry.returncode, 0, router_dry.stderr)
         self.assertEqual(cargo_calls, [])
+        self.assertIn("cargo shear --deny-warnings", router_dry.stdout)
         self.assertIn(
             "cargo clippy --no-deps -p intentd-router --all-targets --jobs -2 -- -D warnings",
             router_dry.stdout,
@@ -428,6 +488,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
             [c["args"] for c in cargo_calls],
             [
                 ["fmt", "--check"],
+                ["shear", "--version"],
+                ["shear", "--deny-warnings"],
                 ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intent-store", "--all-targets", "--features", "postgres", "--jobs", "-2", "--", "-D", "warnings"],
             ],
@@ -443,6 +505,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
             [c["args"] for c in cargo_calls],
             [
                 ["fmt", "--check"],
+                ["shear", "--version"],
+                ["shear", "--deny-warnings"],
                 ["clippy", "--no-deps", "-p", "intent-store", "-p", "intentd", "-p", "intentd-router", "-p", "intentd-server",
                  "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
@@ -459,8 +523,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
         # A failing feature pass stops before later passes and propagates its exit code.
         feat_fail, cargo_calls, _, _ = self.run_make("COMPACT=0", env={"CARGO_FEATURE_CLIPPY_EXIT": "101"})
         self.assertNotEqual(feat_fail.returncode, 0)
-        self.assertEqual(len(cargo_calls), 3)
-        self.assertIn("repository-test-fixtures", cargo_calls[2]["args"])
+        self.assertEqual(len(cargo_calls), 5)
+        self.assertIn("repository-test-fixtures", cargo_calls[4]["args"])
 
         # intentd test edit: runs repository-test-fixtures pass only, not postgres passes.
         self.git(self.intentd, "checkout", "--", ".")
@@ -471,6 +535,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
             [c["args"] for c in cargo_calls],
             [
                 ["fmt", "--check"],
+                ["shear", "--version"],
+                ["shear", "--deny-warnings"],
                 ["clippy", "--no-deps", "-p", "intentd", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intentd", "--tests", "--features", "repository-test-fixtures",
                  "--jobs", "-2", "--", "-D", "warnings"],
@@ -486,6 +552,8 @@ class CheckChangedTargetTests(CheckChangedFixture):
             [c["args"] for c in cargo_calls],
             [
                 ["fmt", "--check"],
+                ["shear", "--version"],
+                ["shear", "--deny-warnings"],
                 ["clippy", "--no-deps", "-p", "intent-services", "--all-targets", "--jobs", "-2", "--", "-D", "warnings"],
                 ["clippy", "--no-deps", "-p", "intent-services", "--no-default-features", "--lib",
                  "--features", "nats", "--jobs", "-2", "--", "-D", "warnings"],

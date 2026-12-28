@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run cargo fmt --check and cargo clippy (-D warnings) for changed crates and dependents.
+"""Run cargo fmt --check, cargo shear --deny-warnings, and cargo clippy (-D warnings) for changed crates and dependents.
 
     check_changed.py --repo-root DIR --intentd-dir DIR [--base REF]
                      [--build-jobs N] [--compact 0|1] [--dry-run 0|1]
@@ -11,12 +11,12 @@ come from packages/intentd's scripts/changed-tests.sh --print-edges, which CI's
 check-rdeps-parity.py keeps in sync with cargo metadata.
 
 Exit codes:
-  0  nothing to check, DRY_RUN printed the plan, or fmt + clippy passed
+  0  nothing to check, DRY_RUN printed the plan, or fmt + shear + clippy passed
   2  usage, git, or changed-tests.sh error
   3  manifest, lockfile, toolchain, cargo/lint config, or build.rs changed
      (caller should fall back to the full `make check`)
   4  cannot resolve BASE (unknown ref or disconnected history)
-  *  failing cargo fmt or cargo clippy exit code
+  *  failing cargo fmt, cargo-shear preflight, cargo shear, or cargo clippy exit code
 """
 from __future__ import annotations
 
@@ -250,12 +250,14 @@ def main(argv: list[str] | None = None) -> int:
 
     selected_crates = sorted(changed_crates | set(dependents))
     fmt_cmd = ["cargo", "fmt", "--check"]
+    shear_cmd = ["cargo", "shear", "--deny-warnings"]
     clippy_cmds = build_clippy_commands(selected_crates, args.build_jobs)
 
     log(f"changed crates: {', '.join(sorted(changed_crates))}")
     if dependents:
         log(f"dependents: {', '.join(dependents)}")
     log(shlex.join(fmt_cmd))
+    log(shlex.join(shear_cmd))
     for clippy_cmd in clippy_cmds:
         log(shlex.join(clippy_cmd))
 
@@ -268,6 +270,26 @@ def main(argv: list[str] | None = None) -> int:
         return die(2, f"cannot run cargo fmt: {error}")
     if fmt_run.returncode != 0:
         return fmt_run.returncode
+
+    shear_preflight = repo_root / "scripts" / "bootstrap-dev-host.sh"
+    if not shear_preflight.is_file():
+        return die(2, f"missing cargo-shear preflight: {shear_preflight}")
+    try:
+        preflight_run = subprocess.run(
+            ["bash", str(shear_preflight), "--check-cargo-shear"],
+            cwd=str(repo_root), check=False,
+        )
+    except OSError as error:
+        return die(2, f"cannot run cargo-shear preflight: {error}")
+    if preflight_run.returncode != 0:
+        return preflight_run.returncode
+
+    try:
+        shear_run = subprocess.run(shear_cmd, cwd=str(intentd_dir), check=False)
+    except OSError as error:
+        return die(2, f"cannot run cargo shear: {error}")
+    if shear_run.returncode != 0:
+        return shear_run.returncode
 
     env = shared_build_dir.prepare_env(dict(os.environ), intentd_dir)
     if compact:

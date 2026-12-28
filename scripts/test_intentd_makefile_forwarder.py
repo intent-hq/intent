@@ -352,6 +352,7 @@ class RealIntentdMakefileForwarderTests(unittest.TestCase):
             shutil.copy(ROOT / "Makefile", root / "Makefile")
             shutil.copy(ROOT / "packages" / "intentd" / "Makefile", intentd / "Makefile")
             for name in (
+                "bootstrap-dev-host.sh",
                 "check_changed.py",
                 "gate_storage.py",
                 "intentd_tree_preflight.py",
@@ -427,6 +428,7 @@ class RealIntentdMakefileForwarderTests(unittest.TestCase):
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("[check-changed] changed crates: sample-crate", run.stdout)
+            self.assertIn("cargo shear --deny-warnings", run.stdout)
             self.assertIn("cargo clippy --no-deps -p sample-crate", run.stdout)
             self.assertFalse(cargo_log.exists(), "DRY_RUN=1 must not invoke cargo")
 
