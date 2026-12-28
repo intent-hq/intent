@@ -396,6 +396,118 @@ esac"
   [[ -d "$home/.nvm/versions/node/v$node_version/lib" ]] || fail "pinned node: deleted a folder it did not create"
 fi
 
+# 10. Missing origin/main refs are fetched in the monorepo and initialized
+#     submodules (skipping uninitialized ones), skipped on rerun once present,
+#     and non-fatal when offline or unreachable.
+real_git=$(command -v git)
+real_git_env() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
+    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com \
+    "$real_git" "$@"
+}
+
+make_bare_origin() {
+  local bare=$1 seed=$2
+  real_git_env init --bare -q "$bare"
+  real_git_env -C "$bare" symbolic-ref HEAD refs/heads/main
+  real_git_env init -q "$seed"
+  real_git_env -C "$seed" symbolic-ref HEAD refs/heads/main
+  printf 'seed\n' >"$seed/README.md"
+  real_git_env -C "$seed" add README.md
+  real_git_env -C "$seed" commit -q -m "initial"
+  real_git_env -C "$seed" push -q "$bare" HEAD:refs/heads/main
+}
+
+init_checkout_without_origin_main() {
+  local dir=$1 origin_url=$2 refspec=${3:-+refs/heads/*:refs/remotes/origin/*}
+  mkdir -p "$dir"
+  real_git_env init -q "$dir"
+  real_git_env -C "$dir" remote add origin "$origin_url"
+  real_git_env -C "$dir" config remote.origin.fetch "$refspec"
+}
+
+stub_recording_git() {
+  stub git "echo \"git \$*\" >>\"\$CALL_LOG\"
+exec env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \"$real_git\" \"\$@\""
+}
+
+# 10a. Absent origin/main is fetched in the monorepo and initialized submodule
+#      (even with a single-branch refspec), while uninitialized submodules are skipped.
+reset_case
+stub_id; stub_make; stub_recording_git; stub_rust; stub_cc; stub_curl
+stub cargo-nextest 'exit 0'
+stub cargo-sweep 'exit 0'
+origin_mono="$case_dir/origin-mono.git"
+origin_sub="$case_dir/origin-sub.git"
+make_bare_origin "$origin_mono" "$case_dir/seed-mono"
+make_bare_origin "$origin_sub" "$case_dir/seed-sub"
+mono_sha=$(real_git_env -C "$origin_mono" rev-parse refs/heads/main)
+sub_sha=$(real_git_env -C "$origin_sub" rev-parse refs/heads/main)
+init_checkout_without_origin_main "$fixture" "$origin_mono"
+init_checkout_without_origin_main "$fixture/packages/sub-init" "$origin_sub" "+refs/heads/feature:refs/remotes/origin/feature"
+mkdir -p "$fixture/packages/sub-uninit"
+cat >"$fixture/.gitmodules" <<EOF
+[submodule "packages/sub-init"]
+	path = packages/sub-init
+	url = $origin_sub
+[submodule "packages/sub-uninit"]
+	path = packages/sub-uninit
+	url = $case_dir/origin-uninit.git
+EOF
+run_setup
+assert_status 0 "fetch missing origin/main"
+assert_step_times "fetch missing origin/main" "origin/main refs"
+assert_output "fetching origin/main in monorepo" "fetch missing origin/main"
+assert_output "fetching origin/main in packages/sub-init" "fetch missing origin/main"
+assert_no_output "NOTE:" "fetch missing origin/main"
+[[ "$(real_git_env -C "$fixture" rev-parse refs/remotes/origin/main)" == "$mono_sha" ]] \
+  || fail "fetch missing origin/main: monorepo origin/main was not created"
+[[ "$(real_git_env -C "$fixture/packages/sub-init" rev-parse refs/remotes/origin/main)" == "$sub_sha" ]] \
+  || fail "fetch missing origin/main: submodule origin/main was not created"
+assert_not_called "packages/sub-uninit" "fetch missing origin/main"
+[[ ! -e "$fixture/packages/sub-uninit/.git" ]] \
+  || fail "fetch missing origin/main: uninitialized submodule was touched"
+
+# 10b. Once refs/remotes/origin/main exists, setup skips fetching even when the
+#      origin remote is unreachable.
+rm -rf "$origin_mono" "$origin_sub"
+: >"$log"
+run_setup
+assert_status 0 "origin/main already present"
+assert_not_called " fetch " "origin/main already present"
+assert_no_output "fetching origin/main" "origin/main already present"
+assert_no_output "NOTE:" "origin/main already present"
+
+# 10c. Offline / unreachable origins log a clear note, do not fail setup, and
+#      do not block fetching remaining reachable submodules.
+reset_case
+stub_id; stub_make; stub_recording_git; stub_rust; stub_cc; stub_curl
+stub cargo-nextest 'exit 0'
+stub cargo-sweep 'exit 0'
+origin_ok="$case_dir/origin-ok.git"
+make_bare_origin "$origin_ok" "$case_dir/seed-ok"
+ok_sha=$(real_git_env -C "$origin_ok" rev-parse refs/heads/main)
+init_checkout_without_origin_main "$fixture" "$case_dir/missing-mono.git"
+init_checkout_without_origin_main "$fixture/packages/sub-offline" "$case_dir/missing-sub.git"
+init_checkout_without_origin_main "$fixture/packages/sub-online" "$origin_ok"
+cat >"$fixture/.gitmodules" <<EOF
+[submodule "packages/sub-offline"]
+	path = packages/sub-offline
+	url = $case_dir/missing-sub.git
+[submodule "packages/sub-online"]
+	path = packages/sub-online
+	url = $origin_ok
+EOF
+run_setup
+assert_status 0 "offline origin/main"
+assert_step_times "offline origin/main" "origin/main refs"
+assert_output "NOTE: could not fetch origin/main in monorepo" "offline origin/main"
+assert_output "NOTE: could not fetch origin/main in packages/sub-offline" "offline origin/main"
+assert_no_output "could not fetch origin/main in packages/sub-online" "offline origin/main"
+[[ "$(real_git_env -C "$fixture/packages/sub-online" rev-parse refs/remotes/origin/main)" == "$ok_sha" ]] \
+  || fail "offline origin/main: reachable submodule was not fetched after offline failure"
+
 echo "workspace-setup tests passed under $("$setup_bash" -c 'echo "bash $BASH_VERSION"')"
 [[ -z "${WORKSPACE_SETUP_TEST_BASH:-}" ]] || exit 0
 

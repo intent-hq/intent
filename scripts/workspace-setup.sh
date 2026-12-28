@@ -6,15 +6,17 @@
 # as on a configured host, where it is a no-op:
 #   1. copy local env files from $MAIN_CHECKOUT;
 #   2. initialize the submodules (required: a failure fails setup);
-#   3. install rustup (stable, minimal profile + clippy/rustfmt) into HOME when
+#   3. fetch origin/main in the monorepo and initialized submodules when
+#      refs/remotes/origin/main is missing;
+#   4. install rustup (stable, minimal profile + clippy/rustfmt) into HOME when
 #      cargo is missing, and put it on PATH;
-#   4. install cargo-nextest (prebuilt) and cargo-sweep (cargo install);
-#   5. install the Node the ACP callback fixture pins (Linux) under
+#   5. install cargo-nextest (prebuilt) and cargo-sweep (cargo install);
+#   6. install the Node the ACP callback fixture pins (Linux) under
 #      ~/.nvm/versions/node, where scripts/prepare-acp-callback-fixture.py
 #      looks for it.
 # Missing system tools (make, curl, a C compiler) come from apt-get when the
-# node has root or passwordless sudo. Steps 3-5 are optional: a failure prints
-# a NOTE naming `make bootstrap-dev-host` and setup still succeeds.
+# node has root or passwordless sudo. Steps 3-6 are optional: a failure prints
+# a NOTE and setup still succeeds (toolchain notes name `make bootstrap-dev-host`).
 #
 # The output is a log (Intent keeps it as setup.log): each step prints a start
 # line and "done in Ns", the run ends with its total time, and the installers
@@ -133,6 +135,37 @@ init_submodules() {
     say "make is unavailable; initializing the required submodules with git"
     git submodule update --init --recursive packages/intentd packages/cloudlands-fe || return 1
   fi
+}
+
+fetch_repo_origin_main() {
+  local dir=$1 label=$2
+  [ -e "$dir/.git" ] || return 0
+  if git -C "$dir" show-ref --verify --quiet refs/remotes/origin/main 2>/dev/null; then
+    return 0
+  fi
+  say "fetching origin/main in $label"
+  if ! GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --no-tags --no-recurse-submodules \
+    origin +refs/heads/main:refs/remotes/origin/main </dev/null; then
+    if [ "$dir" = "$ROOT_DIR" ]; then
+      note "could not fetch origin/main in $label (offline or missing credentials); run 'git fetch origin main' when online"
+    else
+      note "could not fetch origin/main in $label (offline or missing credentials); run 'git -C $label fetch origin main' when online"
+    fi
+  fi
+}
+
+fetch_origin_main() {
+  local entries sm
+  have git || return 0
+  fetch_repo_origin_main "$ROOT_DIR" "monorepo"
+  [ -f "$ROOT_DIR/.gitmodules" ] || return 0
+  entries=$(git config --file "$ROOT_DIR/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null \
+    | sed 's/^submodule\..*\.path[[:space:]]//' || true)
+  [ -n "$entries" ] || return 0
+  while IFS= read -r sm; do
+    [ -n "$sm" ] || continue
+    fetch_repo_origin_main "$ROOT_DIR/$sm" "$sm"
+  done <<<"$entries"
 }
 
 install_rust() {
@@ -272,6 +305,7 @@ node_checksum_matches() {
 step "env files" copy_config_files
 step "system tools" install_system_tools
 step "submodules" init_submodules || { echo "[setup] ERROR: submodule initialization failed" >&2; exit 1; }
+step "origin/main refs" fetch_origin_main
 if step "rust toolchain" install_rust; then
   step "cargo-nextest" install_nextest
   step "cargo-sweep" install_sweep
