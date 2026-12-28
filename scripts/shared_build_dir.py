@@ -388,8 +388,17 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
         except ValueError:
             in_wrapper_dir = False
         if in_wrapper_dir:
-            if existing_abs.is_symlink():
-                _ensure_wrapper_script(existing_abs, os.path.realpath(str(existing_abs)))
+            try:
+                link_target = os.readlink(existing_abs)
+            except OSError:
+                link_target = None
+            if link_target is not None:
+                # Resolve only this wrapper symlink (not multicall proxy targets like
+                # ~/.cargo/bin/clippy-driver -> rustup) so argv[0] dispatch stays intact.
+                resolved_target = os.path.abspath(
+                    os.path.join(str(existing_abs.parent), link_target)
+                )
+                _ensure_wrapper_script(existing_abs, resolved_target)
         else:
             target_str = str(existing_abs)
             target_key = hashlib.sha256(os.fsencode(target_str)).hexdigest()[:12]

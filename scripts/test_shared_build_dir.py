@@ -330,6 +330,29 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertTrue(wrapper_path.is_file() and os.access(wrapper_path, os.X_OK))
         self.assertTrue(rel_wrapper.is_file())
 
+        # Case 4: in_wrapper_dir legacy symlink pointing to a multicall proxy symlink
+        # (like ~/.cargo/bin/clippy-driver -> rustup) preserves the proxy path & argv[0].
+        proxy_dir = self.root / "proxy-bin"
+        proxy_dir.mkdir()
+        multicall = proxy_dir / "multicall-proxy"
+        multicall.write_text('#!/bin/sh\nprintf "ARGV0=%s INVOKED=%s\\n" "$(basename "$0")" "$*"\n')
+        multicall.chmod(0o755)
+        proxy_clippy = proxy_dir / "clippy-driver"
+        proxy_clippy.symlink_to(multicall)
+
+        wrapper_path.unlink()
+        wrapper_path.symlink_to(proxy_clippy)
+        run_in_place = subprocess.run(
+            ["cargo", "check"],
+            cwd=caller_cwd,
+            env={**prepared, "RUSTC_WORKSPACE_WRAPPER": str(wrapper_path)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_in_place.returncode, 0, run_in_place.stderr)
+        self.assertIn("ARGV0=clippy-driver INVOKED=--probe-ok", run_in_place.stdout)
+        self.assertFalse(wrapper_path.is_symlink(), "in-place legacy symlink was not replaced")
+        self.assertIn(shlex.quote(str(proxy_clippy)), wrapper_path.read_text(encoding="utf-8"))
+
     def test_windows_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
         (self.wt_a / "vendor" / "pprof").mkdir(parents=True)
         (self.wt_a / "vendor" / "pprof" / "lib.rs").write_text("pub fn p() {}\n")

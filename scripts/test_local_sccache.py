@@ -1045,23 +1045,11 @@ class SccacheTempDirSafety(unittest.TestCase):
         real_sccache = shutil.which('sccache')
         clippy_on_path = shutil.which('clippy-driver')
         assert real_sccache and clippy_on_path
-        rustup = Path(os.path.abspath(clippy_on_path)).with_name('rustup')
-        if rustup.is_file() and os.access(rustup, os.X_OK):
-            which_run = subprocess.run(
-                [str(rustup), 'which', 'clippy-driver'],
-                env={**os.environ, 'RUSTUP_AUTO_INSTALL': '0'},
-                capture_output=True, text=True, check=False,
-            )
-            toolchain_clippy = which_run.stdout.strip()
-            if which_run.returncode != 0 or not toolchain_clippy or not Path(toolchain_clippy).is_file():
-                self.skipTest('clippy-driver component is not installed for the active rustup toolchain')
-            toolchain_clippy = os.path.realpath(toolchain_clippy)
-        else:
-            toolchain_clippy = os.path.realpath(clippy_on_path)
 
         real_port = free_port()
         short_parent = '/tmp' if (os.path.isdir('/tmp') and os.access('/tmp', os.W_OK | os.X_OK)) else None
         short_temp = tempfile.TemporaryDirectory(prefix='sc-clippy-', dir=short_parent)
+        self.addCleanup(short_temp.cleanup)
         short_root = Path(os.path.realpath(short_temp.name))
         durable_tmp = short_root / 'd'
         durable_tmp.mkdir()
@@ -1069,11 +1057,6 @@ class SccacheTempDirSafety(unittest.TestCase):
         out_dir.mkdir()
         src = short_root / 'p.rs'
         src.write_text('pub fn answer() -> i32 { 42 }\n', encoding='utf-8')
-
-        dead_dir = short_root / 'dead'
-        dead_dir.mkdir()
-        dead_link = dead_dir / 'clippy-driver'
-        dead_link.symlink_to(toolchain_clippy)
 
         def real_env():
             env = {
@@ -1091,6 +1074,26 @@ class SccacheTempDirSafety(unittest.TestCase):
                 RUSTC_WRAPPER=real_sccache,
             )
             return env
+
+        rustup = Path(os.path.abspath(clippy_on_path)).with_name('rustup')
+        if rustup.is_file() and os.access(rustup, os.X_OK):
+            which_run = subprocess.run(
+                [str(rustup), 'which', 'clippy-driver'],
+                cwd=short_root,
+                env={**real_env(), 'RUSTUP_AUTO_INSTALL': '0'},
+                capture_output=True, text=True, check=False,
+            )
+            toolchain_clippy = which_run.stdout.strip()
+            if which_run.returncode != 0 or not toolchain_clippy or not Path(toolchain_clippy).is_file():
+                self.skipTest('clippy-driver component is not installed for the active rustup toolchain')
+            toolchain_clippy = os.path.realpath(toolchain_clippy)
+        else:
+            toolchain_clippy = os.path.realpath(clippy_on_path)
+
+        dead_dir = short_root / 'dead'
+        dead_dir.mkdir()
+        dead_link = dead_dir / 'clippy-driver'
+        dead_link.symlink_to(toolchain_clippy)
 
         try:
             start = subprocess.run(
