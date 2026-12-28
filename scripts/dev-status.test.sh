@@ -858,13 +858,22 @@ cat >"$gh_ready_bin/gh" <<'SH'
 printf '%s|%s\n' "$(basename "$PWD")" "$*" >>"$GH_READY_LOG"
 case "$1 $2" in
   "api user") printf 'HTTP/2.0 200 OK\n\n{"login":"fixture"}\n' ;;
-  "api graphql") printf 'HTTP/2.0 200 OK\n\n{"data":{"viewer":{"login":"fixture"}}}\n' ;;
+  "api graphql")
+    if [[ " $* " == *"ListOpenPrFiles"* ]]; then
+      if [[ -f "$GH_PR_FIXTURES/$(basename "$PWD").no-mq" && " $* " == *"isInMergeQueue"* ]]; then
+        printf "GraphQL: Field 'isInMergeQueue' doesn't exist on type 'PullRequest'\n" >&2
+        exit 1
+      fi
+      cat "$GH_PR_FIXTURES/$(basename "$PWD").json" || exit 1
+    else
+      printf 'HTTP/2.0 200 OK\n\n{"data":{"viewer":{"login":"fixture"}}}\n'
+    fi ;;
   "pr list")
     if [[ " $* " == *" --head "* ]]; then
       head=$(sed -E 's/.* --head ([^ ]+) .*/\1/' <<<" $* ")
       cat "$GH_PR_FIXTURES/head-${head//\//_}.json" 2>/dev/null || echo '[]'
     else
-      cat "$GH_PR_FIXTURES/$(basename "$PWD").json" || exit 1
+      exit 1
     fi ;;
   *) exit 1 ;;
 esac
@@ -881,20 +890,22 @@ overlap_human() {
   PATH="$gh_ready_bin:$bin_dir:$PATH" SANDBOX_STATE_DIR="$state_dir" bash "$fixture/scripts/dev-status.sh"
 }
 cat >"$GH_PR_FIXTURES/intent-apps.json" <<'JSON'
-[{"number":12,"title":"lint once for ratchet suites","url":"https://example.invalid/12","headRefName":"ratchet","isCrossRepository":false,"files":[{"path":"shared.txt"},{"path":"other.txt"}]},
- {"number":11,"title":"\u001b[31mwip\u001b[0m edits","url":"https://example.invalid/11","headRefName":"wip","isCrossRepository":false,"files":[{"path":"wip.txt"}]},
- {"number":13,"title":"unrelated","url":"https://example.invalid/13","headRefName":"other","isCrossRepository":false,"files":[{"path":"unrelated.txt"}]},
- {"number":14,"title":"this branch","url":"https://example.invalid/14","headRefName":"feature","isCrossRepository":false,"files":[{"path":"shared.txt"}]},
- {"number":15,"title":"fork with the same branch name","url":"https://example.invalid/15","headRefName":"feature","isCrossRepository":true,"files":[{"path":"shared.txt"}]}]
+{"data":{"repository":{"pullRequests":{"nodes":[
+  {"number":12,"title":"lint once for ratchet suites","url":"https://example.invalid/12","headRefName":"ratchet","isCrossRepository":false,"isInMergeQueue":true,"mergeQueueEntry":{"position":1},"files":{"nodes":[{"path":"shared.txt"},{"path":"other.txt"}]}},
+  {"number":11,"title":"\u001b[31mwip\u001b[0m edits","url":"https://example.invalid/11","headRefName":"wip","isCrossRepository":false,"isInMergeQueue":false,"mergeQueueEntry":null,"files":{"nodes":[{"path":"wip.txt"}]}},
+  {"number":13,"title":"unrelated","url":"https://example.invalid/13","headRefName":"other","isCrossRepository":false,"isInMergeQueue":false,"mergeQueueEntry":null,"files":{"nodes":[{"path":"unrelated.txt"}]}},
+  {"number":14,"title":"this branch","url":"https://example.invalid/14","headRefName":"feature","isCrossRepository":false,"isInMergeQueue":false,"mergeQueueEntry":null,"files":{"nodes":[{"path":"shared.txt"}]}},
+  {"number":15,"title":"fork with the same branch name","url":"https://example.invalid/15","headRefName":"feature","isCrossRepository":true,"isInMergeQueue":true,"mergeQueueEntry":null,"files":{"nodes":[{"path":"shared.txt"}]}}
+]}}}}
 JSON
-printf '[{"number":20,"title":"elsewhere","url":"https://example.invalid/20","headRefName":"x","isCrossRepository":false,"files":[{"path":"elsewhere.txt"}]}]\n' \
+printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":20,"title":"elsewhere","url":"https://example.invalid/20","headRefName":"x","isCrossRepository":false,"isInMergeQueue":false,"mergeQueueEntry":null,"files":{"nodes":[{"path":"elsewhere.txt"}]}}]}}}}\n' \
   >"$GH_PR_FIXTURES/intent-os.json"
 
 : >"$GH_READY_LOG"
 clean=$(overlap_status)
 [[ "$clean" == '{"cloudlands-fe": null, "intent-apps": [], "intent-os": [], "intentd": null, "monorepo": null}' ]] \
   || fail "overlap fixture without changes reported $clean"
-! grep -q '|pr list --base ' "$GH_READY_LOG" || fail "overlap check called gh for a branch without changes: $(cat "$GH_READY_LOG")"
+! grep -q '|api graphql .*ListOpenPrFiles' "$GH_READY_LOG" || fail "overlap check called gh for a branch without changes: $(cat "$GH_READY_LOG")"
 ! grep -q 'OVERLAP\|overlapping open PRs' <(overlap_human) || fail "human status printed an overlap without changes"
 
 git_in "$fixture/packages/intent-apps" switch -q -c feature
@@ -909,20 +920,47 @@ import json, sys
 repos = json.loads(sys.argv[1])
 assert repos["intent-os"] == [], repos
 assert repos["intent-apps"] == [
-    {"number": 11, "title": "wip edits", "url": "https://example.invalid/11", "files": ["wip.txt"]},
-    {"number": 12, "title": "lint once for ratchet suites", "url": "https://example.invalid/12", "files": ["shared.txt"]},
-    {"number": 15, "title": "fork with the same branch name", "url": "https://example.invalid/15", "files": ["shared.txt"]},
+    {"number": 11, "title": "wip edits", "url": "https://example.invalid/11", "files": ["wip.txt"], "isInMergeQueue": False, "mergeQueuePosition": None},
+    {"number": 12, "title": "lint once for ratchet suites", "url": "https://example.invalid/12", "files": ["shared.txt"], "isInMergeQueue": True, "mergeQueuePosition": 1},
+    {"number": 15, "title": "fork with the same branch name", "url": "https://example.invalid/15", "files": ["shared.txt"], "isInMergeQueue": True, "mergeQueuePosition": None},
 ], repos["intent-apps"]
 PY
-grep -q '^intent-apps|pr list --base main ' "$GH_READY_LOG" || fail "overlap check did not list intent-apps PRs into main"
+grep -q '^intent-apps|api graphql .*ListOpenPrFiles.*isInMergeQueue' "$GH_READY_LOG" || fail "overlap check did not query intent-apps open PRs via GraphQL"
 overlap_human >"$temp_dir/overlap.txt"
 grep -A4 '^Repo *intent-apps: ' "$temp_dir/overlap.txt" >"$temp_dir/overlap-apps.txt"
 grep -q '^ *OVERLAP: 3 open PR(s) edit files this branch changes — rebase onto them, coordinate, or wait before enqueueing:$' "$temp_dir/overlap-apps.txt" \
   || fail "human status did not print the overlap header under intent-apps: $(cat "$temp_dir/overlap.txt")"
-grep -q '^ *#12 lint once for ratchet suites (1 shared: shared.txt)$' "$temp_dir/overlap-apps.txt" \
-  || fail "human status did not list PR #12 with its shared file: $(cat "$temp_dir/overlap.txt")"
+grep -q '^ *#11 wip edits (1 shared: wip.txt)$' "$temp_dir/overlap-apps.txt" \
+  || fail "human status did not keep unqueued PR #11 plain: $(cat "$temp_dir/overlap.txt")"
+grep -q '^ *#12 \[in merge queue at position 1\] lint once for ratchet suites (1 shared: shared.txt)$' "$temp_dir/overlap-apps.txt" \
+  || fail "human status did not list queued PR #12 with its position: $(cat "$temp_dir/overlap.txt")"
+grep -q '^ *#15 \[in merge queue\] fork with the same branch name (1 shared: shared.txt)$' "$temp_dir/overlap-apps.txt" \
+  || fail "human status did not list queued PR #15 without position: $(cat "$temp_dir/overlap.txt")"
 ! grep -q '#13\|#14' "$temp_dir/overlap.txt" || fail "human status listed a non-overlapping or own PR"
 [[ "$(grep -c 'OVERLAP' "$temp_dir/overlap.txt")" == 1 ]] || fail "overlap header was not printed exactly once"
+
+# Older GHES fallback: when the host rejects merge-queue fields, dev-status
+# retries once without them and leaves queue fields null.
+touch "$GH_PR_FIXTURES/intent-apps.no-mq"
+cat >"$GH_PR_FIXTURES/intent-apps.json.saved" <"$GH_PR_FIXTURES/intent-apps.json"
+cat >"$GH_PR_FIXTURES/intent-apps.json" <<'JSON'
+{"data":{"repository":{"pullRequests":{"nodes":[
+  {"number":12,"title":"lint once for ratchet suites","url":"https://example.invalid/12","headRefName":"ratchet","isCrossRepository":false,"files":{"nodes":[{"path":"shared.txt"}]}}
+]}}}}
+JSON
+: >"$GH_READY_LOG"
+fallback=$(overlap_status)
+python3 - "$fallback" <<'PY' || fail "older-GHES overlap fallback reported $fallback"
+import json, sys
+apps = json.loads(sys.argv[1])["intent-apps"]
+assert apps == [
+    {"number": 12, "title": "lint once for ratchet suites", "url": "https://example.invalid/12", "files": ["shared.txt"], "isInMergeQueue": None, "mergeQueuePosition": None},
+], apps
+PY
+[[ "$(grep -c '^intent-apps|api graphql .*ListOpenPrFiles' "$GH_READY_LOG")" == 2 ]] \
+  || fail "older-GHES fallback did not retry once without merge-queue fields: $(cat "$GH_READY_LOG")"
+rm "$GH_PR_FIXTURES/intent-apps.no-mq"
+mv "$GH_PR_FIXTURES/intent-apps.json.saved" "$GH_PR_FIXTURES/intent-apps.json"
 
 rm "$GH_PR_FIXTURES/intent-os.json"
 failed=$(overlap_status)
