@@ -17,8 +17,9 @@ vendored path crates by their vendor/ content hash:
    proc-macros) without changing external dependency hashes. A per-worktree
    bin/cargo shim prepended to PATH sets RUSTC_WORKSPACE_WRAPPER to a
    worktree-keyed passthrough wrapper, and intercepts `cargo clippy` so
-   cargo-clippy's re-exec of $CARGO gets a worktree-keyed symlink preserving
-   the `clippy-driver` basename (keeping sccache and PARALLEL=1 working).
+   cargo-clippy's re-exec of $CARGO gets a worktree-keyed exec wrapper script
+   preserving the `clippy-driver` basename (keeping cargo clippy, sccache, and
+   PARALLEL=1 working without symlink-canonicalization collisions in sccache).
 2. Non-member path crates (vendor/*): keyed into a `v-<hash>` subdirectory of
    the shared build dir so identical vendor/ trees share builds (e.g. whisper.cpp)
    while modified vendor/ trees isolate automatically.
@@ -197,23 +198,15 @@ def _touch_dir(path: Path) -> None:
         pass
 
 
-def _ensure_wrapper_link(link_path: Path, target: str) -> None:
-    try:
-        if link_path.is_symlink() and os.readlink(link_path) == target:
-            return
-    except OSError:
-        pass
-    link_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = link_path.parent / f".{link_path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-    try:
-        os.symlink(target, tmp)
-        os.replace(tmp, link_path)
-    except OSError:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        _ensure_executable_file(link_path, f"#!/bin/sh\nexec {shlex.quote(target)} \"$@\"\n")
+def _ensure_wrapper_script(wrapper_path: Path, target: str) -> None:
+    """Write a regular executable wrapper script (never a symlink) to target.
+
+    sccache keys its in-memory compiler table by canonicalized path while storing
+    the un-canonicalized path as the compiler executable; a symlink to the real
+    toolchain clippy-driver therefore caches this worktree's ephemeral path under
+    the shared toolchain key and breaks other worktrees once deleted.
+    """
+    _ensure_executable_file(wrapper_path, f"#!/bin/sh\nexec {shlex.quote(target)} \"$@\"\n")
 
 
 def _resolve_base_build_dir(
@@ -383,8 +376,9 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
             resolved = shutil.which(existing, path=clean_path)
             if resolved:
                 existing_path = Path(resolved)
-        # Keep the wrapper basename (for sccache/clippy-driver) while making the
-        # target absolute so cache symlinks never resolve relative to wrap-<hash>/.
+        # Keep the wrapper basename (for cargo clippy / PARALLEL=1) as a regular
+        # exec script with an absolute target so wrappers never resolve relative
+        # to wrap-<hash>/ and never alias the toolchain binary via symlinks in sccache.
         existing_abs = Path(os.path.abspath(str(existing_path)))
         real_wrapper_dir = os.path.realpath(str(wrapper_dir))
         try:
@@ -393,12 +387,24 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
             ) == real_wrapper_dir
         except ValueError:
             in_wrapper_dir = False
-        if not in_wrapper_dir:
+        if in_wrapper_dir:
+            try:
+                link_target = os.readlink(existing_abs)
+            except OSError:
+                link_target = None
+            if link_target is not None:
+                # Resolve only this wrapper symlink (not multicall proxy targets like
+                # ~/.cargo/bin/clippy-driver -> rustup) so argv[0] dispatch stays intact.
+                resolved_target = os.path.abspath(
+                    os.path.join(str(existing_abs.parent), link_target)
+                )
+                _ensure_wrapper_script(existing_abs, resolved_target)
+        else:
             target_str = str(existing_abs)
             target_key = hashlib.sha256(os.fsencode(target_str)).hexdigest()[:12]
-            link_path = wrapper_dir / f"wrap-{target_key}" / existing_abs.name
-            _ensure_wrapper_link(link_path, target_str)
-            env["RUSTC_WORKSPACE_WRAPPER"] = str(link_path)
+            wrapper_path = wrapper_dir / f"wrap-{target_key}" / existing_abs.name
+            _ensure_wrapper_script(wrapper_path, target_str)
+            env["RUSTC_WORKSPACE_WRAPPER"] = str(wrapper_path)
     else:
         passthrough = wrapper_dir / PASSTHROUGH_WRAPPER_NAME
         _ensure_executable_file(passthrough, PASSTHROUGH_WRAPPER_BODY)

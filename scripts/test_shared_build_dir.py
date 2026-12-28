@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -60,10 +62,39 @@ def _has_real_clippy() -> bool:
     return run.returncode == 0
 
 
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _resolve_toolchain_clippy_driver() -> str | None:
+    clippy_bin = shutil.which("clippy-driver")
+    if not clippy_bin:
+        return None
+    rustup = Path(os.path.abspath(clippy_bin)).with_name("rustup")
+    if rustup.is_file() and os.access(rustup, os.X_OK):
+        run = subprocess.run(
+            [str(rustup), "which", "clippy-driver"],
+            env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
+            capture_output=True, text=True, check=False,
+        )
+        resolved = run.stdout.strip()
+        if run.returncode == 0 and resolved and Path(resolved).is_file():
+            return os.path.realpath(resolved)
+        return None
+    return os.path.realpath(clippy_bin)
+
+
 def _cargo_base_env(*, xdg_cache: Path) -> dict[str, str]:
     """Isolated test env that still finds the host's Cargo/rustup toolchain."""
     env = fixture_env("CARGO_HOME", "RUSTUP_HOME", **GIT_ENV, XDG_CACHE_HOME=str(xdg_cache))
     env["RUSTUP_AUTO_INSTALL"] = "0"
+    # Override any host [build] rustc-wrapper (e.g. sccache in $CARGO_HOME/config.toml)
+    # so temporary test runs never register ephemeral wrapper paths in a shared daemon.
+    env["RUSTC_WRAPPER"] = ""
+    env["CARGO_BUILD_RUSTC_WRAPPER"] = ""
+    env["INTENT_SCCACHE_DISABLED"] = "1"
     return env
 
 
@@ -207,9 +238,23 @@ class SharedBuildDirContractTests(unittest.TestCase):
         shared_build_dir.prepare_env(prepared, self.wt_a)
         self.assertGreater(wrapper_dir.stat().st_mtime, time.time() - 60)
 
-    def test_relative_rustc_workspace_wrapper_links_to_absolute_target(self) -> None:
+    def test_cargo_base_env_disables_host_rustc_wrapper_and_sccache(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "RUSTC_WRAPPER": "sccache",
+                "CARGO_BUILD_RUSTC_WRAPPER": "sccache",
+                "SCCACHE_WEBDAV_ENDPOINT": "https://cache.example.invalid",
+            },
+        ):
+            env = _cargo_base_env(xdg_cache=self.cache)
+        self.assertEqual(env.get("RUSTC_WRAPPER"), "")
+        self.assertEqual(env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
+        self.assertEqual(env.get("INTENT_SCCACHE_DISABLED"), "1")
+
+    def test_relative_rustc_workspace_wrapper_writes_exec_script_to_absolute_target(self) -> None:
         if os.name == "nt":
-            self.skipTest("POSIX symlink wrapper shim test")
+            self.skipTest("POSIX wrapper shim test")
         bin_dir = self.root / "fake-bin"
         bin_dir.mkdir()
         real_cargo = bin_dir / "cargo"
@@ -242,12 +287,13 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertEqual(run_rel.returncode, 0, run_rel.stderr)
         self.assertIn("INVOKED=--probe-ok", run_rel.stdout)
         rww_line = next(line for line in run_rel.stdout.splitlines() if line.startswith("RWW="))
-        link_path = Path(rww_line.split("=", 1)[1])
-        self.assertEqual(link_path.name, "clippy-driver")
-        self.assertTrue(link_path.is_symlink())
-        target = os.readlink(link_path)
-        self.assertTrue(os.path.isabs(target), f"expected absolute symlink target, got {target!r}")
-        self.assertEqual(Path(target), rel_wrapper)
+        wrapper_path = Path(rww_line.split("=", 1)[1])
+        self.assertEqual(wrapper_path.name, "clippy-driver")
+        self.assertFalse(wrapper_path.is_symlink(), f"wrapper must not be a symlink: {wrapper_path}")
+        self.assertTrue(wrapper_path.is_file() and os.access(wrapper_path, os.X_OK))
+        body = wrapper_path.read_text(encoding="utf-8")
+        self.assertIn(shlex.quote(str(rel_wrapper)), body)
+        self.assertEqual(Path(os.path.realpath(str(wrapper_path))), wrapper_path)
 
         # Case 2: bare command name found through a relative PATH entry
         run_rel_path = subprocess.run(
@@ -263,9 +309,49 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertEqual(run_rel_path.returncode, 0, run_rel_path.stderr)
         self.assertIn("INVOKED=--probe-ok", run_rel_path.stdout)
         rww_line2 = next(line for line in run_rel_path.stdout.splitlines() if line.startswith("RWW="))
-        link_path2 = Path(rww_line2.split("=", 1)[1])
-        self.assertEqual(link_path2.name, "clippy-driver")
-        self.assertEqual(Path(os.readlink(link_path2)), rel_wrapper)
+        wrapper_path2 = Path(rww_line2.split("=", 1)[1])
+        self.assertEqual(wrapper_path2.name, "clippy-driver")
+        self.assertFalse(wrapper_path2.is_symlink())
+        self.assertIn(shlex.quote(str(rel_wrapper)), wrapper_path2.read_text(encoding="utf-8"))
+
+        # Case 3: a legacy symlink already on disk is atomically replaced with a regular exec script
+        wrapper_path.unlink()
+        wrapper_path.symlink_to(rel_wrapper)
+        self.assertTrue(wrapper_path.is_symlink())
+        run_upgrade = subprocess.run(
+            ["cargo", "check"],
+            cwd=caller_cwd,
+            env={**prepared, "RUSTC_WORKSPACE_WRAPPER": str(rel_wrapper)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_upgrade.returncode, 0, run_upgrade.stderr)
+        self.assertIn("INVOKED=--probe-ok", run_upgrade.stdout)
+        self.assertFalse(wrapper_path.is_symlink(), "legacy symlink was not replaced")
+        self.assertTrue(wrapper_path.is_file() and os.access(wrapper_path, os.X_OK))
+        self.assertTrue(rel_wrapper.is_file())
+
+        # Case 4: in_wrapper_dir legacy symlink pointing to a multicall proxy symlink
+        # (like ~/.cargo/bin/clippy-driver -> rustup) preserves the proxy path & argv[0].
+        proxy_dir = self.root / "proxy-bin"
+        proxy_dir.mkdir()
+        multicall = proxy_dir / "multicall-proxy"
+        multicall.write_text('#!/bin/sh\nprintf "ARGV0=%s INVOKED=%s\\n" "$(basename "$0")" "$*"\n')
+        multicall.chmod(0o755)
+        proxy_clippy = proxy_dir / "clippy-driver"
+        proxy_clippy.symlink_to(multicall)
+
+        wrapper_path.unlink()
+        wrapper_path.symlink_to(proxy_clippy)
+        run_in_place = subprocess.run(
+            ["cargo", "check"],
+            cwd=caller_cwd,
+            env={**prepared, "RUSTC_WORKSPACE_WRAPPER": str(wrapper_path)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_in_place.returncode, 0, run_in_place.stderr)
+        self.assertIn("ARGV0=clippy-driver INVOKED=--probe-ok", run_in_place.stdout)
+        self.assertFalse(wrapper_path.is_symlink(), "in-place legacy symlink was not replaced")
+        self.assertIn(shlex.quote(str(proxy_clippy)), wrapper_path.read_text(encoding="utf-8"))
 
     def test_windows_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
         (self.wt_a / "vendor" / "pprof").mkdir(parents=True)
@@ -716,6 +802,214 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
         out_b = subprocess.check_output([str(wt_b / "target" / "debug" / "intent-services")], text=True).strip()
         self.assertEqual(out_a, "v1")
         self.assertEqual(out_b, "v2")
+
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("sccache") and _has_real_clippy(),
+        "POSIX real sccache and cargo-clippy are required for sccache wrapper isolation tests",
+    )
+    def test_temp_cargo_base_env_does_not_pollute_shared_sccache(self) -> None:
+        real_sccache = shutil.which("sccache")
+        assert real_sccache is not None
+        port = _free_port()
+        tmp_parent = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else None
+        short_temp = tempfile.TemporaryDirectory(prefix="sc-iso-", dir=tmp_parent)
+        short_root = Path(os.path.realpath(short_temp.name))
+        sccache_dir = short_root / "c"
+        sccache_tmp = short_root / "t"
+        sccache_tmp.mkdir()
+        fake_cargo_home = short_root / "cargo-home"
+        fake_cargo_home.mkdir()
+        (fake_cargo_home / "config.toml").write_text(
+            f'[build]\nrustc-wrapper = "{real_sccache}"\nincremental = false\n',
+            encoding="utf-8",
+        )
+
+        daemon_env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(("SCCACHE_", "INTENT_SCCACHE_"))
+        }
+        daemon_env.update(
+            SCCACHE_SERVER_PORT=str(port),
+            SCCACHE_IDLE_TIMEOUT="30",
+            SCCACHE_DIR=str(sccache_dir),
+            TMPDIR=str(sccache_tmp),
+            TEMP=str(sccache_tmp),
+            TMP=str(sccache_tmp),
+        )
+
+        wt = self.root / "wt_isolated"
+        _write_rust_workspace(
+            wt,
+            self.ext_dep,
+            core_lib_rs="pub fn val() -> i32 { ext_dep::base_value() }\n",
+            services_main_rs="fn main() { let _ = intent_core::val(); }\n",
+        )
+        shared = self.root / "shared-isolated"
+
+        try:
+            start = subprocess.run(
+                [real_sccache, "--start-server"],
+                env=daemon_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(start.returncode, 0, start.stdout + start.stderr)
+
+            test_env = _cargo_base_env(xdg_cache=self.cache)
+            test_env["CARGO_HOME"] = str(fake_cargo_home)
+            test_env["SCCACHE_SERVER_PORT"] = str(port)
+            test_env["SCCACHE_DIR"] = str(sccache_dir)
+
+            run = subprocess.run(
+                [
+                    sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                    "--intentd-dir", str(wt),
+                    "--build-dir", str(shared),
+                    "--force",
+                    "--",
+                    "cargo", "clippy", "--no-deps", "-p", "intent-services", "--", "-D", "warnings",
+                ],
+                cwd=wt, env=test_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            stats = subprocess.run(
+                [real_sccache, "--show-stats"],
+                env=daemon_env, capture_output=True, text=True, check=True,
+            )
+            self.assertRegex(stats.stdout, r"Compile requests\s+0\b", stats.stdout)
+        finally:
+            subprocess.run(
+                [real_sccache, "--stop-server"],
+                env=daemon_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10, check=False,
+            )
+            short_temp.cleanup()
+
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("sccache") and _has_real_clippy(),
+        "POSIX real sccache and cargo-clippy are required for cross-worktree sccache clippy test",
+    )
+    def test_deleting_worktree_clippy_wrapper_does_not_break_other_worktree_under_sccache(self) -> None:
+        real_sccache = shutil.which("sccache")
+        toolchain_clippy = _resolve_toolchain_clippy_driver()
+        if not real_sccache or not toolchain_clippy:
+            self.skipTest("real sccache and resolved toolchain clippy-driver required")
+        port = _free_port()
+        tmp_parent = "/tmp" if (os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK)) else None
+        short_temp = tempfile.TemporaryDirectory(prefix="sc-wt-", dir=tmp_parent)
+        short_root = Path(os.path.realpath(short_temp.name))
+        sccache_dir = short_root / "c"
+        sccache_tmp = short_root / "t"
+        sccache_tmp.mkdir()
+        out_dir = short_root / "out"
+        out_dir.mkdir()
+        probe_src = short_root / "probe.rs"
+        probe_src.write_text("pub fn answer() -> i32 { 42 }\n", encoding="utf-8")
+
+        wt_a = self.root / "wt_sccache_a"
+        wt_b = self.root / "wt_sccache_b"
+        for wt, val in ((wt_a, "1"), (wt_b, "2")):
+            _write_rust_workspace(
+                wt,
+                self.ext_dep,
+                core_lib_rs=f"pub fn val() -> i32 {{ ext_dep::base_value() + {val} }}\n",
+                services_main_rs="fn main() { let _ = intent_core::val(); }\n",
+            )
+        shared = self.root / "shared-sccache"
+
+        sccache_env = _cargo_base_env(xdg_cache=self.cache)
+        sccache_env.pop("INTENT_SCCACHE_DISABLED", None)
+        sccache_env.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
+        sccache_env.update(
+            RUSTC_WRAPPER=real_sccache,
+            CARGO_INCREMENTAL="0",
+            SCCACHE_SERVER_PORT=str(port),
+            SCCACHE_IDLE_TIMEOUT="30",
+            SCCACHE_DIR=str(sccache_dir),
+            TMPDIR=str(sccache_tmp),
+            TEMP=str(sccache_tmp),
+            TMP=str(sccache_tmp),
+        )
+
+        try:
+            start = subprocess.run(
+                [real_sccache, "--start-server"],
+                env=sccache_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(start.returncode, 0, start.stdout + start.stderr)
+
+            # 1. Run cargo clippy in wt_a under active sccache.
+            run_a = subprocess.run(
+                [
+                    sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                    "--intentd-dir", str(wt_a),
+                    "--build-dir", str(shared),
+                    "--force",
+                    "--",
+                    "cargo", "clippy", "--no-deps", "-p", "intent-services", "--", "-D", "warnings",
+                ],
+                cwd=wt_a, env=sccache_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run_a.returncode, 0, run_a.stdout + run_a.stderr)
+
+            wt_a_wrappers_root = shared / shared_build_dir.WORKTREE_WRAPPERS_DIR / shared_build_dir.worktree_key(wt_a)
+            a_clippy_wrappers = list(wt_a_wrappers_root.glob("wrap-*/clippy-driver"))
+            self.assertEqual(len(a_clippy_wrappers), 1, a_clippy_wrappers)
+            self.assertFalse(a_clippy_wrappers[0].is_symlink(), "clippy-driver wrapper must not be a symlink")
+
+            # Also invoke sccache directly with wt_a's wrapper so sccache caches it as a Rust compiler.
+            direct_a = subprocess.run(
+                [
+                    real_sccache, str(a_clippy_wrappers[0]),
+                    "--crate-name", "direct_a", "--crate-type=lib", "--emit=dep-info,metadata",
+                    str(probe_src), "--out-dir", str(out_dir),
+                ],
+                env=sccache_env, capture_output=True, text=True, timeout=30, check=False,
+            )
+            self.assertEqual(direct_a.returncode, 0, direct_a.stdout + direct_a.stderr)
+
+            # 2. Delete wt_a's wrapper directory (simulating workspace archive or test teardown).
+            shutil.rmtree(wt_a_wrappers_root)
+
+            # 3. wt_b clippy, direct wt_b wrapper, and direct toolchain clippy-driver must all succeed.
+            run_b = subprocess.run(
+                [
+                    sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                    "--intentd-dir", str(wt_b),
+                    "--build-dir", str(shared),
+                    "--force",
+                    "--",
+                    "cargo", "clippy", "--no-deps", "-p", "intent-services", "--", "-D", "warnings",
+                ],
+                cwd=wt_b, env=sccache_env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(run_b.returncode, 0, run_b.stdout + run_b.stderr)
+
+            wt_b_wrappers_root = shared / shared_build_dir.WORKTREE_WRAPPERS_DIR / shared_build_dir.worktree_key(wt_b)
+            b_clippy_wrappers = list(wt_b_wrappers_root.glob("wrap-*/clippy-driver"))
+            self.assertEqual(len(b_clippy_wrappers), 1, b_clippy_wrappers)
+            self.assertFalse(b_clippy_wrappers[0].is_symlink())
+
+            for label, compiler_bin in (
+                ("wt_b_wrapper", str(b_clippy_wrappers[0])),
+                ("toolchain_clippy", toolchain_clippy),
+            ):
+                with self.subTest(label=label):
+                    direct = subprocess.run(
+                        [
+                            real_sccache, compiler_bin,
+                            "--crate-name", f"direct_{label}", "--crate-type=lib", "--emit=dep-info,metadata",
+                            str(probe_src), "--out-dir", str(out_dir),
+                        ],
+                        env=sccache_env, capture_output=True, text=True, timeout=30, check=False,
+                    )
+                    self.assertEqual(direct.returncode, 0, f"{label} failed:\n{direct.stdout}\n{direct.stderr}")
+        finally:
+            subprocess.run(
+                [real_sccache, "--stop-server"],
+                env=sccache_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10, check=False,
+            )
+            short_temp.cleanup()
 
 
 FLOCK_CHILD = (

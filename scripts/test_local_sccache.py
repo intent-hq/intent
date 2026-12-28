@@ -162,6 +162,7 @@ FAKE_SCCACHE = textwrap.dedent('''\
 
     def serve():
         server_tmp = os.environ.get("TMPDIR") or "/tmp"
+        poison_clippy = os.environ.get("FAKE_SCCACHE_POISON_CLIPPY") == "1"
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.settimeout(60.0)
@@ -209,10 +210,15 @@ FAKE_SCCACHE = textwrap.dedent('''\
                             except OSError:
                                 pass
                             break
-                        elif cmd == "COMPILE":
+                        elif cmd == "COMPILE" or cmd.startswith("COMPILE "):
+                            compiler = cmd[len("COMPILE"):].strip()
                             if not (os.path.isdir(server_tmp) and os.access(server_tmp, os.W_OK | os.X_OK)):
                                 conn.sendall(
                                     f"ERR 254 sccache: error: Failed to create temp dir: No such file or directory (os error 2) at path \\"{{server_tmp}}/sccacheXXXXXX\\"\\n".encode("utf-8")
+                                )
+                            elif poison_clippy and os.path.basename(compiler) == "clippy-driver":
+                                conn.sendall(
+                                    b'ERR 254 sccache: error: failed to spawn "/tmp/deleted-wt/wrap-dead/clippy-driver": No such file or directory (os error 2)\\n'
                                 )
                             else:
                                 with tempfile.TemporaryDirectory(prefix="sccache", dir=server_tmp):
@@ -299,14 +305,16 @@ FAKE_SCCACHE = textwrap.dedent('''\
             sys.stderr.write(f"sccache: error: {{resp}}\\n")
             return 2
         # Compiler invocation: auto-start with caller TMPDIR if not running.
+        compiler = args[0] if args else ""
+        compile_cmd = f"COMPILE {{compiler}}" if compiler else "COMPILE"
         try:
-            resp = request("COMPILE")
+            resp = request(compile_cmd)
         except OSError:
             rc = start_daemon()
             if rc != 0:
                 return rc
-            resp = request("COMPILE")
-        log("compile", response=resp, cwd=os.getcwd(), tmpdir=os.environ.get("TMPDIR"))
+            resp = request(compile_cmd)
+        log("compile", response=resp, compiler=compiler, cwd=os.getcwd(), tmpdir=os.environ.get("TMPDIR"))
         if resp == "OK":
             return 0
         parts = resp.split(" ", 2)
@@ -844,9 +852,55 @@ class SccacheTempDirSafety(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         compiles = [e for e in self.read_events() if e['event'] == 'compile']
-        self.assertEqual(len(compiles), 1, compiles)
-        self.assertEqual(compiles[0]['tmpdir'], str(self.durable_tmp))
-        self.assertEqual(Path(compiles[0]['cwd']).resolve(), probe_dir.resolve())
+        self.assertGreaterEqual(len(compiles), 1, compiles)
+        for event in compiles:
+            self.assertEqual(event['tmpdir'], str(self.durable_tmp))
+            self.assertEqual(Path(event['cwd']).resolve(), probe_dir.resolve())
+
+    def test_restarts_healthy_tmpdir_server_when_clippy_probe_fails(self):
+        clippy = self.bin / 'clippy-driver'
+        clippy.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        clippy.chmod(0o755)
+
+        start = subprocess.run(
+            [str(self.sccache), '--start-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp, FAKE_SCCACHE_POISON_CLIPPY='1'),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(start.returncode, 0, start.stderr)
+
+        # rustc still succeeds while clippy-driver fails with exit 254 on the poisoned daemon.
+        rustc_ok = subprocess.run(
+            [str(self.sccache), str(self.rustc), '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=self.durable_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(rustc_ok.returncode, 0, rustc_ok.stderr)
+        clippy_broken = subprocess.run(
+            [str(self.sccache), str(clippy), '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=self.durable_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(clippy_broken.returncode, 254)
+        self.assertIn('No such file or directory', clippy_broken.stderr)
+
+        # Even though TMPDIR is healthy, with-sccache.sh probes clippy-driver and restarts the daemon.
+        recovered = subprocess.run(
+            ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server'],
+            env=self.base_env(worktree_tmp=self.durable_tmp, RUSTC_WRAPPER='sccache'),
+            cwd=self.root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertIn('restarting sccache server', recovered.stderr)
+        starts = [e for e in self.read_events() if e['event'] == 'server_started']
+        self.assertEqual(len(starts), 2, starts)
+
+        clippy_ok = subprocess.run(
+            [str(self.sccache), str(clippy), '--emit=dep-info'],
+            env=self.base_env(worktree_tmp=self.durable_tmp),
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(clippy_ok.returncode, 0, clippy_ok.stderr)
 
     def test_cleanup_server_waits_for_slow_stop_exit_and_port_close(self):
         start = subprocess.run(
@@ -976,6 +1030,133 @@ class SccacheTempDirSafety(unittest.TestCase):
             subprocess.run(
                 [real_sccache, '--stop-server'],
                 env=real_env(durable_tmp),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+            short_temp.cleanup()
+
+    @unittest.skipUnless(
+        shutil.which('sccache') and shutil.which('rustc') and shutil.which('clippy-driver'),
+        'real sccache, rustc, and clippy-driver are required for the live clippy recovery test',
+    )
+    def test_real_sccache_recovers_from_deleted_clippy_driver_symlink(self):
+        real_sccache = shutil.which('sccache')
+        clippy_on_path = shutil.which('clippy-driver')
+        assert real_sccache and clippy_on_path
+
+        real_port = free_port()
+        short_parent = '/tmp' if (os.path.isdir('/tmp') and os.access('/tmp', os.W_OK | os.X_OK)) else None
+        short_temp = tempfile.TemporaryDirectory(prefix='sc-clippy-', dir=short_parent)
+        self.addCleanup(short_temp.cleanup)
+        short_root = Path(os.path.realpath(short_temp.name))
+        durable_tmp = short_root / 'd'
+        durable_tmp.mkdir()
+        out_dir = short_root / 'out'
+        out_dir.mkdir()
+        src = short_root / 'p.rs'
+        src.write_text('pub fn answer() -> i32 { 42 }\n', encoding='utf-8')
+
+        def real_env():
+            env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith(('SCCACHE_', 'INTENT_SCCACHE_'))
+            }
+            env.update(
+                SCCACHE_SERVER_PORT=str(real_port),
+                SCCACHE_IDLE_TIMEOUT='30',
+                SCCACHE_DIR=str(short_root / 'c'),
+                INTENT_SCCACHE_TMPDIR=str(durable_tmp),
+                TMPDIR=str(durable_tmp),
+                TEMP=str(durable_tmp),
+                TMP=str(durable_tmp),
+                RUSTC_WRAPPER=real_sccache,
+            )
+            return env
+
+        rustup = Path(os.path.abspath(clippy_on_path)).with_name('rustup')
+        if rustup.is_file() and os.access(rustup, os.X_OK):
+            which_run = subprocess.run(
+                [str(rustup), 'which', 'clippy-driver'],
+                cwd=short_root,
+                env={**real_env(), 'RUSTUP_AUTO_INSTALL': '0'},
+                capture_output=True, text=True, check=False,
+            )
+            toolchain_clippy = which_run.stdout.strip()
+            if which_run.returncode != 0 or not toolchain_clippy or not Path(toolchain_clippy).is_file():
+                self.skipTest('clippy-driver component is not installed for the active rustup toolchain')
+            toolchain_clippy = os.path.realpath(toolchain_clippy)
+        else:
+            toolchain_clippy = os.path.realpath(clippy_on_path)
+
+        dead_dir = short_root / 'dead'
+        dead_dir.mkdir()
+        dead_link = dead_dir / 'clippy-driver'
+        dead_link.symlink_to(toolchain_clippy)
+
+        try:
+            start = subprocess.run(
+                [real_sccache, '--start-server'],
+                env=real_env(), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(start.returncode, 0, start.stdout + start.stderr)
+
+            # Poison the daemon with a symlinked clippy-driver, then remove the symlink.
+            poison = subprocess.run(
+                [
+                    real_sccache, str(dead_link),
+                    '--crate-name', 'clippy_poison', '--crate-type=lib',
+                    '--emit=dep-info,metadata', str(src), '--out-dir', str(out_dir),
+                ],
+                env=real_env(), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(poison.returncode, 0, poison.stdout + poison.stderr)
+            shutil.rmtree(dead_dir)
+
+            # Confirm rustc still works while direct toolchain clippy-driver fails on the deleted symlink.
+            rustc_ok = subprocess.run(
+                [
+                    real_sccache, 'rustc',
+                    '--crate-name', 'rustc_ok', '--crate-type=lib',
+                    '--emit=dep-info,metadata', str(src), '--out-dir', str(out_dir),
+                ],
+                env=real_env(), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rustc_ok.returncode, 0, rustc_ok.stdout + rustc_ok.stderr)
+
+            broken = subprocess.run(
+                [
+                    real_sccache, toolchain_clippy,
+                    '--crate-name', 'clippy_broken', '--crate-type=lib',
+                    '--emit=dep-info,metadata', str(src), '--out-dir', str(out_dir),
+                ],
+                env=real_env(), capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(broken.returncode, 0)
+            self.assertIn('No such file or directory', broken.stderr)
+
+            # with-sccache.sh detects the stale cached clippy-driver even with a healthy TMPDIR and restarts.
+            recovered = subprocess.run(
+                ['bash', str(ROOT / 'scripts/with-sccache.sh'), '--ensure-server', '--cwd', str(short_root)],
+                env=real_env(), cwd=short_root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+            self.assertIn('restarting sccache server', recovered.stderr)
+
+            after = subprocess.run(
+                [
+                    real_sccache, toolchain_clippy,
+                    '--crate-name', 'clippy_recovered', '--crate-type=lib',
+                    '--emit=dep-info,metadata', str(src), '--out-dir', str(out_dir),
+                ],
+                env=real_env(), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        finally:
+            subprocess.run(
+                [real_sccache, '--stop-server'],
+                env=real_env(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,

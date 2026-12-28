@@ -547,6 +547,9 @@ class SweepSharedBuildDirRealCargoTests(unittest.TestCase):
         shared = self.root / "shared-build"
         env = fixture_env("CARGO_HOME", "RUSTUP_HOME", XDG_CACHE_HOME=str(self.cache))
         env["RUSTUP_AUTO_INSTALL"] = "0"
+        env["RUSTC_WRAPPER"] = ""
+        env["CARGO_BUILD_RUSTC_WRAPPER"] = ""
+        env["INTENT_SCCACHE_DISABLED"] = "1"
 
         def build(wt: Path) -> dict[str, list[bool]]:
             run = subprocess.run(
