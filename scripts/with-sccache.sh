@@ -9,7 +9,8 @@
 #       Whenever sccache is active (via env or Cargo config), ensure the shared
 #       sccache daemon runs with a durable host temp dir rather than a
 #       per-worktree TMPDIR, and restart it if an existing daemon points at a
-#       deleted/unwritable temp dir or fails a quick health probe. Then exec
+#       deleted/unwritable temp dir or fails a quick rustc/clippy-driver health
+#       probe (e.g. a stale cached clippy-driver wrapper path). Then exec
 #       the command with the caller's original TMPDIR/TEMP/TMP untouched.
 #   with-sccache.sh --ensure-server [--cwd DIR]
 #       Run only the active-sccache detection and server health guard without
@@ -530,14 +531,63 @@ def stats_ok():
         return False
 
 
-def probe_compile_health():
-    rustc = shutil.which("rustc")
-    if not rustc:
-        return True, ""
-    probe_env = server_env()
-    probe_env.pop("RUSTC_WRAPPER", None)
-    probe_env["CARGO_INCREMENTAL"] = "0"
-    probe_run_cwd = probe_cwd if probe_cwd and os.path.isdir(probe_cwd) else None
+def _sibling_rustup(binary_path):
+    if not binary_path:
+        return None
+    parent = os.path.dirname(os.path.abspath(binary_path))
+    for name in ("rustup", "rustup.exe"):
+        candidate = os.path.join(parent, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _probe_base_env():
+    env = server_env()
+    env.pop("RUSTC_WRAPPER", None)
+    env.pop("RUSTC_WORKSPACE_WRAPPER", None)
+    env.pop("CLIPPY_ARGS", None)
+    env["CARGO_INCREMENTAL"] = "0"
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    return env
+
+
+def resolve_clippy_driver(probe_env, probe_run_cwd):
+    clippy_bin = shutil.which("clippy-driver")
+    rustc_bin = shutil.which("rustc")
+    clippy_rustup = _sibling_rustup(clippy_bin)
+    if clippy_bin and not clippy_rustup:
+        return os.path.realpath(clippy_bin)
+
+    rustup_bin = clippy_rustup or _sibling_rustup(rustc_bin)
+    if rustup_bin:
+        try:
+            res = subprocess.run(
+                [rustup_bin, "which", "clippy-driver"],
+                cwd=probe_run_cwd,
+                env=probe_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            resolved = (res.stdout or "").strip()
+            if res.returncode == 0 and resolved and os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+                return os.path.realpath(resolved)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    if rustc_bin:
+        sibling = os.path.join(os.path.dirname(os.path.realpath(rustc_bin)), "clippy-driver")
+        if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+            return os.path.realpath(sibling)
+    return None
+
+
+def _probe_compiler(compiler_bin, crate_name, label, probe_env, probe_run_cwd):
     try:
         with tempfile.TemporaryDirectory(prefix="intent-sccache-probe-", dir=host_tmp) as work:
             src = os.path.join(work, "probe.rs")
@@ -545,9 +595,9 @@ def probe_compile_health():
             res = subprocess.run(
                 [
                     sccache_bin,
-                    rustc,
+                    compiler_bin,
                     "--crate-name",
-                    "intent_sccache_probe",
+                    crate_name,
                     "--crate-type=lib",
                     "--emit=dep-info,metadata",
                     src,
@@ -567,12 +617,33 @@ def probe_compile_health():
                 return True, ""
             err = res.stderr or ""
             if res.returncode == 254 or "sccache:" in err or "Failed to create temp dir" in err:
-                return False, "health probe failed"
+                return False, f"{label} health probe failed"
             return True, ""
     except subprocess.TimeoutExpired:
-        return False, "health probe timed out"
+        return False, f"{label} health probe timed out"
     except OSError:
         return True, ""
+
+
+def probe_compile_health(*, include_rustc):
+    probe_env = _probe_base_env()
+    probe_run_cwd = probe_cwd if probe_cwd and os.path.isdir(probe_cwd) else None
+    if include_rustc:
+        rustc = shutil.which("rustc")
+        if rustc:
+            ok, reason = _probe_compiler(
+                rustc, "intent_sccache_probe", "rustc", probe_env, probe_run_cwd
+            )
+            if not ok:
+                return False, reason
+    clippy_driver = resolve_clippy_driver(probe_env, probe_run_cwd)
+    if clippy_driver:
+        ok, reason = _probe_compiler(
+            clippy_driver, "intent_sccache_clippy_probe", "clippy-driver", probe_env, probe_run_cwd
+        )
+        if not ok:
+            return False, reason
+    return True, ""
 
 
 def restart(reason, pids):
@@ -599,8 +670,8 @@ with endpoint_lock() as lock_ok:
 
     if status == "stale":
         restart(reason, pids)
-    elif status == "unknown":
-        ok, probe_reason = probe_compile_health()
+    else:
+        ok, probe_reason = probe_compile_health(include_rustc=(status == "unknown"))
         if not ok:
             restart(probe_reason, pids)
 PY
