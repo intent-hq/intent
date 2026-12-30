@@ -3712,11 +3712,21 @@ byModel: { [modelName]: TokenUsageTotals }, byAgentModel?: TokenUsageCrossFilter
 agentNames?: { [agentId]: string }, lastScanAt: string | null }`, where
 **TokenUsageTotals** is the consumption counters plus an optional cost —
 `{ inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, thoughtTokens?,
-cost?: { amount: number, currency: string } }`. `byAgentId` keys are
-`agent-{uuid}`; `byModel` keys are the effective model name (`"unknown"` fallback); `lastScanAt` is
-the RFC-3339 timestamp of the last committed materialization by end-of-turn usage accounting or
-the reconciliation pass (`null` before the first). Updated values are pushed via
-`workspace:tokenUsage-changed` (§6.5).
+cost?: { amount: number, currency: string } }`. `byAgentId` keys are `agent-{uuid}` (plus the
+synthetic `"other"` rollup key when capped); `byModel` keys are the effective model name
+(`"unknown"` fallback); `lastScanAt` is the RFC-3339 timestamp of the last committed
+materialization by end-of-turn usage accounting or the reconciliation pass (`null` before the
+first). Updated values are pushed via transient `workspace:tokenUsage-changed` (§6.5).
+
+**Per-agent bounding.** To keep both `workspace.getTokenUsage` and `workspace:tokenUsage-changed`
+bounded regardless of how many sessions a workspace accumulates, per-agent maps (`byAgentId`,
+`byAgentModel`, `agentNames`) retain at most **50** individual agents (`TOKEN_USAGE_MAX_AGENTS`).
+When a workspace exceeds 50 sessions, all-zero, cost-less, message-less sessions are dropped
+first; if more than 50 active agents remain, the top 50 by processed tokens are kept and all
+remaining active agents are rolled into the single synthetic `"other"` key in `byAgentId`,
+per-model `"other"` rows in `byAgentModel`, and `"Other (N agents)"` in `agentNames`. `totals`,
+`byModel`, and cross-filter reductions remain exact. Pre-upgrade oversized rows are bounded on
+read as well.
 
 **Additive agent names** *(additive, [intent-hq/intent#7334](https://github.com/intent-hq/intent/pull/7334))*.
 `agentNames` maps an `agentId` to that agent session's display name, so a client can label
