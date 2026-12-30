@@ -141,6 +141,7 @@ into wire methods.
 | `search.inFiles`, `search.fileNames`, `search.codebase` | Propagate | `workspaceId` | Existing scoped searches; preserve it for progress and cancellation. |
 | `search.notes`, `search.messages`, `search.events`, `events.subscribe` | Propagate | `workspaceId` | Only the variant already filtered to one workspace; never inject a filter into a global query. `search.notes` scoping requires its indexed contract (§5.15); legacy daemons ignore that filter. |
 | `rules.list`, `rules.get`, `mcp.servers.list` | Propagate | `workspaceId` | Workspace reads, preserving current rule/configuration scope. Global settings flows stay direct-only. |
+| `mcp.events.list`, `mcp.elicitation.list` | Propagate | `workspaceId` | Workspace-scoped MCP event subscription (§5.22.3) and MRTR elicitation (§5.22.4) reads; never inject a filter into a global query. |
 | `mcp.servers.toggle` | Propagate | `workspaceId` | Workspace override variant only. |
 | `repoConfig.get`, `repoConfig.save`, `repoConfig.has`, `repoConfig.ensureDir`, `skill.list`, `skill.read` | Propagate | `workspaceId` | Existing repository configuration and skill operations. |
 | `voice.transcribe`, `voice.getWorkspaceVocabulary` | Propagate | `workspaceId` | Preserve optional transcription vocabulary context and required vocabulary-read context. |
@@ -181,6 +182,8 @@ into wire methods.
 | `specialist.create`, `specialist.edit`, `specialist.delete` | Exclude | — | User-library writes (`scope: "user"`, or create's default user scope); edit/delete still require scope. |
 | `mcp.servers.toggle` | Exclude | — | Global variant without `workspaceId`; never inject a workspace override. |
 | `rules.list`, `rules.get`, `mcp.servers.list` | Exclude | — | Global settings variants, including the frontend rules `"global"` placeholder. |
+| `mcp.events.list`, `mcp.elicitation.list` | Exclude | — | Global/unscoped MCP event subscription (§5.22.3) and MRTR elicitation (§5.22.4) reads without `workspaceId`. |
+| `mcp.events.cancel`, `mcp.elicitation.respond` | Exclude | — | Owner-only MCP event subscription cancellation (§5.22.3) and MRTR elicitation responses (§5.22.4) addressed by daemon-local `subscriptionId` / `requestId` on the contacted daemon. |
 | `plugin.list` | Exclude | — | Daemon-wide plugin inventory; plugins have no workspace scope. |
 | `backends.report`, `backends.relayCall`, `agent.rpcMethods` | Exclude | — | Daemon-wide Assistant backend registry, relay and method classes; no workspace scope. |
 | `agent.importableSessions.list` | Exclude | — | Host-wide inventory of the sessions in the daemon host's provider stores; it has no workspace scope. |
