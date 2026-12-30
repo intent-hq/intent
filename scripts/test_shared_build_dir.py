@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import socket
 import subprocess
@@ -292,7 +291,7 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertFalse(wrapper_path.is_symlink(), f"wrapper must not be a symlink: {wrapper_path}")
         self.assertTrue(wrapper_path.is_file() and os.access(wrapper_path, os.X_OK))
         body = wrapper_path.read_text(encoding="utf-8")
-        self.assertIn(shlex.quote(str(rel_wrapper)), body)
+        self.assertIn(ascii(str(rel_wrapper)), body)
         self.assertEqual(Path(os.path.realpath(str(wrapper_path))), wrapper_path)
 
         # Case 2: bare command name found through a relative PATH entry
@@ -312,7 +311,7 @@ class SharedBuildDirContractTests(unittest.TestCase):
         wrapper_path2 = Path(rww_line2.split("=", 1)[1])
         self.assertEqual(wrapper_path2.name, "clippy-driver")
         self.assertFalse(wrapper_path2.is_symlink())
-        self.assertIn(shlex.quote(str(rel_wrapper)), wrapper_path2.read_text(encoding="utf-8"))
+        self.assertIn(ascii(str(rel_wrapper)), wrapper_path2.read_text(encoding="utf-8"))
 
         # Case 3: a legacy symlink already on disk is atomically replaced with a regular exec script
         wrapper_path.unlink()
@@ -351,7 +350,121 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertEqual(run_in_place.returncode, 0, run_in_place.stderr)
         self.assertIn("ARGV0=clippy-driver INVOKED=--probe-ok", run_in_place.stdout)
         self.assertFalse(wrapper_path.is_symlink(), "in-place legacy symlink was not replaced")
-        self.assertIn(shlex.quote(str(proxy_clippy)), wrapper_path.read_text(encoding="utf-8"))
+        self.assertIn(ascii(str(proxy_clippy)), wrapper_path.read_text(encoding="utf-8"))
+
+    def test_wrappers_preserve_hyphenated_cargo_bin_exe_env_vars(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX wrapper shim test")
+        expected_env = {
+            "CARGO_BIN_EXE_intentd-sitter": "/opt/bin/intentd-sitter",
+            "CARGO_BIN_EXE_intent-repo-pre-receive": "/opt/bin/intent-repo-pre-receive",
+        }
+        py_shebang = f"#!{sys.executable} -SB\n" if (
+            sys.executable
+            and os.path.isabs(sys.executable)
+            and not any(ch.isspace() for ch in sys.executable)
+            and len(os.fsencode(f"#!{sys.executable} -SB\n")) <= 120
+        ) else "#!/usr/bin/env python3\n"
+
+        bin_dir = self.root / "env-probe-bin"
+        bin_dir.mkdir()
+        probe = bin_dir / "probe-compiler"
+        probe.write_text(
+            f"{py_shebang}"
+            "import json, os, sys\n"
+            "keys = ('CARGO_BIN_EXE_intentd-sitter', 'CARGO_BIN_EXE_intent-repo-pre-receive')\n"
+            "print('PROBE=' + json.dumps({'args': sys.argv[1:], 'env': {k: os.environ.get(k) for k in keys}}))\n",
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+
+        fake_clippy = bin_dir / "clippy-driver"
+        fake_clippy.write_text(
+            f"{py_shebang}"
+            "import json, os, sys\n"
+            "keys = ('CARGO_BIN_EXE_intentd-sitter', 'CARGO_BIN_EXE_intent-repo-pre-receive')\n"
+            "print('CLIPPY=' + json.dumps({'args': sys.argv[1:], 'env': {k: os.environ.get(k) for k in keys}}))\n",
+            encoding="utf-8",
+        )
+        fake_clippy.chmod(0o755)
+
+        real_cargo = bin_dir / "cargo"
+        real_cargo.write_text(
+            f"{py_shebang}"
+            "import json, os, subprocess, sys\n"
+            "keys = ('CARGO_BIN_EXE_intentd-sitter', 'CARGO_BIN_EXE_intent-repo-pre-receive')\n"
+            "print('CARGO=' + json.dumps({k: os.environ.get(k) for k in keys}), flush=True)\n"
+            "rww = os.environ['RUSTC_WORKSPACE_WRAPPER']\n"
+            "print('RWW=' + rww, flush=True)\n"
+            "if os.path.basename(rww) == 'rustc-workspace-wrapper':\n"
+            f"    cmd = [rww, {str(probe)!a}, '--crate-name', 'sitter_test']\n"
+            "else:\n"
+            "    cmd = [rww, '--crate-name', 'sitter_clippy']\n"
+            "raise SystemExit(subprocess.run(cmd, check=False).returncode)\n",
+            encoding="utf-8",
+        )
+        real_cargo.chmod(0o755)
+
+        py_dir = os.path.dirname(sys.executable)
+        prepared = shared_build_dir.prepare_env(
+            {"XDG_CACHE_HOME": str(self.cache), "PATH": f"{bin_dir}:{py_dir}:/usr/bin:/bin"},
+            self.wt_a,
+        )
+
+        # 1. Passthrough wrapper (rustc-workspace-wrapper) and bin/cargo shim
+        run_passthrough = subprocess.run(
+            ["cargo", "check"],
+            cwd=self.wt_a,
+            env={**prepared, **expected_env},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_passthrough.returncode, 0, run_passthrough.stderr)
+        cargo_seen = json.loads(
+            next(line for line in run_passthrough.stdout.splitlines() if line.startswith("CARGO=")).split("=", 1)[1]
+        )
+        probe_seen = json.loads(
+            next(line for line in run_passthrough.stdout.splitlines() if line.startswith("PROBE=")).split("=", 1)[1]
+        )
+        rww_passthrough = Path(
+            next(line for line in run_passthrough.stdout.splitlines() if line.startswith("RWW=")).split("=", 1)[1]
+        )
+        self.assertEqual(cargo_seen, expected_env)
+        self.assertEqual(probe_seen["env"], expected_env)
+        self.assertEqual(probe_seen["args"], ["--crate-name", "sitter_test"])
+        self.assertFalse(rww_passthrough.is_symlink())
+        self.assertFalse(rww_passthrough.read_text(encoding="utf-8").startswith("#!/bin/sh"))
+
+        # Passthrough wrapper with no arguments exits 0 cleanly.
+        empty_run = subprocess.run(
+            [str(rww_passthrough)],
+            env=prepared, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(empty_run.returncode, 0, empty_run.stderr)
+
+        # 2. Wrapped clippy-driver (wrap-<hash>/clippy-driver)
+        run_clippy = subprocess.run(
+            ["cargo", "check"],
+            cwd=self.wt_a,
+            env={**prepared, **expected_env, "RUSTC_WORKSPACE_WRAPPER": str(fake_clippy)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run_clippy.returncode, 0, run_clippy.stderr)
+        clippy_seen = json.loads(
+            next(line for line in run_clippy.stdout.splitlines() if line.startswith("CLIPPY=")).split("=", 1)[1]
+        )
+        rww_clippy = Path(
+            next(line for line in run_clippy.stdout.splitlines() if line.startswith("RWW=")).split("=", 1)[1]
+        )
+        self.assertEqual(clippy_seen["env"], expected_env)
+        self.assertEqual(clippy_seen["args"], ["--crate-name", "sitter_clippy"])
+        self.assertEqual(rww_clippy.name, "clippy-driver")
+        self.assertFalse(rww_clippy.is_symlink())
+        self.assertFalse(rww_clippy.read_text(encoding="utf-8").startswith("#!/bin/sh"))
+
+        # 3. Shebang falls back to /usr/bin/env python3 when sys.executable has spaces or is too long.
+        for bad_exe in ("/path with spaces/python3", "/" + ("a" * 120) + "/python3", "relative/python3", ""):
+            with mock.patch.object(sys, "executable", bad_exe):
+                self.assertEqual(shared_build_dir._python_shebang(), "#!/usr/bin/env python3\n")
 
     def test_windows_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
         (self.wt_a / "vendor" / "pprof").mkdir(parents=True)
@@ -802,6 +915,50 @@ class SharedBuildDirRealCargoTests(unittest.TestCase):
         out_b = subprocess.check_output([str(wt_b / "target" / "debug" / "intent-services")], text=True).strip()
         self.assertEqual(out_a, "v1")
         self.assertEqual(out_b, "v2")
+
+    @unittest.skipUnless(_has_real_clippy(), "cargo-clippy is required for hyphenated binary clippy test")
+    def test_clippy_and_check_all_targets_preserve_hyphenated_cargo_bin_exe(self) -> None:
+        wt = self.root / "wt_hyphen_bin"
+        crate_dir = wt / "crates" / "intentd-sitter"
+        (crate_dir / "src").mkdir(parents=True)
+        (crate_dir / "tests").mkdir(parents=True)
+        (wt / "Cargo.toml").write_text('[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n', encoding="utf-8")
+        (crate_dir / "Cargo.toml").write_text(
+            '[package]\nname = "intentd-sitter"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            '[[bin]]\nname = "intentd-sitter"\npath = "src/main.rs"\n\n'
+            '[[bin]]\nname = "intent-repo-pre-receive"\npath = "src/pre_receive.rs"\n',
+            encoding="utf-8",
+        )
+        (crate_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (crate_dir / "src" / "pre_receive.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (crate_dir / "tests" / "bin_env.rs").write_text(
+            "#[test]\n"
+            "fn hyphenated_bin_env_vars_are_defined() {\n"
+            '    assert!(!env!("CARGO_BIN_EXE_intentd-sitter").is_empty());\n'
+            '    assert!(!env!("CARGO_BIN_EXE_intent-repo-pre-receive").is_empty());\n'
+            "}\n",
+            encoding="utf-8",
+        )
+
+        shared = self.root / "shared-hyphen"
+        base_env = _cargo_base_env(xdg_cache=self.cache)
+        for label, cargo_cmd in (
+            ("test-no-run", ["cargo", "test", "--no-run", "--all-targets"]),
+            ("clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]),
+        ):
+            with self.subTest(label=label):
+                run = subprocess.run(
+                    [
+                        sys.executable, "-S", "-B", str(ROOT / "scripts" / "shared_build_dir.py"),
+                        "--intentd-dir", str(wt),
+                        "--build-dir", str(shared),
+                        "--force",
+                        "--",
+                        *cargo_cmd,
+                    ],
+                    cwd=wt, env=base_env, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(run.returncode, 0, f"{label} failed:\n{run.stdout}\n{run.stderr}")
 
     @unittest.skipUnless(
         os.name != "nt" and shutil.which("sccache") and _has_real_clippy(),
