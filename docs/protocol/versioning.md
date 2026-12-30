@@ -58,6 +58,14 @@ Also within 18.2 (additive capability-gated streaming transport + router method;
 
 Also within 18.2 (additive create params, runtime fields and capability; capability-gated,
 so no version bump): **service readiness** ([§5.8](./methods/scripts.md#service-readiness-prepared-additive-extension)).
+
+Also within 18.2 (additive optional response field, presence-detected; no method-catalog
+change, so no version bump): **whole-host CPU usage on `system.status`**
+([§5.7](./05-method-catalog.md#systemstatus--host-cpu-usage-additive-optional)).
+`system.status` adds optional, presence-detected, administrator-only `hostCpuPercent`
+(whole-host CPU usage across all cores in `[0.0, 100.0]`, sampled on the background ~1 s
+cadence; omitted until the second sample establishes a delta and on older daemons). Existing
+`cpuPercent` remains daemon-process CPU. No store migration.
 `script.create` accepts mutually exclusive optional `healthUrl` and `readyPattern` on
 `mode: "service"`, persisted and returned on the definition, plus the input-only
 `clearReadiness: true` to remove an existing contract on upsert. For a configured service,
