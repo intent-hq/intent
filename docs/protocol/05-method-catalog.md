@@ -184,9 +184,14 @@ The [binary media streaming contract (§1.5, §5.9)](./methods/files-terminal-br
 adds one workspace-scoped read router method (`media.mintTicket`) gated by `mediaStream: 1`,
 minting short-lived single-resource HMAC tickets for raw HTTP `Range` streaming on `GET`/`HEAD /media/<ticket>`.
 
-The documented surface reserves **585 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+The [MCP Events & MRTR elicitation additions (§5.22.3–§5.22.4)](./methods/mcp-servers.md#5223-mcpevents--mcp-events-extension-subscriptions)
+add four owner-only workspace-scoped router methods (`mcp.events.list`, `mcp.events.cancel`,
+`mcp.elicitation.list`, `mcp.elicitation.respond`) for inspecting/cancelling durable MCP event
+subscriptions and answering interactive MRTR elicitation prompts.
 
-- **Router methods:** 527 methods dispatched via the main router (`router::dispatch`)
+The documented surface reserves **589 dispatchable method names** across the following categories (including prepared additions, not all implemented at the pin):
+
+- **Router methods:** 531 methods dispatched via the main router (`router::dispatch`)
 - **Fast-path methods:** 56 methods intercepted before the router for performance or per-connection state
 - **Method aliases:** 2 (`workspace.getBrowserClient` → `workspace.getPrimaryClient`, `workspace.setBrowserClient` → `workspace.setPrimaryClient`; temporarily also listed in the router table during the docs-lead-the-pin rename window, so 580 unique names until post-bump cleanup)
 
@@ -207,7 +212,7 @@ methods and four socket-private control notifications. Their individual hello
 capabilities gate support; catalog entries do not grant permission or establish
 which desktop release contains the feature. All existing methods remain present.
 
-### Router methods by namespace (527 total)
+### Router methods by namespace (531 total)
 
 | Namespace | Count | Methods |
 | --- | --- | --- |
@@ -235,7 +240,7 @@ which desktop release contains the feature. All existing methods remain present.
 | input | 1 | autocomplete — composer ghost text: a short continuation of the draft from the configured `autocomplete.*` service (§5.59; v18.1, daemon-global; every upstream failure answers `{ completion: "" }`) |
 | lease | 2 | list, release — prepared node execution contract (§5.50) |
 | linear | 11 | authStatus, createIssue, getIssue, listIssues, listLabels, listProjects, listTeams, listWorkflowStates, searchIssues, updateIssue, viewer |
-| mcp | 12 | oauth.delete, oauth.get, oauth.list, oauth.set, servers.create, servers.delete, servers.getStatus, servers.list, servers.restart, servers.toggle, servers.update, testConnection |
+| mcp | 16 | elicitation.list, elicitation.respond, events.cancel, events.list, oauth.delete, oauth.get, oauth.list, oauth.set, servers.create, servers.delete, servers.getStatus, servers.list, servers.restart, servers.toggle, servers.update, testConnection |
 | media | 1 | mintTicket — mints a short-lived signed HTTP media streaming ticket for a workspace file or note asset (§1.5, §5.9; `mediaStream: 1`) |
 | metrics | 1 | getAgentStats |
 | models | 1 | list |

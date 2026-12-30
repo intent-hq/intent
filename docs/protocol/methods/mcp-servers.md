@@ -70,22 +70,29 @@ and lifecycle transitions are pushed via `mcp.servers:status-changed` (§6.5).
   probes with. `mcp.servers.create` **rejects** a placeholder value with `-32602` — there is
   no stored secret to resolve it against. Responses stay redacted; no wire-shape change.
 - **McpServerStatus** — `{ serverId, state: "stopped"|"starting"|"running"|"auth_required"|"error", pid?,
-  toolCount?, lastError?, startedAt? }`. `toolCount` is the number of tools the server advertised
-  once connected. `pid` is stdio-only (remote servers have no process). For remote servers,
+  toolCount?, lastError?, startedAt?, protocolVersion?, extensions?, requiredScopes? }`. `toolCount` is the number of tools the server advertised
+  once connected. `pid` is stdio-only (remote servers have no process). `protocolVersion` (additive, optional) is the
+  negotiated MCP revision (e.g. `"2026-07-28"` or `"2025-11-25"`). `extensions` (additive, optional `string[]`) lists
+  advertised server extension IDs such as `"io.modelcontextprotocol/events"`. `requiredScopes` (additive, optional
+  `string[]`) is present on `auth_required` when an HTTP 403 `WWW-Authenticate: Bearer error="insufficient_scope"`
+  challenge specified step-up scopes. For remote servers,
   `state: "running"` means the probe succeeded, `state: "auth_required"` means the endpoint
   rejected credentials with HTTP 401/403, `state: "error"` carries any other probe failure in
   `lastError`, and `startedAt` is the first successful probe time — preserved across consecutive
   `running` re-probes, so it reads as "reachable since".
+- **MCP 2026-07-28 dual-era negotiation** — the daemon client speaks **MCP `2026-07-28`**
+  (stateless per-request `_meta`, `server/discover`, `resultType`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
+  headers with Base64 sentinel encoding, `subscriptions/listen`, `ttlMs`/`cacheScope` caching,
+  empty-string pagination cursors, JSON Schema 2020-12, and non-`ping` `server/discover` health checks)
+  and automatically falls back to legacy `initialize` handshakes (`2025-11-25` down to `2024-11-05`)
+  for older stdio and Streamable HTTP servers.
 - **Remote transports (`http`/`sse`)** — starting a remote config (via `toggle`/`restart`/boot
   autostart) runs a network probe from the daemon host instead of spawning a process:
-  - `http` runs the full MCP handshake over streamable HTTP POST — `initialize` (required; the
-    response envelope is validated as JSON-RPC 2.0 with a `result`, so a non-MCP JSON endpoint
-    is never reported `running`) → `notifications/initialized` (best-effort) → `tools/list`
-    (best-effort; on success its length is served as `toolCount`, otherwise `toolCount` is
-    omitted). The `Mcp-Session-Id` issued by `initialize` is echoed on follow-ups and the
-    session is torn down with a best-effort HTTP `DELETE` so periodic re-probes don't
-    accumulate server-side sessions; a negotiated protocol version is echoed back as
-    `MCP-Protocol-Version` on follow-ups.
+  - `http` probes with `server/discover` (stateless `2026-07-28` POST) first and falls back to the
+    legacy `initialize` → `notifications/initialized` → `tools/list` → `DELETE` sequence when the
+    endpoint returns a non-modern error. For modern servers, no `Mcp-Session-Id` or `DELETE` is used;
+    `tools/list` populates `toolCount` and honors `ttlMs`/`cacheScope` caching plus
+    `subscriptions/listen` `list_changed` invalidations.
   - `sse` is a **reachability probe only**: a GET with `Accept: text/event-stream` must answer
     2xx (the stream body is never read; full SSE sessions are out of scope), so an `sse`
     server's `running` status never carries `toolCount`.
@@ -201,7 +208,9 @@ unbounded and rotate independently of the config surface.
 - **Recognized bag fields (daemon-internal, best-effort).** The bag stays opaque on the
   wire, but the internal header-building consumer best-effort recognizes these optional
   object fields when present: `access_token`, `token_type`, `expires_at` (epoch **seconds
-  or milliseconds** — values > 10^12 read as ms; numeric strings accepted), and the
+  or milliseconds** — values > 10^12 read as ms; numeric strings accepted), `issuer`
+  (authorization server issuer identifier per SEP-2352, used to bind persisted credentials
+  to the issuing authorization server), and the
   RFC 6749 §6 refresh metadata `refresh_token`, `token_endpoint`, `client_id` (plus
   optional `client_secret`, `scope`). Bags without them behave exactly as before —
   recognition never rejects or mutates a bag that lacks the fields.
@@ -291,4 +300,44 @@ this is a stateless pre-save check for any URL.
 { "jsonrpc":"2.0","id":64,"result":{ "status":"auth_required","statusCode":401,
   "errorMessage":"authentication required (HTTP 401) — check configured headers" } }
 ```
+
+#### 5.22.3 `mcp.events.*` — MCP Events extension subscriptions
+
+Durable daemon-managed subscriptions for MCP servers advertising the official Events extension
+(`io.modelcontextprotocol/events`, SEP-3415).
+Per the §6.8 principle, **subscribing is MCP-only** (`ws.mcp.subscribeEvent`), attributed to the calling agent; the wire surface lets the UI list and cancel active subscriptions (owner-only, mirroring `hook.*` §5.40 and `prMonitor.*` §5.42).
+
+| Method | Params | Result |
+| --- | --- | --- |
+| mcp.events.list | workspaceId (req), includeInactive? (bool, default `false`), limit? (1–200, default 100), cursor? | `{ subscriptions: McpEventSubscription[], nextCursor? }` — active subscriptions by default, oldest first |
+| mcp.events.cancel | workspaceId (req), subscriptionId (req) | `{ ok: true, subscription: McpEventSubscription }` — cancels any active subscription in the workspace and wakes its owning agent with a cancellation notice |
+
+- **McpEventSubscription** — `{ subscriptionId, workspaceId, agentId, serverId, serverName, eventName, arguments, deliveryMode: "push"|"poll", state: "active"|"paused"|"terminated"|"cancelled"|"expired", cursor?, pollIntervalMs?, maxAgeMs, coalesceMs, expiresAt, eventCount, wakeCount, lastEventAt?, lastError?, createdAt, updatedAt }`.
+- **Agent MCP bindings** (in `ws.mcp.*`, gated by `agentFeatures.mcpTools`, `mcp.enableUserServers`, and workspace-disabled server state):
+  - `ws.mcp.listEvents(serverId)` → `{ events }` — calls `events/list` on a running modern server advertising `io.modelcontextprotocol/events`.
+  - `ws.mcp.subscribeEvent({ serverId, eventName, arguments?, delivery?, maxAgeMs?, ttlMs?, coalesceMs? })` → `{ subscription }` — creates a persistent subscription owned by the calling agent. Defaults to `"push"` (`events/stream`) when advertised and falls back to `"poll"` (`events/poll`). Enforces per-agent (10) and per-workspace (25) active caps, minimum 1,000 ms poll floor, and TTL clamping (default 24 h, max 7 d).
+  - `ws.mcp.listEventSubscriptions({ includeInactive? }?)` → `[subscriptions]` — lists workspace MCP event subscriptions (active by default).
+  - `ws.mcp.unsubscribeEvent(subscriptionId)` → `{ ok, subscription }` — ownership-scoped to the calling agent; cancels without self-waking.
+- **Durability, deduplication & wake safety** — cursors, seen `eventId` keys, and pending wakes persist in the daemon store so subscriptions survive restarts without lost or duplicate events.
+  Incoming bursts coalesce per subscription (`coalesceMs`, default 2,000 ms, max 20 events) into one wake message delivered to idle agents (starting a turn) or queued behind an active turn.
+  A per-subscription rolling wake cap (default 30 wakes/hour) pauses noisy servers instead of exhausting budget.
+  Every delivered payload is wrapped in an untrusted-data frame stating that it is external MCP data and not a user instruction or approval; follow-up tool calls retain normal permission checks.
+- **Lifecycle teardown & revocation** — `Forbidden` (`-32024`), HTTP 401/403, `NotFound` (`-32023`), or `notifications/events/terminated` terminates the subscription, emits `mcp.events:subscription-changed`, and wakes the owning agent with the reason.
+  Agent retirement cancels the agent's active subscriptions silently; `workspace.archive` cancels all active workspace subscriptions and lists them in the unarchive notice; disabling or deleting a server terminates its subscriptions.
+
+#### 5.22.4 `mcp.elicitation.*` — MRTR interactive user elicitation
+
+Interactive user-input flow for MCP `2026-07-28` Multi Round-Trip Requests (`resultType: "input_required"` carrying `elicitation/create` in `form` or `url` mode).
+The daemon advertises client `elicitation` capability only on interactive agent-turn calls (never from background hooks).
+Pending elicitations live in daemon memory (scoped to workspace + calling agent, bounded 5-minute TTL) and surface via `mcp.elicitation:requested` / `mcp.elicitation:resolved` (§6.5).
+
+| Method | Params | Result |
+| --- | --- | --- |
+| mcp.elicitation.list | workspaceId (req) | `{ elicitations: McpElicitationRequest[] }` — currently pending interactive elicitation requests in the workspace |
+| mcp.elicitation.respond | workspaceId (req), requestId (req), action (req): `"accept"\|"decline"\|"cancel"`, content?: object | `{ ok: true, requestId }` — resolves the pending elicitation so the daemon retries the MCP request with `inputResponses` and echoed `requestState` |
+
+- **McpElicitationRequest** — `{ requestId, workspaceId, agentId, serverId, serverName, mode: "form"|"url", message, requestedSchema?, url?, createdAt, expiresAt }`.
+- Owner-only: guests cannot view or answer MCP elicitation prompts.
+- Submitted `content` values are passed only to the retrying MCP request and never emitted on `mcp.elicitation:resolved`.
+
 
