@@ -44,7 +44,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import shutil
 import signal
 import subprocess
@@ -59,7 +58,31 @@ WORKTREE_PATH_FILE = "worktree-path"
 WINDOWS_TEMPLATE_SEGMENT = "{workspace-path-hash}"
 SHIM_MARKER = "# intent-shared-build-dir-cargo-shim"
 PASSTHROUGH_WRAPPER_NAME = "rustc-workspace-wrapper"
-PASSTHROUGH_WRAPPER_BODY = "#!/bin/sh\nexec \"$@\"\n"
+
+
+def _python_shebang() -> str:
+    exe = sys.executable
+    if (
+        exe
+        and os.path.isabs(exe)
+        and not any(ch.isspace() for ch in exe)
+        and len(os.fsencode(f"#!{exe} -SB\n")) <= 120
+    ):
+        return f"#!{exe} -SB\n"
+    return "#!/usr/bin/env python3\n"
+
+
+def _passthrough_wrapper_body() -> str:
+    return (
+        f"{_python_shebang()}"
+        "import os, sys\n"
+        "if len(sys.argv) < 2:\n"
+        "    raise SystemExit(0)\n"
+        "os.execvp(sys.argv[1], sys.argv[1:])\n"
+    )
+
+
+PASSTHROUGH_WRAPPER_BODY = _passthrough_wrapper_body()
 VENDOR_SKIP_DIRS = frozenset({".git", "target"})
 BUILD_LOCK_NAME = ".cargo-build-lock"
 LOCK_TAG = "[build-dir-lock]"
@@ -205,8 +228,16 @@ def _ensure_wrapper_script(wrapper_path: Path, target: str) -> None:
     the un-canonicalized path as the compiler executable; a symlink to the real
     toolchain clippy-driver therefore caches this worktree's ephemeral path under
     the shared toolchain key and breaks other worktrees once deleted.
+    Use Python rather than /bin/sh so dash does not strip hyphenated env vars
+    such as CARGO_BIN_EXE_<binary-with-hyphens>.
     """
-    _ensure_executable_file(wrapper_path, f"#!/bin/sh\nexec {shlex.quote(target)} \"$@\"\n")
+    body = (
+        f"{_python_shebang()}"
+        "import os, sys\n"
+        f"target = {target!a}\n"
+        "os.execvp(target, [target, *sys.argv[1:]])\n"
+    )
+    _ensure_executable_file(wrapper_path, body)
 
 
 def _resolve_base_build_dir(
@@ -285,14 +316,18 @@ def prepare_env(
     wrapper_dir = effective_build_dir / WORKTREE_WRAPPERS_DIR / wt_key
     bin_dir = wrapper_dir / "bin"
 
-    _ensure_executable_file(wrapper_dir / PASSTHROUGH_WRAPPER_NAME, PASSTHROUGH_WRAPPER_BODY)
+    _ensure_executable_file(wrapper_dir / PASSTHROUGH_WRAPPER_NAME, _passthrough_wrapper_body())
     _ensure_file(wrapper_dir / WORKTREE_PATH_FILE, f"{canonical_intentd}\n", mode=0o644)
 
+    shim_exe = sys.executable if (sys.executable and os.path.isabs(sys.executable)) else None
+    exe_expr = f"{shim_exe!a}" if shim_exe else "sys.executable or 'python3'"
     shim_body = (
-        "#!/bin/sh\n"
+        f"{_python_shebang()}"
         f"{SHIM_MARKER}\n"
-        f"exec {shlex.quote(sys.executable)} -S -B {shlex.quote(str(SCRIPT_PATH))} "
-        f"--cargo-shim --wrapper-dir {shlex.quote(str(wrapper_dir))} -- \"$@\"\n"
+        "import os, sys\n"
+        f"exe = {exe_expr}\n"
+        f"os.execvp(exe, [exe, '-S', '-B', {str(SCRIPT_PATH)!a}, "
+        f"'--cargo-shim', '--wrapper-dir', {str(wrapper_dir)!a}, '--', *sys.argv[1:]])\n"
     )
     _ensure_executable_file(bin_dir / "cargo", shim_body)
     _touch_dir(wrapper_dir)
@@ -407,7 +442,7 @@ def run_cargo_shim(wrapper_dir: Path, cargo_args: list[str]) -> int:
             env["RUSTC_WORKSPACE_WRAPPER"] = str(wrapper_path)
     else:
         passthrough = wrapper_dir / PASSTHROUGH_WRAPPER_NAME
-        _ensure_executable_file(passthrough, PASSTHROUGH_WRAPPER_BODY)
+        _ensure_executable_file(passthrough, _passthrough_wrapper_body())
         env["RUSTC_WORKSPACE_WRAPPER"] = str(passthrough)
 
     os.execve(real_cargo, [real_cargo, *cargo_args], env)
