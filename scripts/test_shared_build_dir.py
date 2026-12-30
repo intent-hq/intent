@@ -461,10 +461,22 @@ class SharedBuildDirContractTests(unittest.TestCase):
         self.assertFalse(rww_clippy.is_symlink())
         self.assertFalse(rww_clippy.read_text(encoding="utf-8").startswith("#!/bin/sh"))
 
-        # 3. Shebang falls back to /usr/bin/env python3 when sys.executable has spaces or is too long.
+        # 3. Shebang falls back to /usr/bin/env python3 when sys.executable has spaces or is too long,
+        # and bin/cargo shim falls back to runtime sys.executable when empty or relative.
         for bad_exe in ("/path with spaces/python3", "/" + ("a" * 120) + "/python3", "relative/python3", ""):
             with mock.patch.object(sys, "executable", bad_exe):
                 self.assertEqual(shared_build_dir._python_shebang(), "#!/usr/bin/env python3\n")
+        for non_abs_exe in ("", "relative/python3"):
+            with mock.patch.object(sys, "executable", non_abs_exe):
+                env_fallback = shared_build_dir.prepare_env(
+                    {"XDG_CACHE_HOME": str(self.cache), "PATH": f"{bin_dir}:{py_dir}:/usr/bin:/bin"},
+                    self.wt_b,
+                )
+                shim_path = Path(env_fallback["PATH"].split(os.pathsep)[0]) / "cargo"
+                shim_text = shim_path.read_text(encoding="utf-8")
+                self.assertTrue(shim_text.startswith("#!/usr/bin/env python3\n"))
+                self.assertIn("exe = sys.executable or 'python3'", shim_text)
+                self.assertNotIn(f"exe = {non_abs_exe!a}", shim_text)
 
     def test_windows_prepare_env_is_idempotent_and_preserves_parallel_subdir(self) -> None:
         (self.wt_a / "vendor" / "pprof").mkdir(parents=True)

@@ -319,11 +319,13 @@ def prepare_env(
     _ensure_executable_file(wrapper_dir / PASSTHROUGH_WRAPPER_NAME, _passthrough_wrapper_body())
     _ensure_file(wrapper_dir / WORKTREE_PATH_FILE, f"{canonical_intentd}\n", mode=0o644)
 
+    shim_exe = sys.executable if (sys.executable and os.path.isabs(sys.executable)) else None
+    exe_expr = f"{shim_exe!a}" if shim_exe else "sys.executable or 'python3'"
     shim_body = (
         f"{_python_shebang()}"
         f"{SHIM_MARKER}\n"
         "import os, sys\n"
-        f"exe = {sys.executable!a}\n"
+        f"exe = {exe_expr}\n"
         f"os.execvp(exe, [exe, '-S', '-B', {str(SCRIPT_PATH)!a}, "
         f"'--cargo-shim', '--wrapper-dir', {str(wrapper_dir)!a}, '--', *sys.argv[1:]])\n"
     )
