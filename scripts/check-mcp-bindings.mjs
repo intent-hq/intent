@@ -57,6 +57,10 @@ export const PREPARED_BINDINGS = [
   'ws.desktop.pressMenu({ path, windowId? }) → { ok }',
   'ws.workspace.getPrimaryClient() → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }',
   'ws.workspace.setPrimaryClient(clientId) → { clientId?, name?, hostname?, prettyHostname?, deviceKind?, source, resolved, target? }',
+  'ws.mcp.listEvents(serverId) → { events }',
+  'ws.mcp.subscribeEvent({ serverId, eventName, arguments?, delivery?, maxAgeMs?, ttlMs?, coalesceMs? }) → { subscription }',
+  'ws.mcp.listEventSubscriptions({ includeInactive? }?) → [subscriptions]',
+  'ws.mcp.unsubscribeEvent(subscriptionId) → { ok, subscription }',
 ];
 
 const IDENT_SRC = '[A-Za-z_$][A-Za-z0-9_$]*';
