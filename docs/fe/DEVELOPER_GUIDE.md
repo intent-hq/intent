@@ -74,7 +74,10 @@ For Loop A work against the installed daemon, use `make dev-sandbox-app`; use
 own user specialists folder (`$DEV_DATA_DIR/specialists`, recorded as
 `userSpecialistsDir`), so specialist Settings edits and resets never touch
 `~/.intent/specialists`. A daemon binary without `INTENTD_USER_SPECIALISTS_DIR` support
-gets a startup warning and a `null` `userSpecialistsDir` instead. The first tunneled
+gets a startup warning and a `null` `userSpecialistsDir` instead. The stack daemon runs with
+real credentials, so it stops its hooks, pull request polls and itself after 120 minutes
+without use (`SANDBOX_IDLE_MINUTES`, `0` keeps it running); reads from an open tab do not
+count as use. The first tunneled
 hydration of a fresh app takes one to three minutes on a slow link (see the cold-load budget
 under Remote Sandbox Internals). Follow the root health wait and keep waiting if the splash
 remains.

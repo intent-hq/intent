@@ -16,6 +16,10 @@
 #   INTENTD_PERMISSION_POLICY=interactive because the daemon otherwise approves it unasked):
 #   INTENTD_PERMISSION_POLICY=interactive MOCK_AGENT=1 MOCK_AGENT_BEHAVIOR='{"clientCalls":[{"method":"session/request_permission","params":{"sessionId":"mock-session-1","toolCall":{"toolCallId":"tc-1","title":"Run npm test","kind":"execute","rawInput":{"command":"npm test"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}],"response":"Permission answered."}' make dev-sandbox-stack
 #
+# SANDBOX_IDLE_MINUTES (stack only, default 120, 0 = never) stops a stack nobody
+# uses: its daemon has real credentials, so a forgotten one would keep running
+# hooks and polling pull requests. Reads from an open tab do not count as use.
+#
 # Test-only hook: SANDBOX_TEST_FORK_HOLD=<path> pauses the script between each
 # child fork and its pid capture for as long as <path> exists, so a test can
 # deliver a signal inside that window deterministically. Unset in normal use.
@@ -50,6 +54,7 @@ intentd_bin=${INTENTD_BIN:-}
 build_jobs=${BUILD_JOBS:--2}
 socket_path=${INTENTD_SOCKET:-}
 mock_agent=${MOCK_AGENT:-0}
+idle_minutes=${SANDBOX_IDLE_MINUTES:-120}
 mock_agent_config=""
 user_specialists_dir=""
 fe_pid=""
@@ -63,6 +68,9 @@ state_file="$state_dir/$mode.json"
 # The pin record outlives the state file (which is removed on every exit) so a
 # supervised restart of this mode comes back on the port its tunnel URL uses.
 pin_file="$state_dir/$mode.port"
+# Left when the daemon stops by itself, so that a service supervisor's restart
+# right after it does not bring the sandbox back.
+idle_stop_file="$state_dir/$mode.stopped"
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 warm_ok=true
 warm_ms=0
@@ -137,6 +145,14 @@ write_pin_file() {
 if [[ "$mode" == ui || "$mode" == app || "$mode" == stack ]]; then
   [[ "$dev_port" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: DEV_PORT must be numeric." >&2; exit 2; }
   [[ "$dev_tcp_port" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: DEV_TCP_PORT must be numeric." >&2; exit 2; }
+  [[ "$idle_minutes" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_IDLE_MINUTES must be a whole number (0 = never stop)." >&2; exit 2; }
+  stopped_at=$(cat "$idle_stop_file" 2>/dev/null)
+  if [[ "$stopped_at" =~ ^[0-9]+$ ]] && (( $(date +%s) - stopped_at < 20 )); then
+    rm -f "$idle_stop_file"
+    echo "[dev-sandbox-$mode] The sandbox stopped itself, so this automatic restart is skipped. Start it again to use it." >&2
+    exit 0
+  fi
+  rm -f "$idle_stop_file"
   [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_READY_TIMEOUT must be a positive integer." >&2; exit 2; }
   [[ "$warm_timeout" =~ ^[1-9][0-9]*$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_WARM_TIMEOUT must be a positive integer." >&2; exit 2; }
   case "$mock_agent" in
@@ -706,7 +722,7 @@ elif [[ "$mode" == stack ]]; then
   else
     echo "[dev-sandbox-stack] WARNING: $intentd_bin does not support INTENTD_USER_SPECIALISTS_DIR; specialist Settings changes will edit ~/.intent/specialists." >&2
   fi
-  daemon_env=(env)
+  daemon_env=(env "INTENTD_SANDBOX_IDLE_TTL_SECS=$((10#$idle_minutes * 60))")
   if [[ "$mock_agent" == 1 ]]; then
     mock_agent_script="$fe_dir/e2e/mock-acp-agent.js"
     if [[ ! -f "$mock_agent_script" ]]; then
@@ -822,8 +838,17 @@ if [[ -z "$daemon_pid" ]]; then
   exit $?
 fi
 
+if (( 10#$idle_minutes > 0 )); then
+  echo "[dev-sandbox-stack] Stops after ${idle_minutes} minutes without use (SANDBOX_IDLE_MINUTES=0 keeps it running)."
+fi
 while true; do
   child_is_running "$fe_pid" "frontend" || exit "$child_exit_status"
-  child_is_running "$daemon_pid" "intentd" || exit "$child_exit_status"
+  if ! child_is_running "$daemon_pid" "intentd"; then
+    if [[ "$child_exit_status" -eq 0 ]]; then
+      echo "[dev-sandbox-stack] The daemon stopped by itself: nobody used it for ${idle_minutes} minutes, or it was asked to stop." >&2
+      date +%s >"$idle_stop_file"
+    fi
+    exit "$child_exit_status"
+  fi
   sleep 0.1
 done

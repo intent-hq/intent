@@ -26,6 +26,13 @@ active computer before switching. Older daemons (`< 18.2`) return `-32601` for
 `workspace.getPrimaryClient` / `workspace.setPrimaryClient`; clients gate on `protocolVersion >= 18.2`
 and fall back to the legacy names. No store migration; no `harnessVersion` bump.
 
+Also within 18.2 (additive settings and MCP-only binding; no method-catalog change, so no
+version bump): **compaction between turns** ([§5.5](./methods/agents.md#resume-cost-context-usage-compaction-and-hand-off) "Turn-boundary compaction",
+`agents.turnCompact*`), the self-scoped `ws.agent.compact(instructions?)` binding and its
+notice trigger `"agent"`, `context` in `ws.agent.snapshot()`, and
+`agents.imageRetentionTurns`. Behavior only: `workspaceApi.maxOutputChars` defaults to
+`25000`, and tool images are reduced before a model sees them (§5.22).
+
 Also within 18.2 (additive paged read + bounded detail row; no store migration): **bounded
 `workspace.get` and `workspace.listPullRequests`**
 ([§5.1](./methods/workspace.md#paged-pull-requests-workspacelistpullrequests),
