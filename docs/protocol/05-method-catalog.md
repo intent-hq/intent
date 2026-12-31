@@ -347,6 +347,22 @@ The `system.status` result includes two **optional** self-process resource field
 - `memoryBytes` is the daemon process RSS in bytes.
 - Both fields are **additive and optional**; clients must tolerate their absence and degrade gracefully. They shipped within protocol **v2.0** without a version bump (additive optional response fields; the method surface is unchanged) — clients must detect them by **presence**, not by protocol version.
 
+#### `system.status` — host CPU usage (additive, optional)
+
+The `system.status` result additionally reports whole-host CPU usage across all cores, distinct from `cpuPercent` (which measures only the `intentd` process):
+
+```jsonc
+{
+  "hostCpuPercent": 74.2
+  // ...existing status fields (cpuPercent, memoryBytes, running, listenMode, ...)
+}
+```
+
+- Uses `sysinfo::System::global_cpu_usage()` in the range `[0.0, 100.0]` (`100` = all cores saturated, matching `btop` / Activity Monitor total CPU).
+- Sampled in the background resource sampler (~1 s cadence) off the `system.status` read path.
+- Follows the **presence-detection convention**: **omitted** — never `null` — until two samples establish a CPU delta (~1 s after daemon start), or when the OS returns a non-finite, negative, or unavailable reading.
+- Administrator-only (excluded from the collaborator projection). Additive response field shipped without a protocol version bump; clients detect it by **presence**, not by protocol version.
+
 #### `system.status` — host load averages (additive, optional)
 
 The `system.status` result additionally reports the host's 1-, 5-, and 15-minute load averages:

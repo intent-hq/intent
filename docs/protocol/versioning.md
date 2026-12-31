@@ -68,6 +68,14 @@ exact integer `scriptReadiness: 1`, independent of `scriptLifecycle`. Older daem
 silently ignore the new create params, so clients send them only with the capability. Adds
 store columns for the contract (no backfill); no new methods or events.
 
+Also within 18.2 (additive optional response field, presence-detected; no method-catalog
+change, so no version bump): **whole-host CPU usage on `system.status`**
+([§5.7](./05-method-catalog.md#systemstatus--host-cpu-usage-additive-optional)).
+`system.status` adds optional, presence-detected, administrator-only `hostCpuPercent`
+(whole-host CPU usage across all cores in `[0.0, 100.0]`, sampled on the background ~1 s
+cadence; omitted until the second sample establishes a delta and on older daemons). Existing
+`cpuPercent` remains daemon-process CPU. No store migration.
+
 Also within 18.1 (additive optional fields, presence-detected; no method-catalog change, so no
 version bump): **persisted quota-failure classification on agent sessions** (§5.5
 `AgentLite`/`AgentSession`, §6.5 `agent:status-changed`). Terminal failures classified as
