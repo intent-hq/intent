@@ -258,8 +258,12 @@ ws.host.exec({ command, args?, cwd?, env?, timeoutMs? }) → { stdout, stderr, e
 
 ```text
 ws.mcp.callTool(serverId, toolName, args?, timeoutMs?) → result
+ws.mcp.listEventSubscriptions({ includeInactive? }?) → { subscriptions: [...] }
+ws.mcp.listEvents(serverId) → { events: [...] }
 ws.mcp.listServers() → { servers: [{ id, name, transport, enabled, state, toolCount?, workspaceDisabled? }] }
 ws.mcp.listTools(serverId) → { tools: [...] }
+ws.mcp.subscribeEvent({ serverId, eventName, arguments?, delivery?, ttlMs?, maxAgeMs?, coalesceMs? }) → { subscriptionId, deliveryMode, expiresAt, cursor? }
+ws.mcp.unsubscribeEvent(subscriptionId) → { subscriptionId, cancelled }
 ```
 
 ### ws.mr
