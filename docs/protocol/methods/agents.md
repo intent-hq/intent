@@ -1778,7 +1778,7 @@ busy into that turn, whose own `agent:idle` is the real completion.
 **Notice rows.** Each compaction persists one transcript-only row: `role: "system"`, one
 text block (`Compacting context…`, then `Context compacted.` / `Compaction failed.` /
 `Compaction cancelled.`), and
-`metadata = { "type": "context_compaction", "compactionId": string, "trigger": "user" | "auto", "status": "running" | "completed" | "failed" | "cancelled", "usedBefore"?: number, "usedAfter"?: number }`.
+`metadata = { "type": "context_compaction", "compactionId": string, "trigger": "user" | "auto" | "agent", "status": "running" | "completed" | "failed" | "cancelled", "usedBefore"?: number, "usedAfter"?: number }`.
 The row is updated in place (same `id`) on the terminal status and delivered on
 `agent:message`. It is never replayed to providers and does not advance the agent's `updatedAt` / `lastActivity`.
 Clients that do not know the type show the text. A row whose compaction was cut off by a
@@ -1797,6 +1797,29 @@ clients must not treat its `agent:stream:end` as a finished user turn. A message
 after it. The daemon checks about every 30 seconds, starting shortly after startup, so an agent
 already in its window when the daemon starts is considered; the once-per-period rule is
 read from the transcript and survives a restart.
+
+**Turn-boundary compaction.** On by default (`agents.turnCompactEnabled`), for Claude Code
+and Codex. When a turn ends and `contextUsage.used` has reached the provider's threshold
+(`agents.turnCompactClaudeThresholdTokens`, `agents.turnCompactCodexThresholdTokens`), the
+daemon compacts the agent with `trigger: "auto"` before anything already queued is
+delivered. It waits for a later turn end while the agent has an unanswered question, and
+skips an agent without `compactable`, a retired agent, and a delegated agent that nothing
+will wake again. After a compaction that failed or left the context above the threshold,
+the next attempt waits until `used` has grown by another quarter of the threshold.
+
+**Self-compaction.** `ws.agent.compact(instructions?)` lets an agent compact its own
+context between phases of its work. It returns at once
+(`{ ok, runs, context? }`); the compaction runs when the turn ends, with
+`trigger: "agent"`, and a system turn then continues the work. No `agent:idle` is emitted
+between the two, so watchers see one completion. `instructions` follow `/compact` for
+Claude Code; Codex ignores them. It fails when the agent has no `compactable`. The
+binding is not gated by `agents.turnCompactEnabled`.
+
+**Old images.** A provider session that is reopened after its prompt cache expired is
+first reduced: tool-result images older than the newest `agents.imageRetentionTurns`
+turns are replaced in the provider's own session file (Claude Code, Codex) by a text line
+naming the workspace asset, when there is one. Images attached by a person, the stored
+assets and Intent's own transcript are unchanged.
 
 **`agent.handOff`.** Callers: users who may both create an agent in the workspace (a
 workspace Manager or the owner) and retire the source. A `collaborator` (UI label:
@@ -1853,8 +1876,12 @@ and `ws.agent.getMessageBlock` bindings accept a retired agent in the caller's w
 `agents.resumePromptThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*,
 `agents.autoCompactEnabled` *(boolean, default `false`)* and
 `agents.autoCompactThresholdTokens` *(number, default `200000`, min `10000`, max `10000000`)*, TOML-backed
-under `[agents]` ([§5.12](./settings.md)). The daemon reads the auto-compaction keys live;
-the resume-prompt keys are client-consumed.
+under `[agents]` ([§5.12](./settings.md)). `agents.turnCompactEnabled` *(boolean, default
+`true`)*, `agents.turnCompactClaudeThresholdTokens` *(number, default `165000`)*,
+`agents.turnCompactCodexThresholdTokens` *(number, default `200000`; both min `10000`, max
+`10000000`)* and `agents.imageRetentionTurns` *(number, default `5`, min `0`, max `1000`;
+`0` keeps every image)* are too. The daemon reads the compaction and image keys live; the
+resume-prompt keys are client-consumed.
 
 #### Paged agent lists and queues
 
@@ -2787,6 +2814,9 @@ are persisted.
 - **`ws.agent.snapshot()` MCP binding** → the CALLER's own digest as a plain JSON object (no
   target argument — always self-scoped; an invocation without an agent caller context is
   rejected). Fields: `time` (current UTC, whole-second RFC-3339 — **always present**),
+  `context` (`{ used, size, pct? }`: the caller's context size in tokens, and `used` in percent
+  of `size`; absent before the provider's first usage report, and not a reason by itself to
+  inject the digest),
   `hooks` (active `scheduled`/`running` background hooks owned by the caller, §5.40),
   `agentWatches` (the caller's active outgoing completion watches, §Completion-watch
   persistence), `queuedMessages` (pending entries in the caller's OWN delivery queue),

@@ -16,6 +16,12 @@
 #   INTENTD_PERMISSION_POLICY=interactive because the daemon otherwise approves it unasked):
 #   INTENTD_PERMISSION_POLICY=interactive MOCK_AGENT=1 MOCK_AGENT_BEHAVIOR='{"clientCalls":[{"method":"session/request_permission","params":{"sessionId":"mock-session-1","toolCall":{"toolCallId":"tc-1","title":"Run npm test","kind":"execute","rawInput":{"command":"npm test"}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}],"response":"Permission answered."}' make dev-sandbox-stack
 #
+# SANDBOX_IDLE_MINUTES (stack only, default 120, 0 = never) stops a stack nobody
+# uses: its daemon has real credentials, so a forgotten one would keep running
+# hooks and polling pull requests. Reads from an open tab do not count as use.
+# This script then stays in place, idle, until it is stopped or restarted: an
+# exit would make a service supervisor bring the stack straight back.
+#
 # Test-only hook: SANDBOX_TEST_FORK_HOLD=<path> pauses the script between each
 # child fork and its pid capture for as long as <path> exists, so a test can
 # deliver a signal inside that window deterministically. Unset in normal use.
@@ -50,10 +56,12 @@ intentd_bin=${INTENTD_BIN:-}
 build_jobs=${BUILD_JOBS:--2}
 socket_path=${INTENTD_SOCKET:-}
 mock_agent=${MOCK_AGENT:-0}
+idle_minutes=${SANDBOX_IDLE_MINUTES:-120}
 mock_agent_config=""
 user_specialists_dir=""
 fe_pid=""
 daemon_pid=""
+daemon_started=0
 settings_pid=""
 pending_sig=""
 fork_hold=${SANDBOX_TEST_FORK_HOLD:-}
@@ -137,6 +145,7 @@ write_pin_file() {
 if [[ "$mode" == ui || "$mode" == app || "$mode" == stack ]]; then
   [[ "$dev_port" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: DEV_PORT must be numeric." >&2; exit 2; }
   [[ "$dev_tcp_port" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: DEV_TCP_PORT must be numeric." >&2; exit 2; }
+  [[ "$idle_minutes" =~ ^[0-9]+$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_IDLE_MINUTES must be a whole number (0 = never stop)." >&2; exit 2; }
   [[ "$ready_timeout" =~ ^[1-9][0-9]*$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_READY_TIMEOUT must be a positive integer." >&2; exit 2; }
   [[ "$warm_timeout" =~ ^[1-9][0-9]*$ ]] || { echo "[dev-sandbox-$mode] ERROR: SANDBOX_WARM_TIMEOUT must be a positive integer." >&2; exit 2; }
   case "$mock_agent" in
@@ -463,6 +472,16 @@ on_signal() {
   exit "$1"
 }
 
+hold_after_idle_stop() {
+  cleanup
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+  echo "[dev-sandbox-$mode] Stopped: nobody used it for ${idle_minutes} minutes. Restart this service to use it again, or stop it (Ctrl-C in a terminal)." >&2
+  while true; do
+    sleep 1
+  done
+}
+
 trap cleanup EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' HUP TERM
@@ -706,7 +725,7 @@ elif [[ "$mode" == stack ]]; then
   else
     echo "[dev-sandbox-stack] WARNING: $intentd_bin does not support INTENTD_USER_SPECIALISTS_DIR; specialist Settings changes will edit ~/.intent/specialists." >&2
   fi
-  daemon_env=(env)
+  daemon_env=(env "INTENTD_SANDBOX_IDLE_TTL_SECS=$((10#$idle_minutes * 60))")
   if [[ "$mock_agent" == 1 ]]; then
     mock_agent_script="$fe_dir/e2e/mock-acp-agent.js"
     if [[ ! -f "$mock_agent_script" ]]; then
@@ -738,6 +757,7 @@ elif [[ "$mode" == stack ]]; then
     "${daemon_env[@]}" "$intentd_bin" "${daemon_args[@]}" &
   hold_fork_window
   capture_child_pid daemon_pid
+  daemon_started=$SECONDS
 fi
 
 if [[ "$mode" != ui ]]; then
@@ -822,8 +842,17 @@ if [[ -z "$daemon_pid" ]]; then
   exit $?
 fi
 
+if (( 10#$idle_minutes > 0 )); then
+  echo "[dev-sandbox-stack] Stops after ${idle_minutes} minutes without use (SANDBOX_IDLE_MINUTES=0 keeps it running)."
+fi
 while true; do
   child_is_running "$fe_pid" "frontend" || exit "$child_exit_status"
-  child_is_running "$daemon_pid" "intentd" || exit "$child_exit_status"
+  if ! child_is_running "$daemon_pid" "intentd"; then
+    # A clean exit before the limit is a requested stop, not an idle one.
+    if [[ "$child_exit_status" -eq 0 ]] && (( 10#$idle_minutes > 0 && SECONDS - daemon_started >= 10#$idle_minutes * 60 )); then
+      hold_after_idle_stop
+    fi
+    exit "$child_exit_status"
+  fi
   sleep 0.1
 done

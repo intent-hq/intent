@@ -19,7 +19,7 @@ and lifecycle transitions are pushed via `mcp.servers:status-changed` (§6.5).
 > results are TOON-encoded (token-efficient) instead of pretty JSON; scalars, strings,
 > booleans, numbers, and `null` keep pretty JSON, a value the TOON encoder rejects falls
 > back to pretty JSON, and setting the knob `false` restores pretty JSON for everything.
-> **Oversized-output redirect** (`workspaceApi.maxOutputChars`, default `100000`, `0` =
+> **Oversized-output redirect** (`workspaceApi.maxOutputChars`, default `25000`, `0` =
 > unlimited): when the final rendered text body (post-TOON) exceeds the limit, the FULL
 > output is written to `<workspace-folder>/tool-outputs/<utc-timestamp>-<short-id>.<toon|json>`
 > — the workspace's own folder (today's layout: `<workspaces-root>/<workspace-name>/tool-outputs/`),
@@ -31,6 +31,12 @@ and lifecycle transitions are pushed via `mcp.servers:status-changed` (§6.5).
 > `__mcpContentItems` resource pass-through are exempt from both knobs, and a redirect
 > that cannot be written (e.g. no resolvable workspace directory) returns the untruncated
 > output — the tool call never fails because of the redirect.
+> **Reduced images:** the image an agent sees from `ws.note.readAsset` and
+> `ws.desktop.screenshot` is at most 1280 px on its long edge (`maxEdge` asks for another
+> size, up to 2000) and re-encoded as JPEG when it is larger than that or than 200 KB. The
+> stored asset, `note.readAsset` over RPC and the `data` a script reads keep the original.
+> `ws.browser.exec` screenshots a client returns inline are stored as assets, and the result
+> carries `assetUrl` instead of the bytes.
 
 | Method | Params | Result |
 | --- | --- | --- |
