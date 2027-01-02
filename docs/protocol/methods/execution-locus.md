@@ -91,7 +91,7 @@ in the bullet under this table).
   allow-list is exact names `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AWS_PROFILE`,
   `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `HF_TOKEN`,
   `HUGGING_FACE_HUB_TOKEN` plus the name prefixes `AUGGIE_*`, `CLAUDE_*`, `CODEX_*`,
-  `OPENCODE_*`, `DROID_*`, `CORTEX_*`; non-allow-listed vars are discarded at parse time and
+  `OPENCODE_*`, `DROID_*`; non-allow-listed vars are discarded at parse time and
   never leave the capture. It is **secret-safe**: no env values — captured or otherwise — are
   ever logged, traced, or returned; only `stdout` / `stderr` / `exitCode` (and
   `timedOut: true` on the timeout path, and `exitReason: "memoryLimit"` when the command failed

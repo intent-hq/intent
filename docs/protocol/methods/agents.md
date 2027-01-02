@@ -635,6 +635,8 @@ An `imageBlocks` entry of `agent.editAndRegenerate` may name a stored image bloc
   Deliberately NOT applied to a same-provider model change (`providerId` naming the provider the session is already on) nor to the no-`providerId` form — an agent already running on a provider must stay able to change its model even while that provider's availability probe is unhappy (a hard-`false` cached auth verdict, a provider disabled after the agent was created).
   "Already on" means the session's **effective** provider — the one the next spawn would actually run — not the raw `provider` column: a legacy alias (`acp` / `default` / `augment`) normalizes through the provider config exactly as the spawn path and the model-ownership check do, and a NULL column (a legacy row) resolves to the provider its last turn ran, else the settings-derived default — the provider a `providerId`-less `agent.setModel` then persists, so it never leaves the column NULL — so an explicit `providerId: "auggie"` against a session stored as `acp` or with no column at all is a same-provider model change and stays ungated.
   This is the front-door counterpart of the additive `errorCode: "quota-exceeded"` / `providerId` pair on `agent:failed` (§6): a client steering a quota-failed agent onto another provider gets a structured rejection at the switch instead of a second failed turn.
+- **Provider no longer registered (behavior only — [intent-hq/intentd#4592](https://github.com/intent-hq/intentd/pull/4592)).**
+  A turn on an agent whose stored provider has left the registry is rejected before any spawn with `-32602` (`provider "<id>" is no longer available; choose another model to continue`), reported through the existing `agent:failed` `error`; the agent is never moved to another provider on its own, so an automatic startup or wake resume leaves it pending until the user picks a model on a registered provider (`agent.setModel` with `providerId`).
 - **Remote agents ([remote machines](./nodes.md#switching-a-remote-agents-model)).**
   On a remote agent the call is also checked against the agent's machine before any mutation: the target reference must pass the [launch rules](./nodes.md#placement-across-machines) (else `-32602` `profile-not-remote-compatible`; a Default that relies on machine sign-in on a machine reported signed out gets `-32602` `machine-not-signed-in`), on a [cloud machine](./nodes.md#placement-on-e2b) it must send a `profileEnv` (else `-32602` `cloud-profile-required`), and the machine's cached report must offer the provider and model (else `-32602` `model-unavailable` listing only that machine, or `placement-unavailable` `machine-unknown` / `machine-revoked`).
   The cross-provider availability gate below is not applied to a remote agent: the machine's report replaces the backend's own install and sign-in status, while the provider must still be registered, enabled and resolvable and own the model.
@@ -1727,7 +1729,7 @@ both; clients then show no prompt and no hand-off.
 (prefix of the effective model id). `claude-code` (any model) is 60 minutes. Providers
 whose prompt-cache TTL is best-effort, undocumented, local, or routed (`antigravity`,
 `codex`, `grok`, `dsh`, `unsloth`, `pi`, `opencode`, `droid`, `cursor`, `auggie`,
-`cortex`, and any unknown provider or model) have no lifetime entry and omit
+and any unknown provider or model) have no lifetime entry and omit
 `cacheExpiresAt` and `cacheLifetimeMs` on the wire so clients show no warm/countdown/expired
 state. When a lifetime is known, `cacheExpiresAt = updatedAt + lifetime`, where
 `updatedAt` is when the daemon received the latest `usage_update` (close to the last
@@ -3554,7 +3556,7 @@ sessionId, forked, sourceCwd?, handoffPending? }`. No prompt is sent. It emits `
 **First-turn handoff.** The import sets `metadata.importedSession.handoffPending: true`
 (with `sourceCwd`). The first prompt the agent sends after the import carries one hidden
 `<system>` block: for providers that receive the system prompt as a first-turn prepend
-(codex, pi, grok, cortex), the assembled Intent system prompt, because the resume path never
+(codex, pi, grok), the assembled Intent system prompt, because the resume path never
 sends it; for every provider, an import note that names the source CLI and folder, maps
 paths under the source folder to the checkout, and tells the agent to follow the Intent
 instructions and use the workspace tools. The block is not part of the visible user message.
