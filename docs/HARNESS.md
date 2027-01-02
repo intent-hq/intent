@@ -167,7 +167,6 @@ All rows use the same conditional daemon prompt-text path above:
 | Grok agent stdio | First-turn prepend | Installed version is not globally pinned; no new native discovery or loop claim. |
 | Antigravity `agy acp` (agy 1.5.0+) | First-turn prepend | User's own agy settings, hooks and MCP servers; role tool limits are prompt-only. |
 | Droid, environment-gated | `--append-system-prompt-file` | No feature/default activation or native acceptance follows. |
-| Cortex, environment-gated | First-turn prepend | No workspace MCP delivery channel, hence no workspace-tool-result claim. |
 
 Prompt delivery does not acknowledge a private callback or promote the initial
 pending MCP endpoint. Fresh optional workspace-tool results and private monitor
